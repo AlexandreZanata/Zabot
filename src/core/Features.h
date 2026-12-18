@@ -1,0 +1,659 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QProcess>
+#include <QSocketNotifier>
+#include <QDateTime>
+#include <QTimer>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QVariantList>
+#include <QVariantMap>
+
+namespace zabot {
+
+class BotsViewModel;
+class KnowledgeViewModel;
+class ChatViewModel;
+class AcpClient;
+
+// ---------------------------------------------------------------------------
+// Connectors
+// ---------------------------------------------------------------------------
+class ConnectorsViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool durable READ durable CONSTANT)
+public:
+    explicit ConnectorsViewModel(QObject *parent = nullptr);
+    int revision() const { return m_revision; }
+    bool available() const { return true; }
+    bool durable() const { return true; }
+
+    Q_INVOKABLE QVariantList all();
+    Q_INVOKABLE QVariantMap connector(const QString &id);
+    Q_INVOKABLE void connectTo(const QString &id, const QVariantMap &values, const QString &access);
+    Q_INVOKABLE void copy(const QString &text);
+    Q_INVOKABLE void setEnabled(const QString &id, bool enabled);
+    Q_INVOKABLE void setAccess(const QString &id, const QString &access);
+    Q_INVOKABLE void setAgent(const QString &id, const QString &botId, bool on);
+    Q_INVOKABLE void approvePending(const QString &id);
+    Q_INVOKABLE void open(const QString &url);
+    Q_INVOKABLE void disconnectFrom(const QString &id);
+    Q_INVOKABLE void removeCustom(const QString &id);
+    Q_INVOKABLE void beginLogin(const QString &id, const QString &access);
+    Q_INVOKABLE void cancelLogin(const QString &id);
+    Q_INVOKABLE void openLogin(const QString &id);
+    Q_INVOKABLE void finishLogin(const QString &id, const QString &code);
+    Q_INVOKABLE void cliConnect(const QString &id, const QString &access);
+    Q_INVOKABLE void cliLogin(const QString &id, const QString &access);
+    Q_INVOKABLE void cliCancel();
+    Q_INVOKABLE void addCustom(const QVariantMap &spec);
+    Q_INVOKABLE QVariantList mcpServersFor(const QString &botId);
+    QString nameOf(const QString &id) const;
+
+signals:
+    void revisionChanged();
+    void changed();
+    void failed(const QString &message = QString());
+    void notice(const QString &message);
+    void pendingApproved(const QString &id);
+    void connected(const QString &id);
+    void loginChanged(const QString &id);
+    void cliState(const QString &id, const QString &state, const QString &code, const QString &url);
+    void customAdded(const QString &id);
+    void customRemoved(const QString &id);
+
+private:
+    void load();
+    QVariantMap buildInfo(const QJsonObject &manifest) const;
+    QJsonObject manifest(const QString &id) const;
+    void saveState();
+    void saveCustom();
+
+    QList<QJsonObject> m_manifests;
+    QJsonObject m_state;
+    QJsonObject m_origState;
+    QJsonObject m_secrets;
+    QJsonObject m_login;
+    int m_revision = 0;
+    QString m_statePath;
+    QString m_origStatePath;
+    QString m_secretsPath;
+    QString m_customPath;
+};
+
+// ---------------------------------------------------------------------------
+// Setup (install/login accounts for agent CLIs)
+// ---------------------------------------------------------------------------
+class SetupViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool available READ available CONSTANT)
+public:
+    explicit SetupViewModel(QObject *parent = nullptr);
+    bool available() const { return true; }
+    Q_INVOKABLE QVariantMap status(const QString &agent) const;
+    Q_INVOKABLE bool accountsSupported(const QString &agent) const;
+    Q_INVOKABLE QString loginKind(const QString &agent) const;
+    Q_INVOKABLE void check(const QString &agent);
+    Q_INVOKABLE void refreshAccounts(const QString &agent);
+    Q_INVOKABLE void install(const QString &agent);
+    Q_INVOKABLE void cancelInstall(const QString &agent);
+    Q_INVOKABLE QVariantList accounts(const QString &agent) const;
+    Q_INVOKABLE void createAccount(const QString &agent, const QString &label);
+    Q_INVOKABLE void setDefaultAccount(const QString &agent, const QString &id);
+    Q_INVOKABLE QVariantMap loginState(const QString &id) const;
+    Q_INVOKABLE void login(const QString &id);
+    Q_INVOKABLE void sendLoginCode(const QString &id, const QString &code);
+    Q_INVOKABLE void cancelLogin(const QString &id);
+    Q_INVOKABLE QString loginCommand(const QString &id) const;
+    Q_INVOKABLE QString accountDir(const QString &id) const;
+    Q_INVOKABLE void removeAccount(const QString &id);
+    Q_INVOKABLE void renameAccount(const QString &id, const QString &label);
+    Q_INVOKABLE QString accountLabel(const QString &id) const;
+    Q_INVOKABLE QString defaultAccount(const QString &agent) const;
+signals:
+    void statusChanged(const QString &agent);
+    void accountsChanged(const QString &agent);
+    void loginChanged(const QString &id);
+    void installFinished(const QString &agent, bool ok, const QString &message);
+    void failed(const QString &message);
+private:
+    void load();
+    void save();
+    QJsonObject m_data;
+    QString m_path;
+};
+
+// ---------------------------------------------------------------------------
+// Routines
+// ---------------------------------------------------------------------------
+class RoutinesViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(bool live READ live CONSTANT)
+public:
+    explicit RoutinesViewModel(BotsViewModel *bots, QObject *parent = nullptr);
+    int revision() const { return m_revision; }
+    bool live() const { return true; }
+
+    Q_INVOKABLE QVariantList forBot(const QString &botId) const;
+    Q_INVOKABLE QVariantMap routine(const QString &botId, const QString &id) const;
+    Q_INVOKABLE QVariantList all() const;
+    Q_INVOKABLE QVariantList runs(const QString &botId, const QString &id) const;
+    Q_INVOKABLE QVariantMap usage(const QString &botId) const;
+    Q_INVOKABLE QVariantMap blank(const QString &botId) const;
+    Q_INVOKABLE int save(const QString &botId, const QVariantMap &form);
+    Q_INVOKABLE void setEnabled(const QString &botId, const QString &id, bool enabled);
+    Q_INVOKABLE void runNow(const QString &botId, const QString &id);
+    Q_INVOKABLE void cancel(const QString &botId, const QString &id);
+    Q_INVOKABLE void remove(const QString &botId, const QString &id);
+    Q_INVOKABLE void copyRunCommand(const QString &botId, const QString &id);
+signals:
+    void revisionChanged();
+    void changed();
+    void failed(const QString &message);
+    void saved(const QString &bot, const QString &id);
+    void removed(const QString &bot, const QString &id);
+    void copied(const QString &command);
+private:
+    QJsonArray routinesOf(const QString &botId) const;
+    void setRoutines(const QString &botId, const QJsonArray &arr);
+    QString pathFor(const QString &botId) const;
+    void scheduleTick();
+    void startRun(const QString &botId, const QString &routineId, const QString &cause);
+    QDateTime nextFire(const QVariantMap &routine, const QDateTime &from) const;
+    QVariantList runsOf(const QString &botId, const QString &routineId) const;
+    void appendRun(const QString &botId, const QString &routineId, const QVariantMap &run);
+    BotsViewModel *m_bots = nullptr;
+    int m_revision = 0;
+    QHash<QString, AcpClient *> m_running;
+    QHash<QString, QDateTime> m_next;
+    QHash<QString, QString> m_chunks;
+    QHash<QString, qint64> m_started;
+    QHash<QString, QString> m_causes;
+    QHash<QString, QString> m_runIds;
+    QTimer *m_timer = nullptr;
+};
+
+// ---------------------------------------------------------------------------
+// Drafts (create agent from a description)
+// ---------------------------------------------------------------------------
+class DraftsViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString working READ working NOTIFY changed)
+    Q_PROPERTY(bool hasDraft READ hasDraft NOTIFY changed)
+    Q_PROPERTY(bool saving READ saving NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QVariantMap draft READ draft NOTIFY changed)
+    Q_PROPERTY(QVariantMap accepted READ accepted NOTIFY changed)
+    Q_PROPERTY(bool readyToSave READ readyToSave NOTIFY changed)
+    Q_PROPERTY(bool available READ available CONSTANT)
+public:
+    explicit DraftsViewModel(QObject *parent = nullptr);
+    void setBots(BotsViewModel *b) { m_bots = b; }
+    void setConnectors(ConnectorsViewModel *c) { m_connectors = c; }
+    bool busy() const { return false; }
+    QString working() const { return QString(); }
+    bool hasDraft() const { return !m_draft.isEmpty(); }
+    bool saving() const { return m_saving; }
+    QString error() const { return m_error; }
+    QVariantMap draft() const { return m_draft; }
+    QVariantMap accepted() const { return m_accepted; }
+    bool readyToSave() const;
+    bool available() const { return true; }
+    Q_INVOKABLE void generate(const QString &description, const QString &agent);
+    Q_INVOKABLE void cancel();
+    Q_INVOKABLE void clear();
+    Q_INVOKABLE void create(const QString &agent, const QString &model, const QString &effort, const QString &timezone);
+    Q_INVOKABLE QString connectorName(const QString &id) const;
+    Q_INVOKABLE void edit(const QString &part, const QVariantMap &copy);
+    Q_INVOKABLE void redo(const QString &part, const QString &hint);
+    Q_INVOKABLE void accept(const QString &part, bool accepted);
+signals:
+    void changed();
+    void failed(const QString &message);
+    void created(const QString &id);
+private:
+    BotsViewModel *m_bots = nullptr;
+    ConnectorsViewModel *m_connectors = nullptr;
+    QVariantMap m_draft;
+    QVariantMap m_accepted;
+    bool m_saving = false;
+    QString m_error;
+    int m_pendingTicket = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+class UsageViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList providers READ providers NOTIFY changed)
+    Q_PROPERTY(QString sort READ sort WRITE setSort NOTIFY changed)
+    Q_PROPERTY(bool refreshing READ refreshing NOTIFY changed)
+    Q_PROPERTY(QString updatedText READ updatedText NOTIFY changed)
+    Q_PROPERTY(QString platform READ platform NOTIFY changed)
+    Q_PROPERTY(bool available READ available CONSTANT)
+public:
+    explicit UsageViewModel(QObject *parent = nullptr);
+    QVariantList providers() const { return {}; }
+    QString sort() const { return m_sort; }
+    void setSort(const QString &v) { m_sort = v; emit changed(); }
+    bool refreshing() const { return false; }
+    QString updatedText() const { return QString(); }
+    QString platform() const { return QStringLiteral("linux"); }
+    bool available() const { return false; }
+    Q_INVOKABLE QVariantMap provider(const QString &agent) const { Q_UNUSED(agent); return {}; }
+    Q_INVOKABLE void refreshProvider(const QString &agent) { Q_UNUSED(agent); }
+    Q_INVOKABLE void refresh() {}
+    Q_INVOKABLE bool enabled(const QString &agent) const { Q_UNUSED(agent); return false; }
+    Q_INVOKABLE void setEnabled(const QString &agent, bool on) { Q_UNUSED(agent); Q_UNUSED(on); }
+signals:
+    void changed();
+private:
+    QString m_sort = QStringLiteral("default");
+};
+
+// ---------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------
+class ApprovalsViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList pending READ pending NOTIFY pendingChanged)
+    Q_PROPERTY(QVariantList rules READ rules NOTIFY rulesChanged)
+public:
+    explicit ApprovalsViewModel(QObject *parent = nullptr);
+    QVariantList pending() const { return m_pending; }
+    QVariantList rules() const { return m_rules; }
+    Q_INVOKABLE void approve(const QString &id, const QString &scope = QString());
+    Q_INVOKABLE void deny(const QString &id);
+    Q_INVOKABLE void reloadRules();
+    Q_INVOKABLE void removeRule(const QString &id);
+    Q_INVOKABLE void addPending(const QVariantMap &approval);
+signals:
+    void pendingChanged();
+    void rulesChanged();
+    void changed();
+    void failed(const QString &message);
+    void approved(const QString &id, const QString &scope);
+    void denied(const QString &id);
+private:
+    QVariantList m_pending;
+    QVariantList m_rules;
+};
+
+// ---------------------------------------------------------------------------
+// Rooms (shared channels)
+// ---------------------------------------------------------------------------
+class RoomsViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(int maxMembers READ maxMembers CONSTANT)
+public:
+    explicit RoomsViewModel(BotsViewModel *bots, QObject *parent = nullptr);
+    int revision() const { return m_revision; }
+    int maxMembers() const { return 8; }
+    Q_INVOKABLE QVariantList rooms() const;
+    Q_INVOKABLE QVariantMap room(const QString &id) const;
+    Q_INVOKABLE QVariantList history(const QString &id) const;
+    Q_INVOKABLE QVariantList files(const QString &id) const;
+    Q_INVOKABLE QString create(const QString &title, const QVariantList &members, const QString &taskOwner);
+    Q_INVOKABLE void archive(const QString &id);
+    Q_INVOKABLE void reassign(const QString &id, const QString &bot);
+    Q_INVOKABLE void folder(const QString &id);
+    Q_INVOKABLE void stop(const QString &id);
+    Q_INVOKABLE void resume(const QString &id);
+    Q_INVOKABLE void reply(const QString &id, int seq, const QString &text);
+    Q_INVOKABLE void post(const QString &id, const QString &text);
+signals:
+    void revisionChanged();
+    void changed();
+    void failed(const QString &message = QString());
+    void created(const QString &id);
+    void posted(const QString &id);
+private:
+    void load();
+    void save();
+    void startRoomReply(const QString &roomId, const QString &text);
+    BotsViewModel *m_bots = nullptr;
+    QJsonArray m_rooms;
+    QJsonObject m_history;
+    int m_revision = 0;
+    QHash<QString, AcpClient *> m_clients;
+    QHash<QString, QString> m_chunks;
+};
+
+// ---------------------------------------------------------------------------
+// Runtimes
+// ---------------------------------------------------------------------------
+class RuntimesViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool managedFirst READ managedFirst NOTIFY changed)
+    Q_PROPERTY(bool autoUpdate READ autoUpdate NOTIFY changed)
+    Q_PROPERTY(QVariantList runtimes READ runtimes NOTIFY changed)
+    Q_PROPERTY(bool detecting READ detecting NOTIFY changed)
+    Q_PROPERTY(QVariantList localAgents READ localAgents NOTIFY changed)
+    Q_PROPERTY(QVariantList localServers READ localServers NOTIFY changed)
+public:
+    explicit RuntimesViewModel(QObject *parent = nullptr);
+    bool available() const { return true; }
+    bool managedFirst() const { return m_managedFirst; }
+    bool autoUpdate() const { return m_autoUpdate; }
+    QVariantList runtimes() const { return m_runtimes; }
+    bool detecting() const { return m_detecting; }
+    QVariantList localAgents() const { return m_localAgents; }
+    QVariantList localServers() const { return m_localServers; }
+    Q_INVOKABLE void detectLocal();
+    Q_INVOKABLE void setManagedFirst(bool v);
+    Q_INVOKABLE void setAutoUpdate(bool v);
+    Q_INVOKABLE void install(const QString &agent);
+    Q_INVOKABLE void update(const QString &agent);
+    Q_INVOKABLE void cancel(const QString &agent);
+    Q_INVOKABLE void checkNow();
+    Q_INVOKABLE void remove(const QString &agent);
+    Q_INVOKABLE QString localEnvironment(const QString &agent, const QString &kind, const QVariantMap &model) const;
+signals:
+    void changed();
+    void failed(const QString &message);
+    void finished(const QString &agent, bool ok, const QString &message);
+private:
+    void load();
+    void save();
+    void buildRuntimes();
+    bool m_managedFirst = false;
+    bool m_autoUpdate = true;
+    bool m_detecting = false;
+    QVariantList m_runtimes;
+    QVariantList m_localAgents;
+    QVariantList m_localServers;
+    QHash<QString, QProcess *> m_jobs;
+    QHash<QString, QString> m_latest;
+    QHash<QString, QString> m_errors;
+};
+
+// ---------------------------------------------------------------------------
+// Knowledge (instructions, notes, skills)
+// ---------------------------------------------------------------------------
+class KnowledgeViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(QVariantList skills READ skills NOTIFY changed)
+public:
+    explicit KnowledgeViewModel(QObject *parent = nullptr);
+    int revision() const { return m_revision; }
+    QVariantList skills() const;
+    Q_INVOKABLE QString instructions(const QString &botId) const;
+    Q_INVOKABLE void saveInstructions(const QString &botId, const QString &text);
+    Q_INVOKABLE QVariantList notes(const QString &botId) const;
+    Q_INVOKABLE void addNote(const QString &botId, const QString &text);
+    Q_INVOKABLE void removeNote(const QString &botId, const QString &key);
+    Q_INVOKABLE void removeSkill(const QString &skillId);
+    Q_INVOKABLE void saveSkill(const QVariantMap &skill);
+    void installFromCatalog(const QVariantMap &skill);
+    bool hasSkill(const QString &id) const;
+signals:
+    void revisionChanged();
+    void changed();
+    void failed(const QString &message, const QString &what = QString());
+    void saved(const QString &what);
+    void skillSaved(const QString &id);
+private:
+    void load();
+    void save();
+    QJsonObject m_data;
+    QString m_path;
+    int m_revision = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Store (catalog)
+// ---------------------------------------------------------------------------
+class StoreViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList agents READ agents NOTIFY changed)
+    Q_PROPERTY(QVariantList skills READ skills NOTIFY changed)
+public:
+    explicit StoreViewModel(KnowledgeViewModel *knowledge, QObject *parent = nullptr);
+    QVariantList agents() const { return m_agents; }
+    QVariantList skills() const;
+    Q_INVOKABLE void prepareAgent(const QString &id);
+    Q_INVOKABLE void installSkill(const QString &id);
+signals:
+    void changed();
+    void failed(const QString &message);
+    void agentReady(const QVariantMap &form);
+    void installed(const QString &id);
+private:
+    void load();
+    KnowledgeViewModel *m_knowledge = nullptr;
+    QVariantList m_agents;
+    QVariantList m_catalogSkills;
+};
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+class SearchResultsModel : public QAbstractListModel
+{
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+public:
+    enum Roles { BotRole = Qt::UserRole + 1, BotNameRole, TopicRole, TopicTitleRole, MessageIdRole, SnippetRole, WhenRole };
+    explicit SearchResultsModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override { return parent.isValid() ? 0 : m_rows.size(); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    Q_INVOKABLE QVariantMap get(int row) const;
+    int count() const { return m_rows.size(); }
+    void setRows(const QList<QVariantMap> &rows);
+signals:
+    void countChanged();
+private:
+    QList<QVariantMap> m_rows;
+};
+
+class SearchViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(SearchResultsModel *results READ results CONSTANT)
+    Q_PROPERTY(bool searching READ searching NOTIFY changed)
+    Q_PROPERTY(bool truncated READ truncated NOTIFY changed)
+public:
+    explicit SearchViewModel(BotsViewModel *bots, QObject *parent = nullptr);
+    SearchResultsModel *results() const { return m_results; }
+    bool searching() const { return m_searching; }
+    bool truncated() const { return m_truncated; }
+    Q_INVOKABLE void search(const QString &query);
+    Q_INVOKABLE void clear();
+signals:
+    void changed();
+private:
+    BotsViewModel *m_bots = nullptr;
+    SearchResultsModel *m_results = nullptr;
+    bool m_searching = false;
+    bool m_truncated = false;
+};
+
+// ---------------------------------------------------------------------------
+// Activity
+// ---------------------------------------------------------------------------
+class ActivityItemsModel : public QAbstractListModel
+{
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+public:
+    enum Roles { KindRole = Qt::UserRole + 1, BotRole, BotNameRole, BotColorRole, BotIconRole, TopicRole, TitleRole, ActivityRole, WaitingRole, SinceRole, ToolRole, RunRole };
+    explicit ActivityItemsModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override { return parent.isValid() ? 0 : m_rows.size(); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return m_rows.size(); }
+    void setRows(const QList<QVariantMap> &rows);
+signals:
+    void countChanged();
+private:
+    QList<QVariantMap> m_rows;
+};
+
+class ActivityViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int working READ working NOTIFY changed)
+    Q_PROPERTY(int waiting READ waiting NOTIFY changed)
+    Q_PROPERTY(ActivityItemsModel *items READ items CONSTANT)
+public:
+    explicit ActivityViewModel(QObject *parent = nullptr);
+    void setChat(ChatViewModel *chat) { m_chat = chat; }
+    void setBots(BotsViewModel *bots) { m_bots = bots; }
+    int working() const { return m_working; }
+    int waiting() const { return m_waiting; }
+    ActivityItemsModel *items() const { return m_items; }
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void stopTopic(const QString &topic);
+    Q_INVOKABLE void stopRoutine(const QString &run);
+signals:
+    void changed();
+private:
+    ActivityItemsModel *m_items = nullptr;
+    ChatViewModel *m_chat = nullptr;
+    BotsViewModel *m_bots = nullptr;
+    int m_working = 0;
+    int m_waiting = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Consoles
+// ---------------------------------------------------------------------------
+class ConsolesViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool available READ available CONSTANT)
+public:
+    explicit ConsolesViewModel(QObject *parent = nullptr);
+    ~ConsolesViewModel() override;
+    bool available() const { return true; }
+    Q_INVOKABLE QVariantList list(const QString &botId) const;
+    Q_INVOKABLE QString open(const QString &botId, const QString &path, int columns, int lines);
+    Q_INVOKABLE void close(const QString &id);
+    Q_INVOKABLE void sendText(const QString &id, const QString &data);
+    Q_INVOKABLE QString text(const QString &id) const;
+signals:
+    void changed();
+    void listChanged();
+    void opened(const QString &botId, const QString &id);
+    void failed(const QString &botId, const QString &message);
+    void dataChanged(const QString &id);
+    void closed(const QString &id);
+private:
+    struct Term {
+        QString id, botId, title, path;
+        qint64 pid = 0;
+        int fd = -1;
+        QSocketNotifier *notifier = nullptr;
+        QByteArray output;
+        bool exited = false;
+        int exitCode = 0;
+    };
+    void pollExit(Term *t);
+    QHash<QString, Term *> m_terms;
+    QStringList m_order;
+    int m_counter = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Browsers (internal browser bridge; disabled in this build)
+// ---------------------------------------------------------------------------
+class BrowsersViewModel : public QObject
+{
+    Q_OBJECT
+public:
+    explicit BrowsersViewModel(QObject *parent = nullptr) : QObject(parent) {}
+    Q_INVOKABLE void attach(const QString &botId, QObject *view) { Q_UNUSED(botId); Q_UNUSED(view); }
+    Q_INVOKABLE void detach(const QString &botId, QObject *view) { Q_UNUSED(botId); Q_UNUSED(view); }
+    Q_INVOKABLE void refuse(const QString &bot, const QString &message) { Q_UNUSED(bot); emit failed(message); }
+    Q_INVOKABLE void reply(const QString &id, bool ok, const QString &text) { Q_UNUSED(id); Q_UNUSED(ok); Q_UNUSED(text); }
+    Q_INVOKABLE void replyImage(const QString &id, const QVariant &image, const QString &text) { Q_UNUSED(id); Q_UNUSED(image); Q_UNUSED(text); }
+    Q_INVOKABLE void key(QObject *view, const QString &key) { Q_UNUSED(view); Q_UNUSED(key); }
+    Q_INVOKABLE void mouse(QObject *view, const QString &action, double x, double y) { Q_UNUSED(view); Q_UNUSED(action); Q_UNUSED(x); Q_UNUSED(y); }
+    Q_INVOKABLE QVariantList uploadPaths(const QString &workdir, const QVariantList &files) { Q_UNUSED(workdir); return files; }
+    Q_INVOKABLE void typeText(QObject *view, const QString &text) { Q_UNUSED(view); Q_UNUSED(text); }
+signals:
+    void openRequested(const QString &bot);
+    void failed(const QString &message);
+};
+
+// ---------------------------------------------------------------------------
+// Messaging channels (WhatsApp / Telegram / Discord) - no sidecar in this build.
+// ---------------------------------------------------------------------------
+class ChannelViewModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
+    Q_PROPERTY(bool present READ present CONSTANT)
+    Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool dedicatedOnly READ dedicatedOnly CONSTANT)
+    Q_PROPERTY(QString platform READ platform CONSTANT)
+    Q_PROPERTY(QString name READ name CONSTANT)
+public:
+    explicit ChannelViewModel(const QString &platform, const QString &name, QObject *parent = nullptr);
+    int revision() const { return m_revision; }
+    bool present() const { return false; }
+    bool available() const { return false; }
+    bool dedicatedOnly() const { return m_platform != QLatin1String("whatsapp"); }
+    QString platform() const { return m_platform; }
+    QString name() const { return m_name; }
+    Q_INVOKABLE QVariantList numbers() const { return {}; }
+    Q_INVOKABLE QVariantMap linkStatus() const;
+    Q_INVOKABLE QString orchestrator() const { return QString(); }
+    Q_INVOKABLE QString installUrl(const QString &phone) const { Q_UNUSED(phone); return QString(); }
+    Q_INVOKABLE QString chatLinkUrl(const QString &number) const { Q_UNUSED(number); return QString(); }
+    Q_INVOKABLE void link(const QString &mode, const QString &value) { Q_UNUSED(mode); Q_UNUSED(value); emit failed(QStringLiteral("Canal não disponível neste build.")); }
+    Q_INVOKABLE void cancelLink() {}
+    Q_INVOKABLE void setSetting(const QString &id, const QString &key, const QVariant &value) { Q_UNUSED(id); Q_UNUSED(key); Q_UNUSED(value); }
+    Q_INVOKABLE void setOrchestrator(const QString &agent, const QString &model, const QString &effort, const QString &extra)
+    { Q_UNUSED(agent); Q_UNUSED(model); Q_UNUSED(effort); Q_UNUSED(extra); emit failed(QStringLiteral("Canal não disponível neste build.")); }
+    Q_INVOKABLE QVariantList groups(const QString &number) const { Q_UNUSED(number); return {}; }
+    Q_INVOKABLE void loadGroups(const QString &number) { Q_UNUSED(number); }
+    Q_INVOKABLE void addGroup(const QString &number, const QString &jid, const QString &name) { Q_UNUSED(number); Q_UNUSED(jid); Q_UNUSED(name); }
+    Q_INVOKABLE void addContact(const QString &number, const QString &phone, const QString &name, bool readOnly) { Q_UNUSED(number); Q_UNUSED(phone); Q_UNUSED(name); Q_UNUSED(readOnly); }
+    Q_INVOKABLE void setReadOnly(const QString &number, const QString &jid, bool readOnly) { Q_UNUSED(number); Q_UNUSED(jid); Q_UNUSED(readOnly); }
+    Q_INVOKABLE void removeAllowed(const QString &number, const QString &jid) { Q_UNUSED(number); Q_UNUSED(jid); }
+    Q_INVOKABLE void approve(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
+    Q_INVOKABLE void decline(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
+    Q_INVOKABLE void pause(const QString &id, bool paused) { Q_UNUSED(id); Q_UNUSED(paused); }
+    Q_INVOKABLE void reconnect(const QString &id) { Q_UNUSED(id); }
+    Q_INVOKABLE void disconnect(const QString &id) { Q_UNUSED(id); }
+    Q_INVOKABLE void copy(const QString &text);
+    Q_INVOKABLE void pair(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
+    Q_INVOKABLE void logout(const QString &number) { Q_UNUSED(number); }
+    Q_INVOKABLE void removeNumber(const QString &number) { Q_UNUSED(number); }
+signals:
+    void changed();
+    void revisionChanged();
+    void failed(const QString &message);
+    void added(const QString &number);
+    void groupsLoaded(const QString &number, const QVariantList &list);
+    void chatLinked(const QString &number, const QString &name, const QString &group);
+    void orchestratorReady(const QString &id);
+private:
+    QString m_platform;
+    QString m_name;
+    int m_revision = 0;
+};
+
+} // namespace zabot

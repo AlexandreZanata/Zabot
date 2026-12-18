@@ -1,0 +1,520 @@
+#include "AcpClient.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+
+namespace zabot {
+
+AcpClient::AcpClient(QObject *parent) : QObject(parent)
+{
+    connect(&m_proc, &QProcess::readyReadStandardOutput, this, &AcpClient::onStdout);
+    connect(&m_proc, &QProcess::readyReadStandardError, this, &AcpClient::onStderr);
+    connect(&m_proc, &QProcess::errorOccurred, this, &AcpClient::onError);
+    connect(&m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &AcpClient::onFinished);
+}
+
+AcpClient::~AcpClient()
+{
+    stopProcess();
+}
+
+void AcpClient::connectSession(const QString &cwd, const QString &model, const QString &effort,
+                               const QString &mode, const QJsonArray &mcpServers,
+                               const QString &systemPrompt, const QString &resumeSessionId)
+{
+    Q_UNUSED(cwd);
+    m_requestedModel = model;
+    m_requestedEffort = effort;
+    m_requestedMode = mode;
+    m_mcpServers = mcpServers;
+    m_systemPrompt = systemPrompt;
+    m_resumeSessionId = resumeSessionId;
+    m_replaying = false;
+    m_supportsSystemPrompt = false;
+    m_retriedSystemPrompt = false;
+    m_firstPrompt = true;
+}
+
+void AcpClient::start(const QString &program, const QStringList &args, const QString &cwd,
+                      const QProcessEnvironment &env, const QString &logPath)
+{
+    m_logPath = logPath;
+    m_proc.setProgram(program);
+    m_proc.setArguments(args);
+    m_proc.setWorkingDirectory(cwd);
+    m_proc.setProcessEnvironment(env);
+    m_proc.setProcessChannelMode(QProcess::SeparateChannels);
+    m_proc.start();
+    if (!m_proc.waitForStarted(5000)) {
+        emit failed(QStringLiteral("Não foi possível iniciar o agente (%1): %2").arg(program, m_proc.errorString()));
+        return;
+    }
+    m_nextId = 1;
+    m_initialized = false;
+    m_ready = false;
+    m_sessionId.clear();
+    m_buf.clear();
+
+    QJsonObject caps;
+    QJsonObject fs;
+    fs.insert("readTextFile", true);
+    fs.insert("writeTextFile", true);
+    caps.insert("fs", fs);
+    caps.insert("terminal", false);
+    QJsonObject info;
+    info.insert("name", "zabot");
+    info.insert("title", "zabot");
+    info.insert("version", "0.6.4");
+    QJsonObject params;
+    params.insert("protocolVersion", 1);
+    params.insert("clientCapabilities", caps);
+    params.insert("clientInfo", info);
+    m_initId = m_nextId;
+    sendRequest("initialize", params, [this](const QJsonObject &msg) {
+        if (msg.contains("error")) {
+            const QJsonObject e = msg.value("error").toObject();
+            emit failed(e.value("message").toString(QStringLiteral("Falha ao inicializar o agente.")));
+            return;
+        }
+        m_initialized = true;
+        const QJsonObject initResult = msg.value("result").toObject();
+        const QJsonObject agentCaps = initResult.value("agentCapabilities").toObject();
+        const QJsonObject sessCaps = agentCaps.value("sessionCapabilities").toObject();
+        m_supportsSystemPrompt = sessCaps.contains("systemPrompt") && !sessCaps.value("systemPrompt").isNull();
+        m_canLoadSession = agentCaps.value("loadSession").toBool(false);
+        const bool withSp = !m_systemPrompt.isEmpty() && m_supportsSystemPrompt;
+        if (!m_resumeSessionId.isEmpty() && m_canLoadSession)
+            sendLoadSessionRequest();
+        else
+            sendNewSessionRequest(withSp);
+    });
+}
+
+void AcpClient::sendNewSessionRequest(bool withSystemPrompt)
+{
+    QJsonObject np;
+    np.insert("cwd", m_proc.workingDirectory());
+    np.insert("mcpServers", m_mcpServers);
+    if (withSystemPrompt) {
+        QJsonObject sp;
+        sp.insert("mode", "append");
+        QJsonArray content;
+        QJsonObject tb;
+        tb.insert("type", "text");
+        tb.insert("text", m_systemPrompt);
+        content.append(tb);
+        sp.insert("content", content);
+        np.insert("systemPrompt", sp);
+    }
+    m_newId = m_nextId;
+    sendRequest("session/new", np, [this, withSystemPrompt](const QJsonObject &resp) {
+        if (resp.contains("error")) {
+            const QJsonObject e = resp.value("error").toObject();
+            if (withSystemPrompt && !m_retriedSystemPrompt) {
+                m_retriedSystemPrompt = true;
+                m_supportsSystemPrompt = false;
+                sendNewSessionRequest(false);
+                return;
+            }
+            emit failed(e.value("message").toString(QStringLiteral("Falha ao criar a sessão do agente.")));
+            return;
+        }
+        handleNewSession(resp.value("result").toObject());
+    });
+}
+
+void AcpClient::sendLoadSessionRequest()
+{
+    QJsonObject lp;
+    lp.insert("sessionId", m_resumeSessionId);
+    lp.insert("cwd", m_proc.workingDirectory());
+    lp.insert("mcpServers", m_mcpServers);
+    if (!m_systemPrompt.isEmpty() && m_supportsSystemPrompt) {
+        QJsonObject sp;
+        sp.insert("mode", "append");
+        QJsonArray content;
+        QJsonObject tb;
+        tb.insert("type", "text");
+        tb.insert("text", m_systemPrompt);
+        content.append(tb);
+        sp.insert("content", content);
+        lp.insert("systemPrompt", sp);
+    }
+    m_replaying = true;
+    m_newId = m_nextId;
+    sendRequest("session/load", lp, [this](const QJsonObject &resp) {
+        m_replaying = false;
+        if (resp.contains("error")) {
+            // Fall back to a fresh session.
+            m_resumeSessionId.clear();
+            const bool withSp = !m_systemPrompt.isEmpty() && m_supportsSystemPrompt;
+            sendNewSessionRequest(withSp);
+            return;
+        }
+        QJsonObject result = resp.value("result").toObject();
+        if (!result.contains("sessionId"))
+            result.insert("sessionId", m_resumeSessionId);
+        handleNewSession(result);
+    });
+}
+
+void AcpClient::handleNewSession(const QJsonObject &result)
+{
+    m_sessionId = result.value("sessionId").toString();
+    const QJsonArray configs = result.value("configOptions").toArray();
+    emit configOptionsReady(configs.toVariantList(), result.value("modes").toObject().value("availableModes").toArray().toVariantList());
+    m_configQueue.clear();
+    for (const QJsonValue &cv : configs) {
+        const QJsonObject c = cv.toObject();
+        const QString id = c.value("id").toString();
+        const QString category = c.value("category").toString();
+        const QString current = c.value("currentValue").toString();
+        const QJsonArray opts = c.value("options").toArray();
+        auto hasValue = [&opts](const QString &v) {
+            for (const QJsonValue &o : opts) {
+                if (o.toObject().value("value").toString() == v)
+                    return true;
+            }
+            return false;
+        };
+        if ((id == QLatin1String("model") || category == QLatin1String("model"))
+            && !m_requestedModel.isEmpty() && m_requestedModel != current && hasValue(m_requestedModel)) {
+            m_configQueue.append({ id, m_requestedModel });
+        } else if ((category == QLatin1String("thought_level") || id.contains("effort") || id.contains("thought")
+                    || id.contains("reasoning"))
+                   && !m_requestedEffort.isEmpty() && m_requestedEffort != current && hasValue(m_requestedEffort)) {
+            m_configQueue.append({ id, m_requestedEffort });
+        }
+    }
+    const QJsonObject modes = result.value("modes").toObject();
+    const QJsonArray avail = modes.value("availableModes").toArray();
+    QString modeId;
+    if (!m_requestedMode.isEmpty()) {
+        for (const QJsonValue &mv : avail) {
+            if (mv.toObject().value("id").toString() == m_requestedMode) {
+                modeId = m_requestedMode;
+                break;
+            }
+        }
+    }
+    if (!modeId.isEmpty() && modes.value("currentModeId").toString() != modeId) {
+        QJsonObject mp;
+        mp.insert("sessionId", m_sessionId);
+        mp.insert("modeId", modeId);
+        sendRequest("session/set_mode", mp, [](const QJsonObject &) {});
+    }
+    applyNextConfig();
+}
+
+void AcpClient::applyNextConfig()
+{
+    if (!m_configQueue.isEmpty()) {
+        const auto item = m_configQueue.takeFirst();
+        QJsonObject p;
+        p.insert("sessionId", m_sessionId);
+        p.insert("configId", item.first);
+        p.insert("value", item.second);
+        sendRequest("session/set_config_option", p, [this](const QJsonObject &) { applyNextConfig(); });
+        return;
+    }
+    m_ready = true;
+    emit sessionReady(m_sessionId);
+    flushPrompt();
+}
+
+void AcpClient::prompt(const QJsonArray &blocks)
+{
+    m_pendingPrompt = blocks;
+    m_hasPendingPrompt = true;
+    if (m_ready)
+        flushPrompt();
+}
+
+void AcpClient::flushPrompt()
+{
+    if (!m_ready || !m_hasPendingPrompt || m_promptActive || m_sessionId.isEmpty())
+        return;
+    m_hasPendingPrompt = false;
+    m_promptActive = true;
+    QJsonArray blocks = m_pendingPrompt;
+    if (m_firstPrompt && !m_supportsSystemPrompt && !m_systemPrompt.isEmpty()) {
+        QJsonObject ctx;
+        ctx.insert("type", "text");
+        ctx.insert("text", m_systemPrompt + QStringLiteral("\n\n---\n\n"));
+        blocks.prepend(ctx);
+    }
+    m_firstPrompt = false;
+    QJsonObject p;
+    p.insert("sessionId", m_sessionId);
+    p.insert("prompt", blocks);
+    m_promptId = m_nextId;
+    sendRequest("session/prompt", p, [this](const QJsonObject &resp) {
+        m_promptActive = false;
+        if (resp.contains("error")) {
+            const QJsonObject e = resp.value("error").toObject();
+            emit failed(e.value("message").toString(QStringLiteral("O agente recusou o pedido.")));
+            return;
+        }
+        const QJsonObject result = resp.value("result").toObject();
+        emit promptFinished(result.value("stopReason").toString(QStringLiteral("end_turn")));
+    });
+}
+
+void AcpClient::cancel()
+{
+    if (m_sessionId.isEmpty())
+        return;
+    QJsonObject note;
+    note.insert("jsonrpc", "2.0");
+    note.insert("method", "session/cancel");
+    QJsonObject p;
+    p.insert("sessionId", m_sessionId);
+    note.insert("params", p);
+    send(note);
+}
+
+void AcpClient::stopProcess()
+{
+    if (m_proc.state() != QProcess::NotRunning) {
+        m_proc.kill();
+        m_proc.waitForFinished(1000);
+    }
+}
+
+bool AcpClient::isRunning() const
+{
+    return m_proc.state() != QProcess::NotRunning;
+}
+
+void AcpClient::replyPermission(qint64 requestId, const QString &optionId, bool cancelled)
+{
+    QJsonObject outcome;
+    if (cancelled) {
+        outcome.insert("outcome", "cancelled");
+    } else {
+        outcome.insert("outcome", "selected");
+        outcome.insert("optionId", optionId);
+    }
+    QJsonObject result;
+    result.insert("outcome", outcome);
+    sendResult(QJsonValue(double(requestId)), result);
+}
+
+void AcpClient::send(const QJsonObject &obj)
+{
+    if (m_proc.state() == QProcess::NotRunning)
+        return;
+    m_proc.write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void AcpClient::sendRequest(const QString &method, const QJsonObject &params,
+                            std::function<void(const QJsonObject &)> callback)
+{
+    const qint64 id = m_nextId++;
+    if (callback)
+        m_callbacks.insert(id, callback);
+    QJsonObject o;
+    o.insert("jsonrpc", "2.0");
+    o.insert("id", double(id));
+    o.insert("method", method);
+    o.insert("params", params);
+    send(o);
+}
+
+void AcpClient::sendResult(const QJsonValue &id, const QJsonObject &result)
+{
+    QJsonObject o;
+    o.insert("jsonrpc", "2.0");
+    o.insert("id", id);
+    o.insert("result", result);
+    send(o);
+}
+
+void AcpClient::sendError(const QJsonValue &id, int code, const QString &message)
+{
+    QJsonObject err;
+    err.insert("code", code);
+    err.insert("message", message);
+    QJsonObject o;
+    o.insert("jsonrpc", "2.0");
+    o.insert("id", id);
+    o.insert("error", err);
+    send(o);
+}
+
+void AcpClient::onStdout()
+{
+    m_buf += m_proc.readAllStandardOutput();
+    int nl;
+    while ((nl = m_buf.indexOf('\n')) >= 0) {
+        QByteArray line = m_buf.left(nl).trimmed();
+        m_buf.remove(0, nl + 1);
+        if (line.isEmpty())
+            continue;
+        QJsonParseError err{};
+        const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+            emit stderrText(QString::fromUtf8(line.left(400)));
+            continue;
+        }
+        handleMessage(doc.object());
+    }
+}
+
+void AcpClient::onStderr()
+{
+    m_errBuf += m_proc.readAllStandardError();
+    int nl;
+    while ((nl = m_errBuf.indexOf('\n')) >= 0) {
+        const QByteArray line = m_errBuf.left(nl);
+        m_errBuf.remove(0, nl + 1);
+        if (!m_logPath.isEmpty()) {
+            QFile f(m_logPath);
+            if (f.open(QIODevice::Append))
+                f.write(line + '\n');
+        }
+        emit stderrText(QString::fromUtf8(line.left(400)));
+    }
+}
+
+void AcpClient::onError(QProcess::ProcessError error)
+{
+    if (error == QProcess::FailedToStart)
+        emit failed(QStringLiteral("Falha ao iniciar o processo do agente: %1").arg(m_proc.errorString()));
+}
+
+void AcpClient::onFinished(int exitCode, QProcess::ExitStatus status)
+{
+    Q_UNUSED(status);
+    m_ready = false;
+    if (m_promptActive) {
+        m_promptActive = false;
+        emit failed(QStringLiteral("O agente encerrou inesperadamente (código %1).").arg(exitCode));
+    }
+}
+
+void AcpClient::handleMessage(const QJsonObject &msg)
+{
+    if (msg.contains("method") && msg.contains("id")) {
+        handleRequest(msg);
+        return;
+    }
+    if (msg.contains("method")) {
+        handleNotification(msg);
+        return;
+    }
+    if (msg.contains("id")) {
+        const qint64 id = qint64(msg.value("id").toDouble());
+        if (m_callbacks.contains(id)) {
+            auto cb = m_callbacks.take(id);
+            cb(msg);
+        }
+    }
+}
+
+void AcpClient::handleRequest(const QJsonObject &msg)
+{
+    const QJsonValue id = msg.value("id");
+    const QString method = msg.value("method").toString();
+    const QJsonObject params = msg.value("params").toObject();
+
+    if (method == QLatin1String("session/request_permission")) {
+        emit permissionRequested(qint64(id.toDouble()), params.toVariantMap());
+        return;
+    }
+    if (method == QLatin1String("fs/read_text_file")) {
+        const QString path = params.value("path").toString();
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            sendError(id, -32603, QStringLiteral("Não foi possível ler o arquivo: %1").arg(path));
+            return;
+        }
+        QString content = QString::fromUtf8(f.readAll());
+        if (params.contains("line") || params.contains("limit")) {
+            const QStringList lines = content.split('\n');
+            const int start = qMax(0, params.value("line").toInt(1) - 1);
+            const int count = params.contains("limit") ? params.value("limit").toInt() : lines.size() - start;
+            content = lines.mid(start, count).join('\n');
+        }
+        QJsonObject result;
+        result.insert("content", content);
+        sendResult(id, result);
+        return;
+    }
+    if (method == QLatin1String("fs/write_text_file")) {
+        const QString path = params.value("path").toString();
+        const QString content = params.value("content").toString();
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            sendError(id, -32603, QStringLiteral("Não foi possível gravar o arquivo: %1").arg(path));
+            return;
+        }
+        f.write(content.toUtf8());
+        f.close();
+        sendResult(id, QJsonObject());
+        return;
+    }
+    sendError(id, -32601, QStringLiteral("Método não suportado: %1").arg(method));
+}
+
+void AcpClient::handleNotification(const QJsonObject &msg)
+{
+    const QString method = msg.value("method").toString();
+    if (method != QLatin1String("session/update"))
+        return;
+    const QJsonObject params = msg.value("params").toObject();
+    const QJsonObject update = params.value("update").toObject();
+    const QString kind = update.value("sessionUpdate").toString();
+
+    if (m_replaying)
+        return;
+    if (kind == QLatin1String("agent_message_chunk")) {
+        const QJsonObject content = update.value("content").toObject();
+        if (content.value("type").toString() == QLatin1String("text"))
+            emit chunk(content.value("text").toString());
+        return;
+    }
+    if (kind == QLatin1String("agent_thought_chunk")) {
+        const QJsonObject content = update.value("content").toObject();
+        if (content.value("type").toString() == QLatin1String("text"))
+            emit thought(content.value("text").toString());
+        return;
+    }
+    if (kind == QLatin1String("tool_call")) {
+        QVariantMap tool;
+        tool.insert("id", update.value("toolCallId").toString());
+        tool.insert("title", update.value("title").toString());
+        tool.insert("name", update.value("name").toString());
+        tool.insert("kind", update.value("kind").toString());
+        tool.insert("status", update.value("status").toString(QStringLiteral("pending")));
+        tool.insert("rawInput", update.value("rawInput").toVariant());
+        tool.insert("content", update.value("content").toVariant());
+        emit toolCall(tool);
+        return;
+    }
+    if (kind == QLatin1String("tool_call_update")) {
+        QVariantMap tool;
+        tool.insert("id", update.value("toolCallId").toString());
+        for (const QString &k : { "title", "name", "kind", "status" }) {
+            if (update.contains(k))
+                tool.insert(k, update.value(k).toVariant());
+        }
+        if (update.contains("rawInput"))
+            tool.insert("rawInput", update.value("rawInput").toVariant());
+        if (update.contains("rawOutput"))
+            tool.insert("rawOutput", update.value("rawOutput").toVariant());
+        if (update.contains("content"))
+            tool.insert("content", update.value("content").toVariant());
+        emit toolUpdate(tool);
+        return;
+    }
+    if (kind == QLatin1String("plan")) {
+        emit planUpdated(update.value("entries").toArray().toVariantList());
+        return;
+    }
+}
+
+} // namespace zabot

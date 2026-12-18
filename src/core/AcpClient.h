@@ -1,0 +1,102 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <functional>
+
+namespace zabot {
+
+// Minimal Agent Client Protocol (ACP v1) client over stdio (newline-delimited JSON-RPC 2.0).
+class AcpClient : public QObject
+{
+    Q_OBJECT
+public:
+    explicit AcpClient(QObject *parent = nullptr);
+    ~AcpClient() override;
+
+    void start(const QString &program, const QStringList &args, const QString &cwd,
+               const QProcessEnvironment &env, const QString &logPath = QString());
+    void connectSession(const QString &cwd, const QString &model, const QString &effort,
+                        const QString &mode, const QJsonArray &mcpServers = {},
+                        const QString &systemPrompt = QString(),
+                        const QString &resumeSessionId = QString());
+    void prompt(const QJsonArray &blocks);
+    void cancel();
+    void stopProcess();
+    void replyPermission(qint64 requestId, const QString &optionId, bool cancelled = false);
+
+    bool isRunning() const;
+    bool isReady() const { return m_ready; }
+    bool isPromptActive() const { return m_promptActive; }
+    QString sessionId() const { return m_sessionId; }
+
+signals:
+    void sessionReady(const QString &sessionId);
+    void configOptionsReady(const QVariantList &configOptions, const QVariantList &modes);
+    void chunk(const QString &text);
+    void thought(const QString &text);
+    void toolCall(const QVariantMap &tool);
+    void toolUpdate(const QVariantMap &tool);
+    void planUpdated(const QVariantList &entries);
+    void permissionRequested(qint64 requestId, const QVariantMap &request);
+    void promptFinished(const QString &stopReason);
+    void failed(const QString &message);
+    void stderrText(const QString &text);
+
+private slots:
+    void onStdout();
+    void onStderr();
+    void onError(QProcess::ProcessError error);
+    void onFinished(int exitCode, QProcess::ExitStatus status);
+
+private:
+    void send(const QJsonObject &obj);
+    void sendRequest(const QString &method, const QJsonObject &params,
+                     std::function<void(const QJsonObject &)> callback);
+    void sendResult(const QJsonValue &id, const QJsonObject &result);
+    void sendError(const QJsonValue &id, int code, const QString &message);
+    void handleMessage(const QJsonObject &msg);
+    void handleRequest(const QJsonObject &msg);
+    void handleNotification(const QJsonObject &msg);
+    void handleNewSession(const QJsonObject &result);
+    void sendNewSessionRequest(bool withSystemPrompt);
+    void sendLoadSessionRequest();
+    void applyNextConfig();
+    void flushPrompt();
+
+    QProcess m_proc;
+    QByteArray m_buf;
+    QByteArray m_errBuf;
+    qint64 m_nextId = 1;
+    qint64 m_initId = 0;
+    qint64 m_newId = 0;
+    qint64 m_promptId = 0;
+    bool m_ready = false;
+    bool m_initialized = false;
+    bool m_promptActive = false;
+    bool m_supportsSystemPrompt = false;
+    bool m_canLoadSession = false;
+    bool m_retriedSystemPrompt = false;
+    bool m_firstPrompt = true;
+    QString m_sessionId;
+    QString m_logPath;
+    QString m_requestedModel;
+    QString m_requestedEffort;
+    QString m_requestedMode;
+    QString m_systemPrompt;
+    QString m_resumeSessionId;
+    bool m_replaying = false;
+    QJsonArray m_pendingPrompt;
+    bool m_hasPendingPrompt = false;
+    QJsonArray m_mcpServers;
+    QList<QPair<QString, QJsonValue>> m_configQueue;
+    QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
+};
+
+} // namespace zabot
