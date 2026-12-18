@@ -1,4 +1,16 @@
-# Arquitetura da reconstrução
+---
+id: baseline-estado-atual
+titulo: Estado atual da base (reconstrução)
+status: vigente
+atualizado: 2026-12-18
+relacionados: [arq-visao-geral, docs/status.md]
+---
+
+# Estado atual da base (reconstrução)
+
+> Descreve o código **como ele está hoje** (monólito). A arquitetura-alvo está em
+> [`docs/arquitetura/`](../arquitetura/visao-geral.md) e o mapa de migração em
+> [`docs/ai/modulos.yaml`](../ai/modulos.yaml).
 
 ## Estrutura do repositório
 
@@ -17,7 +29,6 @@ src/core/Features.*         Connectors, Setup, Routines, Drafts, Usage, Approval
 ui/qml/                     140 arquivos QML/JS recuperados (árvore original do módulo Zabot)
 ui/assets/                  ícones, logos, avatares, conectores, catálogo, temas, páginas HTML
 ui/qmltypes/                zabot_ui_qt.qmltypes (contrato do módulo QML)
-tools/extract_resources.py  extração reproduzível a partir do binário 0.6.4-1
 docs/                       engenharia reversa, arquitetura e status
 ```
 

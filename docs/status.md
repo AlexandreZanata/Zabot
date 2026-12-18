@@ -1,5 +1,8 @@
 # Status da reconstrução
 
+> Estado verificado da base em 2026-12-18. O que vem a seguir está em
+> [`docs/plano/fases.md`](plano/fases.md); a arquitetura-alvo, em [`docs/arquitetura/`](arquitetura/visao-geral.md).
+
 ## Recuperado do binário 0.6.4-1 (fiel ao original)
 
 - 140 arquivos QML/JS (26.801 linhas) com a árvore original do módulo `Zabot`.

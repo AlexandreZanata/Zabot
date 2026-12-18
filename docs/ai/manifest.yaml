@@ -1,0 +1,171 @@
+# Manifesto AI-first do Zabot: fonte única das constantes do produto.
+# Regra (INV-14): mudou um valor aqui, atualize no mesmo PR as páginas que o citam.
+versao_manifesto: 1
+atualizado: "2026-12-18"
+
+produto:
+  nome: Zabot
+  descricao: Orquestrador de programação enterprise para devs, nativo para Linux.
+  repositorio: AlexandreZanata/Zabot
+  idioma_ui: pt-BR
+  idioma_docs: pt-BR
+  idioma_codigo: en
+
+# ADR-0002 (aceito). O identificador técnico abaixo está PROPOSTO: confirmar antes de aplicar na F0.
+identidade:
+  status: proposto
+  id_tecnico: zabot-orq
+  app_id: io.github.alexandrezanata.Zabot
+  pacote_deb_rpm: zabot-orq
+  prefixo: /opt/zabot-orq
+  desktop_file: io.github.alexandrezanata.Zabot.desktop
+  dbus_nome: io.github.alexandrezanata.Zabot
+  dados: ~/.local/share/zabot-orq
+  config: ~/.config/zabot-orq
+  cache: ~/.cache/zabot-orq
+  runtime: $XDG_RUNTIME_DIR/zabot-orq
+  politica_gerenciada: /etc/zabot-orq/policy.d
+  units_systemd_user:
+    - zabotd.service
+    - zabotd.socket
+    - zabot.slice
+    - zabot-tasks.slice
+  variavel_dados: ZABOT_DATA_DIR
+  legado_0_6:
+    nota: App zabot 0.6.x; coexistência na mesma máquina. Somente leitura (INV-12).
+    pacote: zabot
+    prefixo: /opt/zabot
+    desktop_file: zabot.desktop
+    dados: ~/.local/share/zabot
+    importador: zabotctl import-legacy
+
+binarios:
+  - nome: zabot
+    papel: UI Qt Quick (hoje monólito; alvo cliente fino)
+    estado: existe
+  - nome: zabotd
+    papel: núcleo (orquestrador, sessões ACP, políticas, persistência)
+    estado: "planejado: F2 (como biblioteca libzabotcore desde F0)"
+  - nome: zabotctl
+    papel: CLI, backup/import, ponte ACP (editores) e MCP
+    estado: "planejado: F2 (import-legacy na F0)"
+  - nome: zabot-sandbox
+    papel: sandbox por tarefa (bwrap + Landlock + seccomp + no_new_privs)
+    estado: "planejado: F1"
+  - nome: zabot-hub-bridge
+    papel: servidor MCP stdio que encaminha ao hub.sock (fallback do MCP-over-ACP)
+    estado: "planejado: F1"
+  - nome: zabot-whatsapp / zabot-telegram / zabot-discord
+    papel: sidecars Go de canais (JSON por linha em stdio)
+    estado: existe
+
+sockets:
+  core: $XDG_RUNTIME_DIR/zabot-orq/core.sock
+  hub: $XDG_RUNTIME_DIR/zabot-orq/hub.sock
+  lock: $XDG_RUNTIME_DIR/zabot-orq/core.lock
+
+stack:
+  qt: 6.8.3
+  qt_modulos: [Core, Gui, Qml, Quick, QuickControls2, Svg, Sql, Network, WebEngineQuick, PdfQuick]
+  cxx: 17
+  cmake_minimo: "3.21"
+  sqlite: "hoje via QtSql; alvo SQLite próprio com FTS5 (ADR-0007)"
+  protocolos:
+    agentes: ACP v1 (JSON-RPC 2.0 NDJSON em stdio)
+    ferramentas: MCP (MCP-over-ACP preferido; zabot-hub-bridge como fallback)
+    ui_nucleo: JSON-RPC 2.0 NDJSON sobre socket Unix (ADR-0006)
+    sidecars: JSON por linha {id, op, args} em stdio
+
+# Catálogo embutido hoje em src/core/Bots.cpp (BotsViewModel). INV-01: só estes caminhos executam trabalho de agente.
+agentes_nativos:
+  - {id: claude-code, nome: Claude Code}
+  - {id: codex, nome: Codex}
+  - {id: gemini, nome: Gemini CLI}
+  - {id: opencode, nome: OpenCode}
+  - {id: cursor, nome: Cursor Agent}
+  - {id: copilot, nome: GitHub Copilot}
+  - {id: cline, nome: Cline}
+  - {id: qwen, nome: Qwen Code}
+  - {id: grok, nome: Grok}
+  - {id: kimi, nome: Kimi}
+  - {id: devin, nome: Devin}
+  - {id: mistral, nome: Mistral Vibe}
+  - {id: hermes, nome: Hermes}
+  - {id: antigravity, nome: Antigravity}
+  - {id: freebuff, nome: Freebuff}
+
+# Metas de latência da coordenação (excluem o tempo do modelo). Medidas em te_handoffs/te_turn_metrics.
+slos:
+  SLO-01: {metrica: sobrecarga do hub por chamada MCP (agente -> zabotd -> resposta, sem o trabalho da ferramenta), alvo: "p95 <= 5 ms"}
+  SLO-02: {metrica: handoff quente (fim do turno ou message_agent -> session/prompt enviado ao destino ocioso), alvo: "p95 <= 50 ms"}
+  SLO-03: {metrica: despacho de tarefa pronta com agente pré-aquecido (dependências ok -> session/prompt), alvo: "p95 <= 100 ms"}
+  SLO-04: {metrica: fração de handoffs quentes durante um run ativo, alvo: ">= 95%"}
+  SLO-05: {metrica: evento entregue -> UI atualizada, alvo: "<= 16 ms; deltas de streaming agregados a cada 33 ms"}
+  SLO-06: {metrica: frame da UI com 6 tarefas em streaming, alvo: "p99 <= 16 ms"}
+  SLO-07: {metrica: bloqueio da thread da UI (pulsação do laço de eventos), alvo: "nenhum atraso > 50 ms"}
+
+decisoes:
+  ADR-0001: {titulo: Separar UI e núcleo (zabotd) em dois passos, status: aceito}
+  ADR-0002: {titulo: Identidade técnica própria e importação somente leitura, status: aceito}
+  ADR-0003: {titulo: Sandbox obrigatória por padrão; deb e RPM oficiais, status: aceito}
+  ADR-0004: {titulo: Somente agentes nativos via ACP, status: aceito}
+  ADR-0005: {titulo: Rodízio e interação rápida entre agentes, status: aceito}
+  ADR-0006: {titulo: IPC JSON-RPC 2.0 sobre socket Unix, status: aceito}
+  ADR-0007: {titulo: SQLite com escritor único, outbox e migrações por módulo, status: aceito}
+  ADR-0008: {titulo: Worktree git por tarefa, checkpoints e merge CAS, status: aceito}
+  ADR-0009: {titulo: Gateway MCP no núcleo, status: aceito}
+
+invariantes:
+  INV-01: Trabalho de agente só em agentes nativos via ACP; nada de APIs de modelo diretas.
+  INV-02: Os 140 QML/JS de ui/qml/ ficam congelados, exceto EXT-1/EXT-2 com ADR e capturas.
+  INV-03: Superfície dos 28 objetos de contexto e papéis de modelo preservada.
+  INV-04: Thread da UI nunca bloqueia.
+  INV-05: Só o StoreWriter do núcleo escreve no SQLite.
+  INV-06: Evento e projeção na mesma transação; push só após o commit.
+  INV-07: Toda tarefa tem worktree próprio, zabot-sandbox e principal com token.
+  INV-08: Nenhuma garantia de segurança depende só de session/request_permission.
+  INV-09: Segredos nunca em texto puro em disco ou no worktree; redigidos em logs e eventos.
+  INV-10: Caminho agente↔agente sem polling e sem spawn quando há agente quente.
+  INV-11: Esquema muda só por migração por módulo (expandir/contrair) com backup; N-1 lê o banco.
+  INV-12: Dados do zabot 0.6.x são somente leitura.
+  INV-13: UI e docs em PT-BR; identificadores de código em inglês.
+  INV-14: Docs e catálogos mudam no mesmo PR que o comportamento.
+  INV-15: Testes usam ZABOT_DATA_DIR temporário; sem segredos ou dados pessoais em fixtures.
+
+pontos_de_extensao_qml:
+  EXT-1:
+    objetivo: nova área "Tarefas" (grafo de runs/tarefas, PR/CI)
+    arquivo: ui/qml/Main.qml
+    linhas: "areas (l. 23), paleta de comandos (l. 350), Loader de áreas (l. 589)"
+    fase: F2
+  EXT-2:
+    objetivo: novo painel "Alterações" (diff, checkpoints, desfazer)
+    arquivo: ui/qml/features/bots/ToolsPanel.qml
+    linhas: "entries (l. 57) e mapa de páginas em open() (l. 66)"
+    fase: F1
+
+fases:
+  F0: Fundação sem mudança de comportamento
+  F1: MVP do orquestrador (ainda em processo, fronteira CoreApi pronta)
+  F2: v1 com zabotd, protocolo e systemd --user
+  F3: Enterprise
+
+comandos:
+  configurar: cmake -S . -B build -DCMAKE_PREFIX_PATH=<Qt>/6.8.3/gcc_64 -DCMAKE_BUILD_TYPE=Release
+  compilar: cmake --build build -j4
+  fumaca: ZABOT_DATA_DIR="$(mktemp -d)" ZABOT_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen ./build/zabot
+  testes: "planejado: F0 (ctest --test-dir build)"
+
+docs:
+  entrada: AGENTS.md
+  indice: docs/README.md
+  llms: llms.txt
+  modulos: docs/ai/modulos.yaml
+  eventos: docs/ai/eventos.yaml
+  glossario: docs/ai/glossario.md
+  playbooks: docs/ai/playbooks/
+  arquitetura: docs/arquitetura/
+  protocolo: docs/protocolo/
+  adr: docs/adr/
+  plano: docs/plano/
+  baseline: docs/baseline/estado-atual.md

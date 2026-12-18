@@ -1,0 +1,43 @@
+# Zabot
+
+> Orquestrador de programação enterprise para devs, nativo para Linux (C++17, Qt 6.8.3, QML). Orquestra agentes nativos (Claude Code, Codex, Gemini CLI, OpenCode…) via ACP, com rodízio entre agentes, interação agente↔agente em milissegundos, um worktree git e uma sandbox por tarefa.
+
+Documentação em PT-BR, escrita primeiro para agentes de IA. Comece por AGENTS.md e docs/ai/manifest.yaml. Regras invioláveis têm IDs INV-nn; decisões, ADR-nnnn.
+
+## Essencial
+
+- [AGENTS.md](AGENTS.md): porta de entrada, roteamento de contexto, regras, comandos e definição de pronto
+- [Manifesto](docs/ai/manifest.yaml): constantes do produto (identidade, caminhos, binários, metas SLO, decisões)
+- [Princípios e invariantes](docs/arquitetura/principios-e-invariantes.md): P-nn e INV-nn com forma de verificação
+- [Visão geral](docs/arquitetura/visao-geral.md): processos, quem fala com quem, caminho do monólito ao zabotd
+
+## Arquitetura
+
+- [Agentes nativos e rotatividade](docs/arquitetura/agentes-nativos-e-rotatividade.md): pool quente, barramento, roteador, metas de latência
+- [Orquestrador](docs/arquitetura/orquestrador.md): runs, tarefas, DAG, agendador, retomada, worktrees, PR/CI
+- [Segurança](docs/arquitetura/seguranca.md): sandbox, políticas, cofre, auditoria, offline
+- [Persistência](docs/arquitetura/persistencia.md): SQLite com escritor único, eventos, migrações, blobs
+- [UI e contratos QML](docs/arquitetura/ui-e-contratos-qml.md): 28 objetos de contexto, ClientStore, pontos de extensão
+- [Linux e distribuição](docs/arquitetura/linux-e-distribuicao.md): systemd --user, D-Bus, deb/RPM, atualização e rollback
+- [Observabilidade e qualidade](docs/arquitetura/observabilidade-e-qualidade.md): logs, rastreamento, testes, proteção do QML
+
+## Contratos legíveis por máquina
+
+- [Módulos](docs/ai/modulos.yaml): módulo → código atual → destino → tabelas → eventos → fase
+- [Eventos](docs/ai/eventos.yaml): catálogo de eventos duráveis e efêmeros
+- [Protocolo core-rpc](docs/protocolo/core-rpc.md): JSON-RPC 2.0 entre UI/CLI e zabotd
+- [Schema core-rpc](docs/protocolo/schemas/core-rpc.schema.json)
+- [Ferramentas do hub](docs/protocolo/hub-tools.md): ferramentas MCP expostas aos agentes
+- [Schema das ferramentas do hub](docs/protocolo/schemas/hub-tools.schema.json)
+
+## Decisões e plano
+
+- [ADRs](docs/adr/README.md): decisões aceitas (zabotd, identidade, sandbox, agentes nativos, rodízio, IPC, SQLite, worktrees, gateway MCP)
+- [Fases](docs/plano/fases.md): F0–F3 com critérios de aceite AC-Fx-nn
+- [Riscos e alternativas](docs/plano/riscos-e-alternativas.md)
+
+## Opcional
+
+- [Playbooks](docs/ai/playbooks/): receitas passo a passo para mudanças comuns
+- [Glossário](docs/ai/glossario.md): termos PT ↔ código ↔ tabela
+- [Estado atual](docs/baseline/estado-atual.md) e [status](docs/status.md): o que já existe e foi verificado

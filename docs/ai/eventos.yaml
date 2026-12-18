@@ -1,0 +1,93 @@
+# Catálogo de eventos do Zabot (INV-06, INV-14).
+# Duráveis: gravados em ev_events na mesma transação das projeções; entregues aos clientes após o commit.
+# Efêmeros: só no stream ao vivo do core-rpc, nunca persistidos.
+versao: 1
+atualizado: "2026-12-18"
+
+convencao:
+  tipo: "<modulo>.<algo_no_passado> (snake_case, em inglês)"
+  stream: "<entidade>:<id> (ex.: run:<id>, task:<id>, session:<id>, room:<id>, bot:<id>)"
+  payload_max_bytes: 65536   # CHECK de ev_events.payload_json; acima disso, blob por sha256
+  campos_base: [seq, event_id, type, version, stream_id, stream_version, correlation_id, causation_id, recorded_at_ms]
+  origem:
+    esquema-0.6: tipo já usado pelo formato original do zabot.db
+    novo: introduzido por esta arquitetura
+
+duraveis:
+  # --- orchestration ---
+  - {tipo: orchestration.run_started, origem: esquema-0.6, stream: run, payload: [run_id, project_id, title, origin], projeta: [or_runs], fase: F1}
+  - {tipo: orchestration.run_finished, origem: esquema-0.6, stream: run, payload: [run_id, state], projeta: [or_runs], fase: F1}
+  - {tipo: orchestration.task_created, origem: esquema-0.6, stream: task, payload: [task_id, run_id, parent_task_id, title, role, depends_on], projeta: [or_run_board, or_task_specs, or_task_deps], fase: F1}
+  - {tipo: orchestration.task_admitted, origem: esquema-0.6, stream: task, payload: [task_id, agent_id, account_id, warm], projeta: [or_run_board], fase: F1}
+  - {tipo: orchestration.principal_assigned, origem: esquema-0.6, stream: task, payload: [task_id, principal_id, depth], projeta: [or_run_board], fase: F1}
+  - {tipo: orchestration.task_status_changed, origem: novo, stream: task, payload: [task_id, status, substatus, reason], projeta: [or_run_board], fase: F1}
+  - {tipo: orchestration.turn_recorded, origem: esquema-0.6, stream: task, payload: [task_id, session_id, turn_number, tokens], projeta: [or_run_board, te_turn_metrics], fase: F1}
+  - {tipo: orchestration.integration_requested, origem: esquema-0.6, stream: task, payload: [task_id, target_ref], projeta: [or_run_board], fase: F1}
+  - {tipo: orchestration.task_finished, origem: esquema-0.6, stream: task, payload: [task_id, status, summary_ref], projeta: [or_run_board, me_results], fase: F1}
+  - {tipo: orchestration.task_interrupted, origem: novo, stream: task, payload: [task_id, old_epoch], projeta: [or_run_board], fase: F1}
+
+  # --- agents (pool, barramento, roteador) ---
+  - {tipo: agents.agent_changed, origem: esquema-0.6, stream: agent, payload: [agent_id], projeta: [ag_agents], fase: F0}
+  - {tipo: agents.message_sent, origem: novo, stream: run, payload: [message_id, from, to, kind, refs], projeta: [], fase: F1, nota: "commit antes do ack ao remetente (SLO-02)"}
+  - {tipo: agents.message_delivered, origem: novo, stream: run, payload: [message_id, to_principal, warm, latency_us], projeta: [te_handoffs], fase: F1}
+  - {tipo: agents.handoff, origem: novo, stream: run, payload: [handoff_id, from_principal, to_principal, warm], projeta: [te_handoffs, rm_rooms], fase: F1}
+  - {tipo: agents.failed_over, origem: novo, stream: task, payload: [task_id, from_agent, to_agent, reason], projeta: [or_task_specs], fase: F1}
+
+  # --- identity ---
+  - {tipo: identity.principal_created, origem: esquema-0.6, stream: principal, payload: [principal_id, task_id, agent_id, depth, scopes], projeta: [id_principals], fase: F1}
+  - {tipo: identity.principal_revoked, origem: esquema-0.6, stream: principal, payload: [principal_id, reason], projeta: [id_principals], fase: F1}
+
+  # --- execution ---
+  - {tipo: execution.session_opened, origem: esquema-0.6, stream: session, payload: [session_id, task_id, agent_id, resumed], projeta: [], fase: F1}
+  - {tipo: execution.session_closed, origem: esquema-0.6, stream: session, payload: [session_id, reason], projeta: [], fase: F1}
+  - {tipo: execution.turn_started, origem: esquema-0.6, stream: session, payload: [session_id, turn_number], projeta: [te_turn_metrics], fase: F1}
+  - {tipo: execution.turn_ended, origem: esquema-0.6, stream: session, payload: [session_id, turn_number, stop_reason, ttft_ms, duration_ms], projeta: [te_turn_metrics], fase: F1}
+  - {tipo: execution.message_recorded, origem: esquema-0.6, stream: session, payload: [session_id, message_id, role], projeta: [ex_transcript, bt_chat], fase: F0}
+  - {tipo: execution.effect_intended, origem: novo, stream: session, payload: [effect_id, kind, target], projeta: [ex_effects], fase: F1}
+  - {tipo: execution.effect_settled, origem: novo, stream: session, payload: [effect_id, status, result_hash], projeta: [ex_effects], fase: F1}
+
+  # --- workspaces ---
+  - {tipo: workspaces.workspace_ready, origem: esquema-0.6, stream: task, payload: [workspace_id, root_path, base_ref, branch_name], projeta: [ws_workspaces], fase: F1}
+  - {tipo: workspaces.checkpoint_created, origem: esquema-0.6, stream: task, payload: [checkpoint_id, revision, turn_number], projeta: [ws_checkpoints], fase: F1}
+  - {tipo: workspaces.reverted, origem: novo, stream: task, payload: [workspace_id, checkpoint_id], projeta: [ws_workspaces], fase: F1}
+  - {tipo: workspaces.merge_intended, origem: novo, stream: task, payload: [operation_id, target_ref, expected_target_rev, new_rev], projeta: [ws_merge_ops], fase: F1}
+  - {tipo: workspaces.merge_settled, origem: novo, stream: task, payload: [operation_id, status], projeta: [ws_merge_ops, ws_workspaces], fase: F1}
+  - {tipo: workspaces.released, origem: esquema-0.6, stream: task, payload: [workspace_id], projeta: [ws_workspaces], fase: F1}
+
+  # --- policy ---
+  - {tipo: policy.approval_requested, origem: novo, stream: task, payload: [approval_id, action, target], projeta: [po_approvals], fase: F1}
+  - {tipo: policy.approval_decided, origem: novo, stream: task, payload: [approval_id, status, decided_by_rule_id, decided_by], projeta: [po_approvals], fase: F1}
+  - {tipo: policy.rule_added, origem: novo, stream: policy, payload: [rule_id, effect, action, scope], projeta: [po_rules], fase: F1}
+  - {tipo: policy.rule_removed, origem: novo, stream: policy, payload: [rule_id], projeta: [po_rules], fase: F1}
+  - {tipo: policy.tool_definition_changed, origem: novo, stream: policy, payload: [server_name, tool_name, new_sha256], projeta: [po_tool_definitions], fase: F1}
+
+  # --- hub ---
+  - {tipo: hub.tool_called, origem: esquema-0.6, stream: session, payload: [session_id, tool, ok, duration_us], projeta: [], fase: F0}
+
+  # --- bots e rotinas ---
+  - {tipo: bots.definition_changed, origem: esquema-0.6, stream: bot, payload: [bot_id, definition_hash], projeta: [bt_bots], fase: F0}
+  - {tipo: bots.run_planned, origem: esquema-0.6, stream: bot, payload: [bot_run_id, routine_id, scheduled_for_ms], projeta: [bt_runs], fase: F0}
+  - {tipo: bots.run_started, origem: esquema-0.6, stream: bot, payload: [bot_run_id], projeta: [bt_runs], fase: F0}
+  - {tipo: bots.run_finished, origem: esquema-0.6, stream: bot, payload: [bot_run_id, outcome], projeta: [bt_runs], fase: F0}
+  - {tipo: bots.inbox_opened, origem: esquema-0.6, stream: bot, payload: [inbox_id, kind, title], projeta: [bt_inbox], fase: F0}
+
+  # --- rooms ---
+  - {tipo: rooms.entry_added, origem: novo, stream: room, payload: [room_id, seq, kind, author], projeta: [rm_entries], fase: F0}
+  - {tipo: rooms.turn_passed, origem: novo, stream: room, payload: [room_id, from_bot, to_bot, policy], projeta: [rm_rooms], fase: F0}
+  - {tipo: rooms.state_changed, origem: novo, stream: room, payload: [room_id, state], projeta: [rm_rooms], fase: F0}
+
+  # --- scm ---
+  - {tipo: scm.pr_opened, origem: novo, stream: run, payload: [pr_id, provider, number, url], projeta: [scm_pull_requests], fase: F1}
+  - {tipo: scm.check_failed, origem: novo, stream: run, payload: [pr_id, name, details_url], projeta: [scm_checks], fase: F2, nota: "dispara rotinas por evento e tarefa de correção"}
+  - {tipo: scm.check_passed, origem: novo, stream: run, payload: [pr_id, name], projeta: [scm_checks], fase: F2}
+  - {tipo: scm.review_comment, origem: novo, stream: run, payload: [pr_id, author, path, line, body_ref], projeta: [], fase: F2}
+
+  # --- updates ---
+  - {tipo: updates.drain_started, origem: novo, stream: system, payload: [from_version, to_version], projeta: [], fase: F2}
+  - {tipo: updates.restarted, origem: novo, stream: system, payload: [version, epoch], projeta: [], fase: F2}
+
+efemeros:
+  - {metodo: turn/delta, alimenta: [Chat.partial, Chat.partialBlocks], coalesce_ms: 33}
+  - {metodo: turn/status, alimenta: [Chat.busy, Chat.tools, Chat.activity, Chat.currentTool]}
+  - {metodo: pool/state, alimenta: [Activity]}
+  - {metodo: terminal/output, alimenta: [TerminalView]}
