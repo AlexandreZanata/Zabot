@@ -11,6 +11,18 @@ Reconstrução do aplicativo **zabot 0.6.4-1** (`Agentes de IA no seu computador
 - Backend: reimplementação em **C++/Qt 6** dos 28 singletons consumidos pelo QML, com
   persistência compatível com os dados do app original (`~/.local/share/zabot`).
 
+## Objetivo atual — agente orquestrador enterprise
+
+Este repositório (`AlexandreZanata/ZaturoBot`, privado) passa a ser o principal do projeto.
+A base visual e funcional é a do Zabot reconstruído acima; o objetivo é construir um
+**agente orquestrador de programação enterprise voltado para desenvolvedores**, nativo para
+Linux, usando como referência o novo cliente do OpenCode reconstruído como app nativo e
+mantendo o visual do Zabot.
+
+Preservação: o código Rust anterior do ZaturoBot foi mantido na branch
+`arquivo/rust-legado-2026` e na tag `pre-zabot-2026-12-18` (estado `542b62b`, 2026-11-18);
+as demais branches históricas do repo foram mantidas.
+
 ## Compilar e executar
 
 ```bash
