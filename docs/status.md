@@ -168,11 +168,12 @@
 
 ## Verificação das pendências (2026-12-18)
 
-- Repositório principal: o código passou para `AlexandreZanata/ZaturoBot` (privado), que
-  vira a base do agente orquestrador enterprise para devs (visual do Zabot, referência no
-  cliente OpenCode nativo). O Rust antigo foi preservado na branch
-  `arquivo/rust-legado-2026` e na tag `pre-zabot-2026-12-18` (`542b62b`); o repo privado
-  `AlexandreZanata/Zabot` fica como espelho de backup.
+- Repositório principal: `AlexandreZanata/Zabot` (público) é a base do agente
+  orquestrador enterprise para devs (visual do Zabot, referência no cliente OpenCode
+  nativo); os artefatos de engenharia reversa (doc de análise e script de extração)
+  foram retirados da árvore e ficam só no histórico git. O `AlexandreZanata/ZaturoBot`
+  fica privado como preservação: Rust antigo na branch `arquivo/rust-legado-2026` e na
+  tag `pre-zabot-2026-12-18` (`542b62b`), mais um snapshot desta base.
 
 - WhatsApp isolado: sidecar falso (`ZABOT_TEST_SIDECAR_PROGRAM`) + contato permitido
   semeado exercitou, no app, hello/start, roteamento de mensagem recebida para o agente
