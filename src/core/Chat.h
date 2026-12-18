@@ -18,6 +18,7 @@ class AcpClient;
 class ConnectorsViewModel;
 class KnowledgeViewModel;
 class RoutinesViewModel;
+class BrowsersViewModel;
 
 // Model behind Chat.messages; roles match MessageItem.qml's required properties.
 class MessagesModel : public QAbstractListModel
@@ -117,6 +118,7 @@ public:
                            ConnectorsViewModel *connectors, KnowledgeViewModel *knowledge,
                            RoutinesViewModel *routines, QObject *parent = nullptr);
     ~ChatViewModel() override;
+    void setBrowsers(BrowsersViewModel *browsers) { m_browsers = browsers; }
 
     QVariantList topics() const;
     QString topicId() const { return m_topicId; }
@@ -243,6 +245,7 @@ private:
     ConnectorsViewModel *m_connectors = nullptr;
     KnowledgeViewModel *m_knowledge = nullptr;
     RoutinesViewModel *m_routines = nullptr;
+    BrowsersViewModel *m_browsers = nullptr;
     struct ChatSession {
         QString botId;
         QString topicId;

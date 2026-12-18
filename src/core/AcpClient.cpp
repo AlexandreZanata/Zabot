@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QDebug>
+#include <QUuid>
 
 namespace zabot {
 
@@ -30,6 +31,13 @@ void AcpClient::connectSession(const QString &cwd, const QString &model, const Q
     m_requestedEffort = effort;
     m_requestedMode = mode;
     m_mcpServers = mcpServers;
+    if (!m_acpTools.isEmpty()) {
+        QJsonObject server;
+        server.insert("type", "acp");
+        server.insert("name", m_acpServerName.isEmpty() ? QStringLiteral("zabot") : m_acpServerName);
+        server.insert("serverId", m_acpServerName.isEmpty() ? QStringLiteral("zabot") : m_acpServerName);
+        m_mcpServers.append(server);
+    }
     m_systemPrompt = systemPrompt;
     m_resumeSessionId = resumeSessionId;
     m_replaying = false;
@@ -289,6 +297,117 @@ bool AcpClient::isRunning() const
     return m_proc.state() != QProcess::NotRunning;
 }
 
+void AcpClient::setAcpMcpTools(const QString &serverName, const QJsonArray &tools)
+{
+    m_acpServerName = serverName;
+    m_acpTools = tools;
+}
+
+void AcpClient::completeMcpToolCall(const QString &token, bool ok, const QString &text,
+                                    const QByteArray &imagePng)
+{
+    if (!m_mcpPending.contains(token))
+        return;
+    const QJsonValue outerId = m_mcpPending.take(token);
+    QJsonArray content;
+    if (!text.isEmpty() || imagePng.isEmpty()) {
+        QJsonObject block;
+        block.insert("type", "text");
+        block.insert("text", text);
+        content.append(block);
+    }
+    if (!imagePng.isEmpty()) {
+        QJsonObject block;
+        block.insert("type", "image");
+        block.insert("data", QString::fromLatin1(imagePng.toBase64()));
+        block.insert("mimeType", "image/png");
+        content.append(block);
+    }
+    QJsonObject serverInfo;
+    serverInfo.insert("name", "zabot");
+    serverInfo.insert("version", "0.6.4");
+    QJsonObject meta;
+    meta.insert("io.modelcontextprotocol/serverInfo", serverInfo);
+    QJsonObject result;
+    result.insert("resultType", "complete");
+    result.insert("content", content);
+    result.insert("isError", !ok);
+    result.insert("_meta", meta);
+    QJsonObject carrier;
+    carrier.insert("result", result);
+    sendResult(outerId, carrier);
+}
+
+void AcpClient::handleMcpMessage(const QJsonValue &outerId, const QJsonObject &params)
+{
+    const QString method = params.value("method").toString();
+    const QJsonObject inner = params.value("params").toObject();
+    QJsonObject serverInfo;
+    serverInfo.insert("name", "zabot");
+    serverInfo.insert("version", "0.6.4");
+    QJsonObject meta;
+    meta.insert("io.modelcontextprotocol/serverInfo", serverInfo);
+
+    auto sendInner = [this, outerId](const QJsonObject &result) {
+        QJsonObject carrier;
+        carrier.insert("result", result);
+        sendResult(outerId, carrier);
+    };
+    auto sendInnerError = [this, outerId](int code, const QString &message) {
+        QJsonObject err;
+        err.insert("code", code);
+        err.insert("message", message);
+        QJsonObject carrier;
+        carrier.insert("error", err);
+        sendResult(outerId, carrier);
+    };
+
+    if (method == QLatin1String("server/discover")) {
+        QJsonObject result;
+        result.insert("resultType", "complete");
+        result.insert("supportedVersions", QJsonArray{ QStringLiteral("2026-07-28") });
+        QJsonObject caps;
+        caps.insert("tools", QJsonObject());
+        result.insert("capabilities", caps);
+        result.insert("instructions", QStringLiteral("Ferramentas do zabot (navegador interno do agente)."));
+        result.insert("_meta", meta);
+        result.insert("ttlMs", 3600000);
+        result.insert("cacheScope", "private");
+        sendInner(result);
+        return;
+    }
+    if (method == QLatin1String("tools/list")) {
+        QJsonObject result;
+        result.insert("resultType", "complete");
+        result.insert("tools", m_acpTools);
+        result.insert("_meta", meta);
+        result.insert("ttlMs", 300000);
+        result.insert("cacheScope", "private");
+        sendInner(result);
+        return;
+    }
+    if (method == QLatin1String("tools/call")) {
+        const QString name = inner.value("name").toString();
+        const QJsonObject args = inner.value("arguments").toObject();
+        bool known = false;
+        for (const QJsonValue &tv : m_acpTools) {
+            if (tv.toObject().value("name").toString() == name) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            sendInnerError(-32602, QStringLiteral("Ferramenta desconhecida: %1").arg(name));
+            return;
+        }
+        const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        m_mcpPending.insert(token, outerId);
+        emit mcpToolCall(token, name, args);
+        return;
+    }
+    sendInnerError(-32601, QStringLiteral("Método não suportado: %1").arg(method));
+}
+
 void AcpClient::replyPermission(qint64 requestId, const QString &optionId, bool cancelled)
 {
     QJsonObject outcome;
@@ -423,6 +542,10 @@ void AcpClient::handleRequest(const QJsonObject &msg)
 
     if (method == QLatin1String("session/request_permission")) {
         emit permissionRequested(qint64(id.toDouble()), params.toVariantMap());
+        return;
+    }
+    if (method == QLatin1String("mcp/message")) {
+        handleMcpMessage(id, params);
         return;
     }
     if (method == QLatin1String("fs/read_text_file")) {

@@ -60,6 +60,7 @@ int main(int argc, char *argv[])
     QObject::connect(&chat, &ChatViewModel::topicChanged, &activity, &ActivityViewModel::refresh);
     ConsolesViewModel consoles;
     BrowsersViewModel browsers;
+    chat.setBrowsers(&browsers);
     ChannelViewModel whatsapp("whatsapp", "WhatsApp");
     ChannelViewModel telegram("telegram", "Telegram");
     ChannelViewModel discord("discord", "Discord");

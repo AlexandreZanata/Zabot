@@ -87,7 +87,15 @@
   bot, saída em `TerminalView` C++ (QPainter, teclado, scroll, copiar, campainha).
 - Busca global (`Search`) no `zabot.db` e nas mensagens locais.
 - Navegador interno (QtWebEngine) e visualizador de PDF (QtQuick.Pdf) originais habilitados
-  (`App.webEngine`/`App.pdfViewer` = `true`); ponte `Browsers` sintetiza mouse/teclado/texto.
+  (`App.webEngine`/`App.pdfViewer` = `true`); ponte `Browsers` sintetiza mouse/teclado/texto,
+  roteia pedidos do agente até o `BrowserView` (abrindo o painel se preciso), converte
+  capturas de tela e resolve arquivos de upload presos à pasta de trabalho.
+- Servidor MCP-over-ACP no `AcpClient` (`mcp/message`, `server/discover`, `tools/list`,
+  `tools/call`, respostas com `resultType`/`_meta`/imagens) expondo ao agente as ferramentas
+  do hub: `browser_navigate`, `browser_snapshot`, `browser_act`, `browser_evaluate` no chat
+  (testado ponta a ponta com Claude real navegando e lendo uma página) e Ferramentas de
+  canal (`room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`,
+  `file_fetch`) nas salas.
 - OAuth dos conectores: descoberta de `oauth-protected-resource` + authorization server,
   registro dinâmico de cliente (DCR), PKCE S256, servidor local de callback
   (`127.0.0.1:47821/callback`), troca de token, refresh automático e persistência dos
@@ -95,9 +103,13 @@
 - Login de contas pelo app (`Setup.login`): executa o comando de login do agente (ex.:
   `claude auth login`), captura a URL, envia o código digitado e verifica as credenciais.
 - Uso (`Usage`): contas Claude consultadas em `api.anthropic.com/api/oauth/usage`
-  (janelas 5 h/semana/Sonnet/Opus, plano, reset) e contas Codex em
-  `chatgpt.com/backend-api/wham/usage` (janela primária/secundária, plano, e-mail);
-  faixa "Usado" no rodapé da lista de agentes; demais provedores aparecem com "--".
+  (janelas 5 h/semana/Sonnet/Opus, plano, reset), contas Codex em
+  `chatgpt.com/backend-api/wham/usage` (janela primária/secundária, plano, e-mail),
+  Copilot via `gh auth token` + `copilot_internal/user` (Chat/Completions/Premium, plano,
+  reset) e Cursor lendo `state.vscdb` + chave do keyring (`secret-tool`), decriptando
+  `cursor-safe-storage:v1:` (PBKDF2 + AES-128-CBC) e consultando
+  `cursor.com/api/usage-summary` (Mensal/Auto/API, pedidos, sob demanda, plano, e-mail,
+  reset); faixa "Usado" no rodapé da lista de agentes; detalhes de erro/logout por provedor.
 - Canais WhatsApp/Telegram/Discord: protocolo JSON por linha dos sidecars Go do pacote
   (`{id, op, args}` / eventos / respostas), pareamento por QR ou token/telefone, aprovação e
   recusa de pareamento, contatos/grupos, envio/edição/reação/digitação/leitura/download,
@@ -106,10 +118,12 @@
   evita subir sidecar junto do app original; números e configurações em
   `channels/<canal>.json` e `connectors/clone-state.json`.
 - Canais (`Rooms`) avançados: estados `active`/`stopped`/`archived`, turno e dono da tarefa,
-  handoffs com limite (`maxHandoffs`), estados dos membros, resposta citada (`reply`),
-  entradas de mensagem/handoff/mail, lista de arquivos + hash/pasta do canal, menção
-  `@Nome` para escolher o próximo agente, rodízio real entre agentes via ACP e retomada de
-  turno parado.
+  handoffs com limite (`maxHandoffs`), fila na ordem dos `@menções` do dono, estados dos
+  membros (trabalhando/na fila/espera você/falhou), resposta citada (`reply`), entradas de
+  mensagem/handoff/mail/file, manifesto de arquivos (dono, destinatários, tipo, tamanho,
+  SHA-256) + pasta e limite de tamanho, ferramentas MCP `room_*`/`mail_*`/`file_*` com
+  prompt de canal, rodízio real entre agentes via ACP (testado entre dois agentes com
+  passagem de volta ao dono) e retomada de turno parado.
 - Rotinas com agenda `cron` (5 campos) além dos tipos simples, pré-verificação (`precheck`
   argv; saída diferente de zero registra `skipped_precheck`) e disparo por evento
   (`events` = nº de triggers, avaliação de filtros source/kind/equals/contains/match).
@@ -117,22 +131,29 @@
   ferramentas e aprovação ao trocar de tópico/agente; `Activity` lista todos os turnos
   ativos e permite interromper por tópico; conclusão atualiza mensagens/DB/lista mesmo em
   tópico não aberto.
-- Uso (`Usage`) do Copilot real via `gh auth token` + `https://api.github.com/copilot_internal/user`
-  (chat, completions, interações premium, plano, reset); Cursor aparece como indisponível
-  porque o token fica criptografado no safe storage do sistema.
-- Atualizador (`Updates.check`): compara a versão instalada com o candidato do APT
-  (`apt-cache policy zabot`, lista oficial `updates.flabot.app/zabot/apt`).
+- Atualizador (`Updates`): verificação automática ao abrir e a cada 6 h; compara a versão
+  instalada com o candidato do APT (`apt-cache policy zabot`, lista oficial
+  `updates.flabot.app/zabot/apt`), aplica com elevação (`pkexec apt-get install -y
+  --only-upgrade zabot`) quando instalado em `/opt/zabot`, reinicia quando os bots
+  terminam (ou à força), cancela o reinício agendado e detecta rollback por
+  `update-rollback.json`. Em build de desenvolvimento a atualização aparece como
+  disponível/oferecida, sem aplicar por conta própria.
 - `startup.qml` reconstruído (splash com marca e detalhe de carregamento) e exibido por
   ~120 ms antes da janela principal.
 
-## Pendências para paridade total
+## Limitações de verificação / pendências
 
-- Uso (`Usage`) do Cursor: o token em `state.vscdb` usa `cursor-safe-storage:v1:` e exige
-  a chave do keyring do sistema; Gemini/OpenCode não têm fonte de uso no app original.
-- Ferramentas do navegador interno chamadas pelo agente (`browser_navigate`,
-  `browser_snapshot`, `browser_act`, `browser_evaluate`) via hub/MCP-over-ACP — o
-  navegador manual e a ponte `Browsers` funcionam, mas o agente não recebe essas tools.
-- Atualizador APT: o `check` compara com o candidato do APT; baixar/aplicar a atualização
-  com elevação (`pkexec`/`apt-get`) e rolling back ainda não foram exercitados.
-- Canôais de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
+- Canais WhatsApp: o protocolo do sidecar Go e o fluxo de pareamento/QR estão
+  implementados, mas os testes ponta a ponta foram feitos com Telegram (sidecar falso via
+  proxy TLS); não foi aberta sessão WhatsApp real para não conflitar com o app original em
+  execução neste computador.
+- Atualizador APT: a verificação (`apt-cache policy`) foi exercitada, mas não há versão
+  candidata mais nova que a instalada neste ambiente e o caminho `pkexec apt-get` não foi
+  executado de fato (também depende de agente polkit gráfico).
+- Ferramentas de chat do hub original que não fazem parte das telas/QML recuperadas
+  (`ask_user`, `propose_routine`, `request_app`, `attach_file`, `list_teammates`,
+  `message_agent`, `find_tools`/`call_tool` e `whatsapp_read`/`whatsapp_act` para o
+  orquestrador) continuam sem exposição MCP no clone; o orquestrador de canais responde
+  diretamente e o chat usa os cartões apenas quando já existem no banco.
+- Anexos de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
   ficam simplificados.

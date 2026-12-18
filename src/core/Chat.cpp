@@ -23,6 +23,8 @@
 #include <QGuiApplication>
 #include <functional>
 #include <QClipboard>
+#include <QPointer>
+#include <QJsonArray>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTimer>
@@ -183,6 +185,108 @@ void MessagesModel::updateRow(const QString &messageId, const QVariantMap &chang
 // ===========================================================================
 // ChatViewModel
 // ===========================================================================
+static QJsonArray browserToolSchemas()
+{
+    QJsonArray tools;
+    auto schema = [](const QJsonObject &props, const QJsonArray &required = {}) {
+        QJsonObject s;
+        s.insert("type", "object");
+        s.insert("properties", props);
+        if (!required.isEmpty())
+            s.insert("required", required);
+        return s;
+    };
+    auto str = [](const QString &desc) {
+        QJsonObject p;
+        p.insert("type", "string");
+        p.insert("description", desc);
+        return p;
+    };
+    auto num = [](const QString &desc) {
+        QJsonObject p;
+        p.insert("type", "integer");
+        p.insert("description", desc);
+        return p;
+    };
+    auto boolean = [](const QString &desc) {
+        QJsonObject p;
+        p.insert("type", "boolean");
+        p.insert("description", desc);
+        return p;
+    };
+
+    {
+        QJsonObject props;
+        QJsonArray actions{ "open", "new_tab", "list_tabs", "switch_tab", "close_tab", "back", "forward", "reload" };
+        QJsonObject action;
+        action.insert("type", "string");
+        action.insert("enum", actions);
+        action.insert("description", "Ação de navegação. Padrão: open.");
+        props.insert("action", action);
+        props.insert("url", str("Endereço ou busca (para open/new_tab)."));
+        props.insert("tab", num("Índice da aba (para switch_tab/close_tab)."));
+        QJsonObject t;
+        t.insert("name", "browser_navigate");
+        t.insert("description", QStringLiteral("Abre uma página ou controla as abas do navegador interno do zabot, na tela que o dono vê. Use open com url para navegar, list_tabs para listar, new_tab para abrir outra aba, switch_tab/close_tab com tab, e back/forward/reload. Depois de abrir, use browser_snapshot para ler a página e obter as referências (ref) dos elementos."));
+        t.insert("inputSchema", schema(props));
+        tools.append(t);
+    }
+    {
+        QJsonObject props;
+        QJsonObject mode;
+        mode.insert("type", "string");
+        mode.insert("enum", QJsonArray{ "interactive", "text", "screenshot" });
+        mode.insert("description", "interactive (padrão) traz título, URL, texto e elementos interativos com ref; text traz o texto da página; screenshot tira uma foto da tela.");
+        props.insert("mode", mode);
+        props.insert("max_chars", num("Limite de caracteres do conteúdo (padrão 30000)."));
+        QJsonObject t;
+        t.insert("name", "browser_snapshot");
+        t.insert("description", QStringLiteral("Lê a aba atual do navegador interno: elementos interativos com referências (ref) para usar em browser_act, texto ou captura de tela (mode=screenshot). Chame antes de agir para obter os refs e de novo se a página mudar."));
+        t.insert("inputSchema", schema(props));
+        tools.append(t);
+    }
+    {
+        QJsonObject props;
+        QJsonArray actions{ "click", "type", "select", "check", "hover", "upload", "press", "scroll", "wait", "dialog" };
+        QJsonObject action;
+        action.insert("type", "string");
+        action.insert("enum", actions);
+        action.insert("description", "Ação a executar. click/type/select/check/hover/upload usam ref do browser_snapshot; press usa key; scroll usa direction/amount; wait usa text/timeout_ms; dialog aceita/recusa um alerta.");
+        props.insert("action", action);
+        props.insert("ref", str("Referência do elemento vinda de browser_snapshot (ex.: e12)."));
+        props.insert("text", str("Texto a digitar (type), opção a escolher (select), texto a esperar (wait) ou texto do alerta (dialog)."));
+        props.insert("key", str("Tecla para press (Enter, Tab, Escape, ArrowDown, Control+a...)."));
+        QJsonObject dir;
+        dir.insert("type", "string");
+        dir.insert("enum", QJsonArray{ "up", "down", "left", "right" });
+        dir.insert("description", "Direção para scroll (padrão down).");
+        props.insert("direction", dir);
+        props.insert("amount", num("Quantidade em pixels para scroll."));
+        props.insert("timeout_ms", num("Tempo máximo em milissegundos para wait (padrão 5000)."));
+        QJsonObject files;
+        files.insert("type", "array");
+        files.insert("items", QJsonObject{ { "type", "string" } });
+        files.insert("description", "Arquivos para upload: caminhos relativos à pasta de trabalho do agente.");
+        props.insert("files", files);
+        props.insert("accept", boolean("Para dialog: false recusa o alerta; padrão aceita."));
+        QJsonObject t;
+        t.insert("name", "browser_act");
+        t.insert("description", QStringLiteral("Age na página aberta no navegador interno usando o ref obtido em browser_snapshot: click, type (com text), select (com text), check, hover, upload (com files), press (com key), scroll (direction/amount), wait (text/timeout_ms) ou dialog (accept). Depois de agir, leia o retorno e chame browser_snapshot se a página mudou."));
+        t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("action") }));
+        tools.append(t);
+    }
+    {
+        QJsonObject props;
+        props.insert("script", str("Código JavaScript assíncrono a executar na página. Use return para devolver um valor."));
+        QJsonObject t;
+        t.insert("name", "browser_evaluate");
+        t.insert("description", QStringLiteral("Executa um script JavaScript na página aberta no navegador interno e devolve o resultado em JSON (até 20000 caracteres). Use para ler dados que o snapshot não mostra ou interagir quando não há ref."));
+        t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("script") }));
+        tools.append(t);
+    }
+    return tools;
+}
+
 ChatViewModel::ChatViewModel(MarkdownSupport *markdown, BotsViewModel *bots, ApprovalsViewModel *approvals,
                              ConnectorsViewModel *connectors, KnowledgeViewModel *knowledge,
                              RoutinesViewModel *routines, QObject *parent)
@@ -1114,6 +1218,24 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
             systemPrompt += QStringLiteral("\n## Agora\n%1, fuso %2.\n")
                     .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")),
                          bot.value("timezone").toString().isEmpty() ? QStringLiteral("UTC") : bot.value("timezone").toString());
+        }
+        if (m_browsers && agent == QLatin1String("claude-code")) {
+            client->setAcpMcpTools(QStringLiteral("hub"), browserToolSchemas());
+            QPointer<AcpClient> guard(client);
+            connect(client, &AcpClient::mcpToolCall, this,
+                    [this, guard, botId](const QString &token, const QString &name, const QJsonObject &args) {
+                if (!guard)
+                    return;
+                if (!m_browsers) {
+                    guard->completeMcpToolCall(token, false, QStringLiteral("O navegador do zabot não está disponível."));
+                    return;
+                }
+                m_browsers->request(botId, name, args,
+                                    [guard, token](bool ok, const QString &text, const QByteArray &png) {
+                    if (guard)
+                        guard->completeMcpToolCall(token, ok, text, png);
+                });
+            });
         }
         QString resumeId;
         const QJsonObject savedSession = m_local.value("sessions").toObject().value(topicId).toObject();

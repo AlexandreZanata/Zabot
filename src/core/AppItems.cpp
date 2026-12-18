@@ -13,6 +13,9 @@
 #include <QRegularExpression>
 #include <QStyleHints>
 #include <QUrl>
+#include <QStandardPaths>
+#include <QCoreApplication>
+#include <QTimer>
 
 namespace zabot {
 
@@ -413,8 +416,39 @@ void BackgroundSingleton::quit()
 UpdatesViewModel::UpdatesViewModel(QObject *parent, QObject *busySource)
     : QObject(parent), m_busySource(busySource)
 {
-    m_checkedText = QStringLiteral("Verificado agora");
-    m_detail = QStringLiteral("Este build não atualiza sozinho.");
+    const bool hasApt = !QStandardPaths::findExecutable("apt-cache").isEmpty()
+            && QFileInfo::exists(QStringLiteral("/var/lib/dpkg/status"));
+    m_available = hasApt;
+    m_canApply = hasApt && !QStandardPaths::findExecutable("pkexec").isEmpty()
+            && !QStandardPaths::findExecutable("apt-get").isEmpty()
+            && QCoreApplication::applicationFilePath().startsWith(QLatin1String("/opt/zabot/"));
+    if (hasApt) {
+        m_detail = QStringLiteral("As atualizações chegam pelo APT do sistema.");
+        // Detecta um rollback deixado pelo instalador (update-rollback.json).
+        const QJsonDocument rb = readJsonFile(dataDir() + QStringLiteral("/update-rollback.json"));
+        if (rb.isObject()) {
+            m_rolledBack = rb.object().value("version").toString();
+            QFile::remove(dataDir() + QStringLiteral("/update-rollback.json"));
+        }
+    } else {
+        m_phase = QStringLiteral("unsupported");
+        m_detail = QStringLiteral("Este build não tem servidor de atualização configurado.");
+    }
+    m_restartTimer = new QTimer(this);
+    m_restartTimer->setInterval(3000);
+    connect(m_restartTimer, &QTimer::timeout, this, [this]() {
+        if (m_restartWhenIdle && m_phase == QLatin1String("ready") && busy() <= 0) {
+            m_restartTimer->stop();
+            restartNow();
+        }
+    });
+    if (hasApt) {
+        QTimer::singleShot(2000, this, [this]() { if (m_phase == QLatin1String("idle")) check(); });
+        QTimer *periodic = new QTimer(this);
+        periodic->setInterval(6 * 60 * 60 * 1000);
+        connect(periodic, &QTimer::timeout, this, [this]() { check(); });
+        periodic->start();
+    }
 }
 
 int UpdatesViewModel::busy() const
@@ -441,9 +475,94 @@ void UpdatesViewModel::setChannel(const QString &v)
     emit changed();
 }
 
-void UpdatesViewModel::restart(bool) { emit failed(QStringLiteral("Atualização automática não está disponível neste build.")); }
+void UpdatesViewModel::restart(bool force)
+{
+    if (m_phase != QLatin1String("ready")) {
+        emit failed(QStringLiteral("Não há atualização pronta para instalar."));
+        return;
+    }
+    if (!force && busy() > 0) {
+        m_restartWhenIdle = true;
+        m_restartTimer->start();
+        emit changed();
+        return;
+    }
+    restartNow();
+}
+
+void UpdatesViewModel::restartNow()
+{
+    m_restartWhenIdle = false;
+    if (m_restartTimer)
+        m_restartTimer->stop();
+    const QString program = QCoreApplication::applicationFilePath();
+    const QStringList args = QCoreApplication::arguments().mid(1);
+    if (QProcess::startDetached(program, args))
+        QCoreApplication::quit();
+    else
+        emit failed(QStringLiteral("Não foi possível reiniciar o zabot."));
+}
+
 void UpdatesViewModel::dismissBanner() { if (!m_bannerDismissed) { m_bannerDismissed = true; emit changed(); } }
-void UpdatesViewModel::download() {}
+
+void UpdatesViewModel::download()
+{
+    if (m_phase != QLatin1String("available") || m_candidate.isEmpty())
+        return;
+    if (!m_canApply) {
+        m_phase = QStringLiteral("failed");
+        m_detail = QStringLiteral("Este build não aplica atualizações pelo próprio app; use o Atualizador de Programas do sistema.");
+        emit failed(m_detail);
+        emit changed();
+        return;
+    }
+    m_phase = QStringLiteral("downloading");
+    m_progress = 0.0;
+    m_progressText = QStringLiteral("Baixando e instalando pelo APT…");
+    m_detail = QStringLiteral("Instalando a versão %1…").arg(m_latest);
+    emit changed();
+    if (m_upgradeProc) {
+        m_upgradeProc->disconnect(this);
+        m_upgradeProc->deleteLater();
+    }
+    m_upgradeProc = new QProcess(this);
+    connect(m_upgradeProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus) {
+        const QString err = QString::fromUtf8(m_upgradeProc->readAllStandardError()).trimmed();
+        m_upgradeProc->deleteLater();
+        m_upgradeProc = nullptr;
+        if (code == 0) {
+            m_phase = QStringLiteral("ready");
+            m_progress = 1.0;
+            m_progressText = QString();
+            m_detail = QStringLiteral("Versão %1 pronta para instalar. Reinicie para usar.").arg(m_latest);
+            m_checkedText = QStringLiteral("Verificado agora");
+        } else {
+            m_phase = QStringLiteral("failed");
+            m_progressText = QString();
+            m_detail = err.isEmpty() ? QStringLiteral("Não foi possível instalar a atualização pelo APT.")
+                                     : QStringLiteral("Não foi possível instalar a atualização: %1").arg(err.left(300));
+            emit failed(m_detail);
+        }
+        emit changed();
+    });
+    connect(m_upgradeProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart)
+            return;
+        m_phase = QStringLiteral("failed");
+        m_progressText = QString();
+        m_detail = QStringLiteral("Não foi possível iniciar a troca de versão.");
+        if (m_upgradeProc) {
+            m_upgradeProc->deleteLater();
+            m_upgradeProc = nullptr;
+        }
+        emit failed(m_detail);
+        emit changed();
+    });
+    m_upgradeProc->start(QStringLiteral("pkexec"),
+                         { QStringLiteral("apt-get"), QStringLiteral("install"), QStringLiteral("-y"),
+                           QStringLiteral("--only-upgrade"), QStringLiteral("zabot") });
+}
 static QList<int> versionNumbers(const QString &v)
 {
     QList<int> parts;
@@ -474,6 +593,7 @@ void UpdatesViewModel::check()
         return;
     m_phase = QStringLiteral("checking");
     m_detail = QStringLiteral("Procurando atualizações…");
+    m_checkedText.clear();
     emit changed();
     QTimer::singleShot(120, this, [this]() {
         QString candidate, installed;
@@ -490,23 +610,34 @@ void UpdatesViewModel::check()
             }
         }
         m_checkedText = QStringLiteral("Verificado agora");
+        m_candidate = candidate != QLatin1String("(none)") ? candidate : QString();
         if (!candidate.isEmpty() && candidate != QLatin1String("(none)") && versionGreater(candidate, current())) {
             m_latest = candidate.section('-', 0, 0);
-            m_available = true;
             m_phase = QStringLiteral("available");
             m_detail = QStringLiteral("A versão %1 está disponível.").arg(m_latest);
         } else {
             m_latest = current();
-            m_available = false;
+            m_candidate.clear();
             m_phase = QStringLiteral("up_to_date");
             m_detail = QStringLiteral("Você está na versão mais recente.");
-            if (installed.isEmpty() && candidate.isEmpty())
-                m_detail = QStringLiteral("Este build não atualiza sozinho.");
+            if (installed.isEmpty() && candidate.isEmpty()) {
+                m_available = false;
+                m_phase = QStringLiteral("unsupported");
+                m_detail = QStringLiteral("Este build não tem servidor de atualização configurado.");
+            }
         }
         emit changed();
     });
 }
-void UpdatesViewModel::cancelRestart() {}
+void UpdatesViewModel::cancelRestart()
+{
+    if (!m_restartWhenIdle)
+        return;
+    m_restartWhenIdle = false;
+    if (m_restartTimer)
+        m_restartTimer->stop();
+    emit changed();
+}
 void UpdatesViewModel::openNotes() {}
 
 // ===========================================================================

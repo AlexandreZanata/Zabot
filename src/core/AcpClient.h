@@ -8,6 +8,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <QHash>
 #include <functional>
 
 namespace zabot {
@@ -30,6 +31,10 @@ public:
     void cancel();
     void stopProcess();
     void replyPermission(qint64 requestId, const QString &optionId, bool cancelled = false);
+    // MCP-over-ACP server: tools exposed to the agent over `type: "acp"` MCP server.
+    void setAcpMcpTools(const QString &serverName, const QJsonArray &tools);
+    void completeMcpToolCall(const QString &token, bool ok, const QString &text,
+                             const QByteArray &imagePng = QByteArray());
 
     bool isRunning() const;
     bool isReady() const { return m_ready; }
@@ -48,6 +53,7 @@ signals:
     void promptFinished(const QString &stopReason);
     void failed(const QString &message);
     void stderrText(const QString &text);
+    void mcpToolCall(const QString &token, const QString &name, const QJsonObject &arguments);
 
 private slots:
     void onStdout();
@@ -63,6 +69,7 @@ private:
     void sendError(const QJsonValue &id, int code, const QString &message);
     void handleMessage(const QJsonObject &msg);
     void handleRequest(const QJsonObject &msg);
+    void handleMcpMessage(const QJsonValue &outerId, const QJsonObject &params);
     void handleNotification(const QJsonObject &msg);
     void handleNewSession(const QJsonObject &result);
     void sendNewSessionRequest(bool withSystemPrompt);
@@ -95,6 +102,9 @@ private:
     QJsonArray m_pendingPrompt;
     bool m_hasPendingPrompt = false;
     QJsonArray m_mcpServers;
+    QString m_acpServerName;
+    QJsonArray m_acpTools;
+    QHash<QString, QJsonValue> m_mcpPending;
     QList<QPair<QString, QJsonValue>> m_configQueue;
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
 };

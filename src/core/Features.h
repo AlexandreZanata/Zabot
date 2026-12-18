@@ -13,6 +13,7 @@ class QNetworkAccessManager;
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 namespace zabot {
 
@@ -292,6 +293,8 @@ private:
     void applyAccountUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QJsonObject &creds);
     void applyCodexUsage(const QString &agent, const QString &accountId, const QJsonObject &usage);
     void applyCopilotUsage(const QString &agent, const QString &accountId, const QJsonObject &usage);
+    void applyCursorUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QString &email);
+    void failUsageProvider(const QString &agent, const QString &state, const QString &detail);
     void finishIfIdle();
     QVariantList m_providers;
     QString m_sort = QStringLiteral("used");
@@ -373,6 +376,11 @@ private:
     void setMemberState(const QString &roomId, const QString &botId, const QString &state, const QString &detail = QString());
     QJsonObject roomObject(const QString &roomId) const;
     QHash<QString, QString> memberNames(const QJsonObject &roomObj) const;
+    QString resolveMember(const QJsonObject &roomObj, const QString &token, bool *isOwner = nullptr) const;
+    QString handleRoomTool(const QString &roomId, const QString &botId, const QString &name,
+                           const QJsonObject &args, bool *ok);
+    QString buildRoomPrompt(const QString &roomId, const QString &botId, const QString &task);
+    void returnTurnToOwner(const QString &roomId);
     BotsViewModel *m_bots = nullptr;
     QJsonArray m_rooms;
     QJsonObject m_history;
@@ -380,6 +388,7 @@ private:
     QHash<QString, AcpClient *> m_clients;
     QHash<QString, QString> m_chunks;
     QHash<QString, QString> m_roomBots;
+    QHash<QString, QJsonObject> m_pendingHandoffs;
     QHash<QString, QHash<QString, QPair<QString, QString>>> m_memberStates;
 };
 
@@ -625,25 +634,42 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Browsers (internal browser bridge; disabled in this build)
+// Browsers (internal browser bridge: hub tool calls <-> BrowserView/BrowserAgent QML)
 // ---------------------------------------------------------------------------
 class BrowsersViewModel : public QObject
 {
     Q_OBJECT
 public:
-    explicit BrowsersViewModel(QObject *parent = nullptr) : QObject(parent) {}
-    Q_INVOKABLE void attach(const QString &botId, QObject *view) { Q_UNUSED(botId); Q_UNUSED(view); }
-    Q_INVOKABLE void detach(const QString &botId, QObject *view) { Q_UNUSED(botId); Q_UNUSED(view); }
-    Q_INVOKABLE void refuse(const QString &bot, const QString &message) { Q_UNUSED(bot); emit failed(message); }
-    Q_INVOKABLE void reply(const QString &id, bool ok, const QString &text) { Q_UNUSED(id); Q_UNUSED(ok); Q_UNUSED(text); }
-    Q_INVOKABLE void replyImage(const QString &id, const QVariant &image, const QString &text) { Q_UNUSED(id); Q_UNUSED(image); Q_UNUSED(text); }
+    explicit BrowsersViewModel(QObject *parent = nullptr);
+    Q_INVOKABLE void attach(const QString &botId, QObject *view);
+    Q_INVOKABLE void detach(const QString &botId, QObject *view);
+    Q_INVOKABLE void refuse(const QString &bot, const QString &message);
+    Q_INVOKABLE void reply(const QVariant &id, bool ok, const QString &text);
+    Q_INVOKABLE void replyImage(const QVariant &id, const QVariant &image, const QString &text);
     Q_INVOKABLE bool key(QObject *view, const QString &key);
     Q_INVOKABLE bool mouse(QObject *view, const QString &action, double x, double y);
-    Q_INVOKABLE QVariantList uploadPaths(const QString &workdir, const QVariantList &files) { Q_UNUSED(workdir); return files; }
+    Q_INVOKABLE QVariantList uploadPaths(const QString &workdir, const QVariantList &files) const;
     Q_INVOKABLE bool typeText(QObject *view, const QString &text);
+    // Delivers a `browser_*` tool call from a bot's agent to its attached BrowserView
+    // (opening the browser panel through openRequested when it is not attached yet).
+    void request(const QString &botId, const QString &tool, const QJsonObject &args,
+                 std::function<void(bool ok, const QString &text, const QByteArray &imagePng)> done);
 signals:
     void openRequested(const QString &bot);
     void failed(const QString &message);
+private:
+    struct PendingCall {
+        QString bot;
+        QString tool;
+        QJsonObject args;
+        bool dispatched = false;
+        std::function<void(bool, const QString &, const QByteArray &)> done;
+    };
+    void dispatch(const QString &id);
+    void failBot(const QString &botId, const QString &message);
+    QHash<QString, QObject *> m_views;
+    QHash<QString, PendingCall> m_calls;
+    qint64 m_nextCallId = 1;
 };
 
 // ---------------------------------------------------------------------------

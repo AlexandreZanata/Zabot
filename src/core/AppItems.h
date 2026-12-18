@@ -9,6 +9,8 @@
 #include <QTimer>
 #include <QUrl>
 
+class QProcess;
+
 namespace zabot {
 
 // ---------------------------------------------------------------------------
@@ -178,19 +180,19 @@ class UpdatesViewModel : public QObject
 public:
     explicit UpdatesViewModel(QObject *parent = nullptr, QObject *busySource = nullptr);
     QString phase() const { return m_phase; }
-    bool canApply() const { return false; }
-    QString rolledBack() const { return QString(); }
+    bool canApply() const { return m_canApply; }
+    QString rolledBack() const { return m_rolledBack; }
     bool available() const { return m_available; }
     QString requirement() const { return QStringLiteral("none"); }
     bool bannerDismissed() const { return m_bannerDismissed; }
-    bool restartWhenIdle() const { return false; }
+    bool restartWhenIdle() const { return m_restartWhenIdle; }
     QString latest() const { return m_latest; }
     int busy() const;
     QString current() const { return QStringLiteral("0.6.4"); }
     QString detail() const { return m_detail; }
     QString checkedText() const { return m_checkedText; }
-    double progress() const { return 0.0; }
-    QString progressText() const { return QString(); }
+    double progress() const { return m_progress; }
+    QString progressText() const { return m_progressText; }
     QString notes() const { return m_notes; }
     QString notesUrl() const { return QString(); }
     bool autoDownload() const { return m_autoDownload; }
@@ -207,15 +209,24 @@ signals:
     void changed();
     void failed(const QString &message);
 private:
+    void restartNow();
     QObject *m_busySource = nullptr;
+    QTimer *m_restartTimer = nullptr;
+    QProcess *m_upgradeProc = nullptr;
     QString m_phase = QStringLiteral("idle");
     QString m_latest = QStringLiteral("0.6.4");
     QString m_detail = QString();
     QString m_checkedText = QString();
     QString m_notes = QString();
+    QString m_rolledBack = QString();
+    QString m_progressText = QString();
+    QString m_candidate = QString();
     bool m_bannerDismissed = false;
     bool m_available = false;
+    bool m_canApply = false;
+    bool m_restartWhenIdle = false;
     bool m_autoDownload = true;
+    double m_progress = 0.0;
     QString m_channel = QStringLiteral("stable");
 };
 
