@@ -5,7 +5,7 @@ Uma decisão por arquivo, numerada e **imutável depois de aceita**. Para mudar 
 | ADR | Título | Status | Data |
 |---|---|---|---|
 | [0001](0001-separar-ui-e-zabotd.md) | Separar UI e núcleo (`zabotd`) em dois passos | aceito | 2026-12-18 |
-| [0002](0002-identidade-tecnica-e-dados.md) | Identidade técnica própria e importação somente leitura do 0.6.x | aceito (identificador proposto) | 2026-12-18 |
+| [0002](0002-identidade-tecnica-e-dados.md) | Identidade técnica própria e importação somente leitura do 0.6.x | aceito | 2026-12-18 |
 | [0003](0003-sandbox-padrao-e-distribuicao.md) | Sandbox obrigatória por padrão; deb e RPM oficiais | aceito | 2026-12-18 |
 | [0004](0004-somente-agentes-nativos.md) | Somente agentes nativos via ACP | aceito | 2026-12-18 |
 | [0005](0005-rodizio-e-interacao-rapida.md) | Rodízio e interação rápida entre agentes | aceito | 2026-12-18 |

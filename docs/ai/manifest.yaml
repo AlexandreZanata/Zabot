@@ -11,9 +11,10 @@ produto:
   idioma_docs: pt-BR
   idioma_codigo: en
 
-# ADR-0002 (aceito). O identificador técnico abaixo está PROPOSTO: confirmar antes de aplicar na F0.
+# ADR-0002 (aceito). Identificador técnico confirmado pelo dono do produto em 2026-12-18.
 identidade:
-  status: proposto
+  status: confirmado
+  confirmado_em: "2026-12-18"
   id_tecnico: zabot-orq
   app_id: io.github.alexandrezanata.Zabot
   pacote_deb_rpm: zabot-orq

@@ -16,7 +16,7 @@ Cada fase entrega produto usável. Critérios de aceite têm IDs `AC-Fx-nn` cita
 
 **Fazer:**
 1. **Identidade (ADR-0002):**
-   - confirmar o identificador técnico;
+   - aplicar o identificador técnico `zabot-orq` (confirmado em 2026-12-18) nos caminhos, units e pacotes;
    - `dataDir()` e o caminho do Node vindos do manifesto;
    - `zabotctl import-legacy` somente leitura.
 2. **Store (ADR-0007):** SQLite próprio com FTS5, `StoreWriter`, `EventLog`, migrações por módulo, blobs com fan-out, backup.

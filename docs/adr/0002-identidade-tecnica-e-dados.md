@@ -19,7 +19,7 @@ substitui: null
 - `src/core/Bots.cpp` procura o Node em `/opt/zabot/node/bin/node`.
 
 ## Decisão
-1. O produto novo tem **identidade técnica própria**, definida em um único lugar: `docs/ai/manifest.yaml` → `identidade`. Valor **proposto**: `zabot-orq`, app id `io.github.alexandrezanata.Zabot`.
+1. O produto novo tem **identidade técnica própria**, definida em um único lugar: `docs/ai/manifest.yaml` → `identidade`. Valor **confirmado** em 2026-12-18: `zabot-orq`, app id `io.github.alexandrezanata.Zabot`.
 2. O diretório de dados próprio (`~/.local/share/zabot-orq`) mantém o **mesmo formato por módulos** do `zabot.db` (`ev_migrations`).
 3. `zabotctl import-legacy` importa do 0.6.x **somente leitura** (`mode=ro`), de forma idempotente. Nada é escrito no diretório legado (INV-12).
 4. A F0 troca o padrão de `dataDir()` (`src/core/Util.h`) e o caminho do Node pelo valor do manifesto. `ZABOT_DATA_DIR` continua valendo.
@@ -27,7 +27,7 @@ substitui: null
 ## Consequências
 - **Ganhos:** nenhum risco ao 0.6.x; esquema livre para evoluir (INV-11); pacotes sem colisão.
 - **Custos e o que se perde:** os dois apps deixam de ver as mesmas conversas ao vivo; quem migra roda o importador.
-- **Pendência:** confirmar o identificador técnico antes de aplicar na F0. Trocá-lo depois é uma edição no manifesto mais um buscar/substituir nas docs.
+- **Identificador:** `zabot-orq` confirmado em 2026-12-18. Trocá-lo depois exige um ADR novo que substitua este, com plano de migração de dados e pacote.
 
 ## Alternativas consideradas
 | Alternativa | Por que não |
