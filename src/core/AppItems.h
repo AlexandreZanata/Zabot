@@ -293,11 +293,14 @@ private:
 // ---------------------------------------------------------------------------
 // Actions (ActionsSingleton): filesystem and clipboard helpers.
 // ---------------------------------------------------------------------------
+class MarkdownSupport;
+
 class ActionsSingleton : public QObject
 {
     Q_OBJECT
 public:
     explicit ActionsSingleton(QObject *parent = nullptr);
+    void setMarkdown(MarkdownSupport *markdown) { m_markdown = markdown; }
     Q_INVOKABLE QString relativePath(const QString &base, const QString &path) const;
     Q_INVOKABLE void openFolder(const QString &path);
     Q_INVOKABLE void openFile(const QString &path);
@@ -312,6 +315,8 @@ signals:
     void linkRequested(const QString &address, const QString &host);
     void notice(const QString &message);
     void previewLoaded(int number, const QVariantMap &data);
+private:
+    MarkdownSupport *m_markdown = nullptr;
 };
 
 } // namespace zabot

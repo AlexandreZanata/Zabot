@@ -59,6 +59,22 @@
   do `zabot.db` (com overlay de segurança em `local-chat.json`, rascunhos e sessões ACP).
 - Cartões de pergunta (responder/pular), fixar, ramificar, busca na conversa, fila,
   anexos (imagem/texto/arquivo), estimativa do anel de contexto, compactação (nova sessão).
+- Ferramentas do hub via MCP-over-ACP no chat (`AcpClient::setAcpMcpTools`, servidor `hub`),
+  com os textos e o comportamento do binário original: `ask_user` (cartão de pergunta;
+  a escolha chega como próxima mensagem do dono), `propose_routine` (cartão `zabot:routine:`;
+  aceitar cria a rotina via `Routines.save`), `request_app` (cartão `connect_app`/
+  `approve_app`, inclusive `whatsapp`, resolvido pelo fluxo existente do `ChatPage`),
+  `attach_file` (blob em `blobs/<sha256>` + `ev_blobs`/`ev_blob_refs`; o arquivo entra na
+  resposta do agente como `files`/coluna `attachments`, com abrir/salvar pela cópia do blob),
+  `list_teammates`, `message_agent` (linha `relay` asked/received na conversa de origem e
+  resposta entregue ao agente que pediu), `find_tools`/`call_tool` (descoberta e chamada nos
+  servidores MCP dos conectores via HTTP/stdio, com cache de `tools/list`) e
+  `whatsapp_read`/`whatsapp_act` (contacts/chats/history/groups/group_info/read e
+  send/react/delete/edit pelo sidecar). Resposta do dono com o agente ainda em turno é
+  enfileirada e entregue ao fim do turno, sem resetar a sessão.
+- Pré-visualização de arquivos (`Actions.loadPreview`) refeita para os kinds do
+  `FilePreview.qml`: texto/markdown (com `blocks`), imagem, PDF e binário; leitura limitada
+  a 512 KiB com `truncated`, binário classificado pelo primeiro trecho, `size` numérico.
 - Prévia e horário dos agentes atualizados na lista; contagem de não lidas.
 
 ### Loja, conhecimento, rotinas, canais
@@ -117,6 +133,15 @@
   roteamento de mensagens recebidas para o agente ACP com resposta pelo sidecar. Guarda
   evita subir sidecar junto do app original; números e configurações em
   `channels/<canal>.json` e `connectors/clone-state.json`.
+- Orquestrador de canal com o enquadramento original (responder rápido, delegar com
+  `message_agent` a UM colega, ferramentas `whatsapp_read`/`whatsapp_act` para o WhatsApp,
+  nunca o navegador) e ferramentas MCP do canal (`whatsapp_read`, `whatsapp_act`,
+  `message_agent`, `list_teammates`) na sessão ACP do orquestrador; `pause` encerra o
+  processo do sidecar. Testado ponta a ponta com sidecar falso de WhatsApp (mensagem
+  recebida → digitação → agente orquestrador real → resposta citada pelo canal) e com o
+  sidecar Go real em diretório temporário (hello, QR real do `link`, e ops
+  contacts/chats/history/groups/group_info/send/react/delete/edit/typing/lookup/start/read
+  validadas até o erro de sessão não conectada).
 - Canais (`Rooms`) avançados: estados `active`/`stopped`/`archived`, turno e dono da tarefa,
   handoffs com limite (`maxHandoffs`), fila na ordem dos `@menções` do dono, estados dos
   membros (trabalhando/na fila/espera você/falhou), resposta citada (`reply`), entradas de
@@ -141,19 +166,31 @@
 - `startup.qml` reconstruído (splash com marca e detalhe de carregamento) e exibido por
   ~120 ms antes da janela principal.
 
-## Limitações de verificação / pendências
+## Verificação das pendências (2026-12-18)
 
-- Canais WhatsApp: o protocolo do sidecar Go e o fluxo de pareamento/QR estão
-  implementados, mas os testes ponta a ponta foram feitos com Telegram (sidecar falso via
-  proxy TLS); não foi aberta sessão WhatsApp real para não conflitar com o app original em
-  execução neste computador.
-- Atualizador APT: a verificação (`apt-cache policy`) foi exercitada, mas não há versão
-  candidata mais nova que a instalada neste ambiente e o caminho `pkexec apt-get` não foi
-  executado de fato (também depende de agente polkit gráfico).
-- Ferramentas de chat do hub original que não fazem parte das telas/QML recuperadas
-  (`ask_user`, `propose_routine`, `request_app`, `attach_file`, `list_teammates`,
-  `message_agent`, `find_tools`/`call_tool` e `whatsapp_read`/`whatsapp_act` para o
-  orquestrador) continuam sem exposição MCP no clone; o orquestrador de canais responde
-  diretamente e o chat usa os cartões apenas quando já existem no banco.
-- Anexos de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
-  ficam simplificados.
+- WhatsApp isolado: sidecar falso (`ZABOT_TEST_SIDECAR_PROGRAM`) + contato permitido
+  semeado exercitou, no app, hello/start, roteamento de mensagem recebida para o agente
+  ACP com digitação e resposta citada pelo canal, e todas as chamadas
+  `whatsapp_read`/`whatsapp_act` (contacts com resolução de nome → send, chats, history,
+  react). O sidecar Go real, em diretório temporário vazio, emitiu o QR de pareamento e
+  aceitou as ops do protocolo até o estado não conectado. Resta apenas o pareamento com um
+  número real (escanear o QR com o celular), que não foi feito para não conflitar com a
+  sessão do app original; a op `download` do sidecar não aceitou os formatos de argumentos
+  sondados e o hub original não a expõe (mídia recebida chega pelos eventos de mensagem).
+- Atualizador APT simulado: hooks de teste por ambiente (`ZABOT_TEST_UPDATE_CANDIDATE`,
+  `ZABOT_TEST_UPDATE_PKEXEC`, `ZABOT_TEST_UPDATE_RESTART_NOOP`, `ZABOT_TEST_UPDATE_BUSY`)
+  exercitaram available → downloading → ready com pkexec falso, erro de pkexec → failed,
+  `restartWhenIdle`+`cancelRestart` sem reiniciar, restart forçado com marcador em
+  `update-restart.json` e o consumo de `update-rollback.json`. Sem candidato real > 0.6.4-1
+  no ambiente, o `pkexec apt-get` de verdade continua não executado; em build de
+  desenvolvimento nada é aplicado por conta própria.
+- Ferramentas do hub: todas testadas com agente Claude real — `ask_user` (cartão +
+  escolha entregue ao agente), `propose_routine` (rotina cron criada ao aceitar),
+  `request_app` (cartão `connect_app`/whatsapp), `attach_file` (blob + `ev_blobs` +
+  cartão na resposta), `list_teammates`, `message_agent` (relay asked/received entre dois
+  bots), `find_tools`/`call_tool` (GitHub real: 28 ferramentas, `get_me`) e
+  `whatsapp_read`/`whatsapp_act` (sidecar falso). No orquestrador de canal, o roteamento e
+  o prompt foram exercitados; `message_agent`/`whatsapp_*` do canal usam os mesmos
+  handlers validados no chat.
+- Anexos e pré-visualização: fluxo de blob/`files` validado no teste do `attach_file`;
+  a pré-visualização segue os kinds do QML original com corte em 512 KiB.

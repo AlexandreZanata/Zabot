@@ -718,6 +718,14 @@ public:
     Q_INVOKABLE void pair(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
     Q_INVOKABLE void logout(const QString &number) { disconnect(number); }
     Q_INVOKABLE void removeNumber(const QString &number) { disconnect(number); }
+    // Hub tools whatsapp_read / whatsapp_act for agents (chat and channel orchestrator).
+    // `botId` is the calling bot (workdir for `file` arguments); result is text for the agent.
+    void hubCall(const QString &tool, const QJsonObject &args, const QString &botId,
+                 const std::function<void(bool, const QString &)> &done);
+    // message_agent for the channel orchestrator: runs the target agent and delivers the
+    // reply back into this chat's orchestrator session (which answers on the channel).
+    void hubMessageAgent(const QString &numberId, const QString &chat, const QString &originBotId,
+                         const QJsonObject &args, const std::function<void(bool, const QString &)> &done);
 signals:
     void changed();
     void revisionChanged();
@@ -741,6 +749,9 @@ private:
     void handleReply(const QString &numberId, int reqId, const QJsonObject &msg);
     void handleIncoming(const QString &numberId, const QJsonObject &ev);
     void routeToBot(const QString &numberId, const QJsonObject &ev, const QString &text);
+    QString teammatesText(const QString &selfId) const;
+    QString resolveTeammateId(const QString &token, const QString &selfId) const;
+    QString pickHubNumber(const QJsonObject &args);
     void sendChannelMessage(const QString &numberId, const QString &chat, const QString &text,
                             const QString &quote = QString(), const QString &quoteSender = QString(),
                             const QString &file = QString());
@@ -772,6 +783,9 @@ private:
     QHash<QString, AcpClient *> m_chatAgents;
     QHash<QString, QString> m_chatChunks;
     QHash<QString, QString> m_chatBotId;
+    QHash<QString, bool> m_chatBusy;
+    QHash<QString, QStringList> m_chatQueue;
+    QHash<QString, QJsonObject> m_agentKeys;
     PendingContact m_pendingContact;
     int m_orchTicket = -1;
     QString m_orchAgent, m_orchModel, m_orchEffort;

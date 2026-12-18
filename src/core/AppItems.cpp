@@ -1,4 +1,5 @@
 #include "AppItems.h"
+#include "MarkdownSupport.h"
 #include "Util.h"
 
 #include <QClipboard>
@@ -16,8 +17,13 @@
 #include <QStandardPaths>
 #include <QCoreApplication>
 #include <QTimer>
+#include <QDebug>
 
 namespace zabot {
+
+// Test-only update hooks (never set in production runs): a fake candidate version,
+// a fake pkexec program, no-op restart and simulated busy count let the available ->
+// downloading -> ready -> restart/cancel flow be exercised without touching the real APT.
 
 // ===========================================================================
 // UiState
@@ -422,6 +428,8 @@ UpdatesViewModel::UpdatesViewModel(QObject *parent, QObject *busySource)
     m_canApply = hasApt && !QStandardPaths::findExecutable("pkexec").isEmpty()
             && !QStandardPaths::findExecutable("apt-get").isEmpty()
             && QCoreApplication::applicationFilePath().startsWith(QLatin1String("/opt/zabot/"));
+    if (qEnvironmentVariableIsSet("ZABOT_TEST_UPDATE_PKEXEC"))
+        m_canApply = hasApt;
     if (hasApt) {
         m_detail = QStringLiteral("As atualizações chegam pelo APT do sistema.");
         // Detecta um rollback deixado pelo instalador (update-rollback.json).
@@ -429,6 +437,7 @@ UpdatesViewModel::UpdatesViewModel(QObject *parent, QObject *busySource)
         if (rb.isObject()) {
             m_rolledBack = rb.object().value("version").toString();
             QFile::remove(dataDir() + QStringLiteral("/update-rollback.json"));
+            qInfo() << "[updates-test] rolledBack=" << m_rolledBack;
         }
     } else {
         m_phase = QStringLiteral("unsupported");
@@ -453,6 +462,8 @@ UpdatesViewModel::UpdatesViewModel(QObject *parent, QObject *busySource)
 
 int UpdatesViewModel::busy() const
 {
+    if (qEnvironmentVariableIsSet("ZABOT_TEST_UPDATE_BUSY"))
+        return 1;
     if (!m_busySource)
         return 0;
     int n = 0;
@@ -495,6 +506,17 @@ void UpdatesViewModel::restartNow()
     m_restartWhenIdle = false;
     if (m_restartTimer)
         m_restartTimer->stop();
+    if (qEnvironmentVariableIsSet("ZABOT_TEST_UPDATE_RESTART_NOOP")) {
+        // Test only: record the restart instead of relaunching the app.
+        QJsonObject marker;
+        marker.insert("program", QCoreApplication::applicationFilePath());
+        marker.insert("args", QJsonArray::fromStringList(QCoreApplication::arguments()));
+        marker.insert("at", double(nowMs()));
+        writeJsonFile(dataDir() + QStringLiteral("/update-restart.json"), marker);
+        qInfo() << "[updates-test] restart-noop phase=" << m_phase;
+        emit changed();
+        return;
+    }
     const QString program = QCoreApplication::applicationFilePath();
     const QStringList args = QCoreApplication::arguments().mid(1);
     if (QProcess::startDetached(program, args))
@@ -537,6 +559,7 @@ void UpdatesViewModel::download()
             m_progressText = QString();
             m_detail = QStringLiteral("Versão %1 pronta para instalar. Reinicie para usar.").arg(m_latest);
             m_checkedText = QStringLiteral("Verificado agora");
+            qInfo() << "[updates-test] phase=ready latest=" << m_latest;
         } else {
             m_phase = QStringLiteral("failed");
             m_progressText = QString();
@@ -559,7 +582,9 @@ void UpdatesViewModel::download()
         emit failed(m_detail);
         emit changed();
     });
-    m_upgradeProc->start(QStringLiteral("pkexec"),
+    const QString pkexec = qEnvironmentVariable("ZABOT_TEST_UPDATE_PKEXEC", QStringLiteral("pkexec"));
+    qInfo() << "[updates-test] phase=downloading pkexec=" << pkexec << "latest=" << m_latest;
+    m_upgradeProc->start(pkexec,
                          { QStringLiteral("apt-get"), QStringLiteral("install"), QStringLiteral("-y"),
                            QStringLiteral("--only-upgrade"), QStringLiteral("zabot") });
 }
@@ -609,12 +634,15 @@ void UpdatesViewModel::check()
                     installed = t.mid(10).trimmed();
             }
         }
+        if (qEnvironmentVariableIsSet("ZABOT_TEST_UPDATE_CANDIDATE"))
+            candidate = qEnvironmentVariable("ZABOT_TEST_UPDATE_CANDIDATE");
         m_checkedText = QStringLiteral("Verificado agora");
         m_candidate = candidate != QLatin1String("(none)") ? candidate : QString();
         if (!candidate.isEmpty() && candidate != QLatin1String("(none)") && versionGreater(candidate, current())) {
             m_latest = candidate.section('-', 0, 0);
             m_phase = QStringLiteral("available");
             m_detail = QStringLiteral("A versão %1 está disponível.").arg(m_latest);
+            qInfo() << "[updates-test] phase=available latest=" << m_latest << "candidate=" << candidate;
         } else {
             m_latest = current();
             m_candidate.clear();
@@ -633,6 +661,7 @@ void UpdatesViewModel::cancelRestart()
 {
     if (!m_restartWhenIdle)
         return;
+    qInfo() << "[updates-test] restart cancelled";
     m_restartWhenIdle = false;
     if (m_restartTimer)
         m_restartTimer->stop();
@@ -861,21 +890,27 @@ void ActionsSingleton::openTerminal(const QString &path)
     emit notice(QStringLiteral("Nenhum terminal encontrado."));
 }
 
-static QVariantMap computePreview(const QString &path)
+static QVariantMap computePreview(const QString &path, MarkdownSupport *markdown)
 {
     QVariantMap out;
-    const QFileInfo fi(path);
-    out.insert("path", path);
+    QString localPath = path;
+    if (localPath.startsWith(QStringLiteral("file://")))
+        localPath = QUrl(localPath).toLocalFile();
+    const QFileInfo fi(localPath);
+    out.insert("path", fi.absoluteFilePath());
     out.insert("name", fi.fileName());
-    if (!fi.exists()) {
+    out.insert("suffix", fi.suffix().toLower());
+    out.insert("folder", fi.absolutePath());
+    out.insert("truncated", false);
+    if (!fi.exists() || !fi.isFile()) {
         out.insert("kind", "missing");
-        out.insert("size", QString());
+        out.insert("size", 0);
         out.insert("text", QString());
         return out;
     }
     const qint64 size = fi.size();
-    out.insert("size", size < 1024 ? QStringLiteral("%1 B").arg(size)
-                                   : QStringLiteral("%1 KB").arg(size / 1024.0, 0, 'f', 1));
+    out.insert("size", double(size));
+    out.insert("modified", fi.lastModified().toString(QStringLiteral("dd/MM/yyyy HH:mm")));
     const QString suffix = fi.suffix().toLower();
     const bool isImage = QStringList({ "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg" }).contains(suffix);
     if (isImage) {
@@ -883,26 +918,43 @@ static QVariantMap computePreview(const QString &path)
         out.insert("url", QUrl::fromLocalFile(fi.absoluteFilePath()).toString());
         return out;
     }
-    if (size > 1024 * 1024) {
+    if (suffix == QLatin1String("pdf")) {
+        out.insert("kind", "pdf");
+        return out;
+    }
+    // Text-like preview is capped: read at most 512 KiB (+1 byte to detect truncation) and
+    // classify binary content from the first chunk, so huge binaries never load fully.
+    const qint64 limit = 512 * 1024;
+    QFile f(localPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        out.insert("kind", "missing");
+        out.insert("text", QString());
+        return out;
+    }
+    const QByteArray bytes = f.read(limit + 1);
+    const bool truncated = bytes.size() > limit || size > limit;
+    out.insert("truncated", truncated);
+    const QByteArray head = bytes.left(int(qMin<qint64>(bytes.size(), limit)));
+    if (head.contains('\0')) {
         out.insert("kind", "binary");
         return out;
     }
-    QFile f(path);
-    if (f.open(QIODevice::ReadOnly)) {
-        const QByteArray bytes = f.readAll();
-        if (bytes.contains('\0')) {
-            out.insert("kind", "binary");
-        } else {
-            out.insert("kind", "text");
-            out.insert("text", QString::fromUtf8(bytes));
-        }
+    const QString text = QString::fromUtf8(head);
+    const bool isMarkdown = suffix == QLatin1String("md") || suffix == QLatin1String("markdown");
+    if (isMarkdown) {
+        out.insert("kind", "markdown");
+        out.insert("text", text);
+        out.insert("blocks", markdown ? markdown->blocks(text) : QVariantList());
+    } else {
+        out.insert("kind", "text");
+        out.insert("text", text);
     }
     return out;
 }
 
 void ActionsSingleton::loadPreview(const QString &path, int ticket)
 {
-    const QVariantMap result = computePreview(path);
+    const QVariantMap result = computePreview(path, m_markdown);
     QTimer::singleShot(0, this, [this, ticket, result]() { emit previewLoaded(ticket, result); });
 }
 

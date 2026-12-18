@@ -37,6 +37,7 @@ int main(int argc, char *argv[])
     ActionsSingleton actions;
     AvatarsSingleton avatars;
     MarkdownSupport markdown;
+    actions.setMarkdown(&markdown);
     BotsViewModel bots;
     ApprovalsViewModel approvals;
     ConnectorsViewModel connectors;
@@ -67,6 +68,7 @@ int main(int argc, char *argv[])
     whatsapp.setBots(&bots);
     telegram.setBots(&bots);
     discord.setBots(&bots);
+    chat.setWhatsApp(&whatsapp);
     for (ChannelViewModel *ch : { &whatsapp, &telegram, &discord }) {
         QObject::connect(ch, &ChannelViewModel::messageReceived, &routines,
                          [&routines](const QString &platform, const QString &, const QJsonObject &ev) {
@@ -132,6 +134,42 @@ int main(int argc, char *argv[])
     if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_PROMPT")) {
         const QString prompt = qEnvironmentVariable("ZABOT_TEST_PROMPT");
         QTimer::singleShot(300, &chat, [&chat, prompt]() { chat.enqueue(prompt, {}); });
+    }
+    // Answers the first open question card with option 0 (drives ask_user/propose_routine flows).
+    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_ANSWER_CARD")) {
+        QObject::connect(&chat, &ChatViewModel::statusChanged, &app, [&app, &chat]() {
+            static bool pending = false;
+            if (pending)
+                return;
+            const QVariantMap q = chat.messages()->openQuestion();
+            if (q.isEmpty())
+                return;
+            pending = true;
+            const QString id = q.value("messageId").toString();
+            QTimer::singleShot(400, &app, [&chat, id]() { chat.answer(id, 0); });
+        });
+    }
+    // Drives the updater state machine against the fake candidate/pkexec test hooks.
+    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_UPDATE_DOWNLOAD")) {
+        QTimer::singleShot(3500, &app, [&updates]() { updates.download(); });
+        auto *poll = new QTimer(&app);
+        poll->setInterval(500);
+        QObject::connect(poll, &QTimer::timeout, &app, [&app, &updates, poll]() {
+            const QString phase = updates.phase();
+            qWarning() << "[updates-test] poll phase=" << phase << "restartWhenIdle=" << updates.restartWhenIdle();
+            if (phase == QLatin1String("ready")) {
+                poll->stop();
+                if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_UPDATE_CANCEL_RESTART")) {
+                    updates.restart(false);
+                    QTimer::singleShot(600, &app, [&updates]() { updates.cancelRestart(); });
+                } else {
+                    updates.restart(!qEnvironmentVariableIsEmpty("ZABOT_TEST_UPDATE_FORCE_RESTART"));
+                }
+            } else if (phase == QLatin1String("failed")) {
+                poll->stop();
+            }
+        });
+        poll->start();
     }
     if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_AUTOAPPROVE")) {
         QObject::connect(&approvals, &ApprovalsViewModel::pendingChanged, &app, [&approvals]() {

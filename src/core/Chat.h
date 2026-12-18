@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 namespace zabot {
 
@@ -19,6 +20,7 @@ class ConnectorsViewModel;
 class KnowledgeViewModel;
 class RoutinesViewModel;
 class BrowsersViewModel;
+class ChannelViewModel;
 
 // Model behind Chat.messages; roles match MessageItem.qml's required properties.
 class MessagesModel : public QAbstractListModel
@@ -119,6 +121,7 @@ public:
                            RoutinesViewModel *routines, QObject *parent = nullptr);
     ~ChatViewModel() override;
     void setBrowsers(BrowsersViewModel *browsers) { m_browsers = browsers; }
+    void setWhatsApp(ChannelViewModel *whatsapp) { m_whatsapp = whatsapp; }
 
     QVariantList topics() const;
     QString topicId() const { return m_topicId; }
@@ -238,6 +241,25 @@ private:
     void onSessionPermission(const QString &key, qint64 requestId, const QVariantMap &request);
     void onApprovalApproved(const QString &id, const QString &scope);
     void onApprovalDenied(const QString &id);
+    // Hub MCP tools (ask_user, propose_routine, request_app, attach_file, list_teammates,
+    // message_agent, find_tools/call_tool, whatsapp_read/whatsapp_act) exposed over ACP.
+    void handleHubTool(const QString &key, const QString &botId, const QString &name,
+                       const QJsonObject &args, const std::function<void(bool, const QString &)> &done);
+    void appendCardRow(const QString &key, const QVariantMap &row);
+    void answerOwnerText(const QString &text);
+    void deliverToOrigin(const QString &botId, const QString &topicId, const QString &text);
+    void flushDeliveries(const QString &key);
+    void updateRelayRow(const QString &topicId, const QString &relayId, const QString &state);
+    QString resolveTeammate(const QString &token, const QString &selfId) const;
+    void mcpListTools(const QVariantMap &server, const std::function<void(bool, const QJsonArray &, const QString &)> &done);
+    void mcpCallTool(const QVariantMap &server, const QString &tool, const QJsonObject &arguments,
+                     const std::function<void(bool, const QString &)> &done);
+    void mcpRequest(const QVariantMap &server, const QString &method, const QJsonObject &params,
+                    const std::function<void(bool, const QJsonObject &, const QString &)> &done);
+    void mcpHttpCall(const QVariantMap &server, const QString &method, const QJsonObject &params,
+                     const std::function<void(bool, const QJsonObject &, const QString &)> &done);
+    void mcpStdioCall(const QVariantMap &server, const QString &method, const QJsonObject &params,
+                      const std::function<void(bool, const QJsonObject &, const QString &)> &done);
 
     MarkdownSupport *m_markdown = nullptr;
     BotsViewModel *m_bots = nullptr;
@@ -246,6 +268,9 @@ private:
     KnowledgeViewModel *m_knowledge = nullptr;
     RoutinesViewModel *m_routines = nullptr;
     BrowsersViewModel *m_browsers = nullptr;
+    ChannelViewModel *m_whatsapp = nullptr;
+    QHash<QString, QJsonArray> m_mcpToolCache;
+    QHash<QString, QString> m_mcpSessionIds;
     struct ChatSession {
         QString botId;
         QString topicId;
@@ -260,6 +285,8 @@ private:
         QString currentTool;
         double turnStarted = 0;
         bool cardOpen = false;
+        QVariantList pendingFiles;
+        QStringList pendingRelays;
     };
     QHash<QString, ChatSession *> m_sessions;
     QString m_acpBot;
