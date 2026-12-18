@@ -172,18 +172,29 @@
   semeado exercitou, no app, hello/start, roteamento de mensagem recebida para o agente
   ACP com digitação e resposta citada pelo canal, e todas as chamadas
   `whatsapp_read`/`whatsapp_act` (contacts com resolução de nome → send, chats, history,
-  react). O sidecar Go real, em diretório temporário vazio, emitiu o QR de pareamento e
-  aceitou as ops do protocolo até o estado não conectado. Resta apenas o pareamento com um
-  número real (escanear o QR com o celular), que não foi feito para não conflitar com a
-  sessão do app original; a op `download` do sidecar não aceitou os formatos de argumentos
-  sondados e o hub original não a expõe (mídia recebida chega pelos eventos de mensagem).
-- Atualizador APT simulado: hooks de teste por ambiente (`ZABOT_TEST_UPDATE_CANDIDATE`,
-  `ZABOT_TEST_UPDATE_PKEXEC`, `ZABOT_TEST_UPDATE_RESTART_NOOP`, `ZABOT_TEST_UPDATE_BUSY`)
-  exercitaram available → downloading → ready com pkexec falso, erro de pkexec → failed,
-  `restartWhenIdle`+`cancelRestart` sem reiniciar, restart forçado com marcador em
-  `update-restart.json` e o consumo de `update-rollback.json`. Sem candidato real > 0.6.4-1
-  no ambiente, o `pkexec apt-get` de verdade continua não executado; em build de
-  desenvolvimento nada é aplicado por conta própria.
+  react). Depois, pareamento real pelo fluxo do app (`link` QR com o sidecar Go real em
+  diretório de teste separado, QR renderizado pelo hook `ZABOT_TEST_LINK_WHATSAPP` e
+  escaneado pelo dono): o app gravou o número em `channels/whatsapp.json`, subiu online e
+  o envio real de texto e arquivo para o próprio número retornou ids reais presentes no
+  `history`. A sessão original em `~/.local/share/zabot` não foi tocada.
+- Download do sidecar: contrato recuperado do binário com `redress types`
+  (`handlers.downloadArgs{ID, Dir}`; ambos obrigatórios) e exposto como
+  `whatsapp_act action download` (dir padrão = pasta de trabalho do bot). Validado com o
+  sidecar falso (op `{id, dir}` → arquivo na pasta do bot) e com o sidecar real: args
+  corretos passam da validação; mídia apenas enviada pelo próprio sidecar retorna
+  "arquivo não está mais disponível" (o store não retém os bytes de saída), enquanto uma
+  foto recebida (enviada pelo dono do celular para si mesmo) foi baixada de fato
+  (JPEG de 211.853 bytes gravado na pasta de trabalho do bot).
+- Atualizador: além da simulação (`ZABOT_TEST_UPDATE_*`), o caminho real com ferramentas
+  do sistema foi exercitado em sandbox: repositório local com um `.deb` zabot 0.6.5-1,
+  `apt-get update`/`apt-cache policy` reais mostrando Installed 0.6.4-1 → Candidate
+  0.6.5-1, download real via `apt-get download` e instalação real via
+  `dpkg --root=<sandbox> -i` ("Unpacking zabot (0.6.5-1) over (0.6.4-1)"); o dpkg do sistema
+  permaneceu em 0.6.4-1. Pelo app, o fluxo completou o download (via programa substituto do
+  pkexec que executa apt-get/dpkg reais na sandbox) → ready → restart. O `pkexec apt-get`
+  contra o sistema continua não executado (exige elevação gráfica/root e aplicaria a
+  versão de teste no dpkg real); em build de desenvolvimento nada é aplicado por conta
+  própria.
 - Ferramentas do hub: todas testadas com agente Claude real — `ask_user` (cartão +
   escolha entregue ao agente), `propose_routine` (rotina cron criada ao aceitar),
   `request_app` (cartão `connect_app`/whatsapp), `attach_file` (blob + `ev_blobs` +

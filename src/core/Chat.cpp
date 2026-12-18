@@ -442,19 +442,21 @@ static QJsonArray hubToolSchemas()
         QJsonObject props;
         QJsonObject action;
         action.insert("type", "string");
-        action.insert("enum", QJsonArray{ "send", "react", "delete", "edit" });
-        action.insert("description", "send (text e/ou file da sua pasta para to; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou) e edit (troca o texto de message_id).");
+        action.insert("enum", QJsonArray{ "send", "react", "delete", "edit", "download" });
+        action.insert("description", "send (text e/ou file da sua pasta para to; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou), edit (troca o texto de message_id) e download (baixa a mídia de message_id para dir, padrão sua pasta de trabalho).");
         props.insert("action", action);
         props.insert("to", str("Para send: número com DDI, endereço de whatsapp_read ou nome exato de contato."));
         props.insert("text", str("Texto de send/edit."));
         props.insert("file", str("Arquivo da sua pasta de trabalho para enviar (send)."));
         props.insert("quote_id", str("message_id da mensagem citada (send, opcional)."));
         props.insert("chat", str("Endereço da conversa (react/delete/edit, de whatsapp_read history)."));
-        props.insert("message_id", str("ID da mensagem (react/delete/edit)."));
+        props.insert("message_id", str("ID da mensagem (react/delete/edit/download)."));
         props.insert("emoji", str("Emoji da reação (vazio remove a reação)."));
+        props.insert("dir", str("Pasta de destino do download (padrão: sua pasta de trabalho)."));
+        props.insert("sender", str("Remetente da mensagem (react/read em grupo, opcional)."));
         QJsonObject t;
         t.insert("name", "whatsapp_act");
-        t.insert("description", QStringLiteral("Age no WhatsApp do dono (nunca pelo navegador). action: send (text e/ou file da sua pasta para to: número com DDI, endereço ou nome exato de contato; quote_id cita), react (emoji em message_id de chat; vazio tira) e delete (apaga o que o zabot mandou). Para quem o dono não citou, confirme com ask_user antes."));
+        t.insert("description", QStringLiteral("Age no WhatsApp do dono (nunca pelo navegador). action: send (text e/ou file da sua pasta para to: número com DDI, endereço ou nome exato de contato; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou) e download (baixa a mídia de message_id). Para quem o dono não citou, confirme com ask_user antes."));
         t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("action") }));
         tools.append(t);
     }

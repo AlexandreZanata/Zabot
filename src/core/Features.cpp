@@ -6584,8 +6584,8 @@ static QJsonArray channelToolSchemas()
         QJsonObject props;
         QJsonObject action;
         action.insert("type", "string");
-        action.insert("enum", QJsonArray{ "send", "react", "delete", "edit" });
-        action.insert("description", "send (text e/ou file da sua pasta para to; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou) e edit (troca o texto de message_id).");
+        action.insert("enum", QJsonArray{ "send", "react", "delete", "edit", "download" });
+        action.insert("description", "send (text e/ou file da sua pasta para to; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou), edit (troca o texto de message_id) e download (baixa a mídia de message_id para dir).");
         props.insert("action", action);
         props.insert("to", str("Para send: número com DDI, endereço de whatsapp_read ou nome exato de contato."));
         props.insert("text", str("Texto de send/edit."));
@@ -6594,9 +6594,11 @@ static QJsonArray channelToolSchemas()
         props.insert("chat", str("Endereço da conversa (react/delete/edit, de whatsapp_read history)."));
         props.insert("message_id", str("ID da mensagem (react/delete/edit)."));
         props.insert("emoji", str("Emoji da reação (vazio remove a reação)."));
+        props.insert("dir", str("Pasta de destino do download (padrão: sua pasta de trabalho)."));
+        props.insert("sender", str("Remetente da mensagem (react/read em grupo, opcional)."));
         QJsonObject t;
         t.insert("name", "whatsapp_act");
-        t.insert("description", QStringLiteral("Age no WhatsApp do dono (nunca pelo navegador). action: send (text e/ou file da sua pasta para to: número com DDI, endereço ou nome exato de contato; quote_id cita), react (emoji em message_id de chat; vazio tira) e delete (apaga o que o zabot mandou). Para quem o dono não citou, confirme com o dono antes."));
+        t.insert("description", QStringLiteral("Age no WhatsApp do dono (nunca pelo navegador). action: send (text e/ou file da sua pasta para to: número com DDI, endereço ou nome exato de contato; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou) e download (baixa a mídia de message_id). Para quem o dono não citou, confirme com o dono antes."));
         t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("action") }));
         tools.append(t);
     }
@@ -6791,6 +6793,8 @@ void ChannelViewModel::hubCall(const QString &tool, const QJsonObject &args, con
             if (chat.isEmpty()) { done(false, QStringLiteral("chat é obrigatório (de whatsapp_read chats ou contacts)")); return; }
             QJsonObject opArgs;
             opArgs.insert("chat", chat);
+            if (args.contains("sender"))
+                opArgs.insert("sender", args.value("sender"));
             if (args.contains("message_id"))
                 opArgs.insert("ids", QJsonArray{ args.value("message_id") });
             else if (args.contains("ids"))
@@ -6894,6 +6898,31 @@ void ChannelViewModel::hubCall(const QString &tool, const QJsonObject &args, con
             });
             return;
         }
+        if (action == QLatin1String("download")) {
+            const QString mid = args.value("message_id").toString(args.value("id").toString()).trimmed();
+            if (mid.isEmpty()) {
+                done(false, QStringLiteral("message_id é obrigatório (de whatsapp_read history)"));
+                return;
+            }
+            QString dir = args.value("dir").toString().trimmed();
+            if (dir.isEmpty() && m_bots && !botId.isEmpty())
+                dir = m_bots->workdirPath(botId);
+            if (dir.isEmpty()) {
+                done(false, QStringLiteral("Sem pasta de destino para baixar o arquivo."));
+                return;
+            }
+            QDir().mkpath(dir);
+            sendOp(numberId, QStringLiteral("download"), QJsonObject{ { "id", mid }, { "dir", dir } },
+                   [done, replyError, dir](const QJsonObject &resp) {
+                if (resp.contains("error")) { replyError(resp); return; }
+                QString out = QStringLiteral("Baixado para %1").arg(dir);
+                const QString file = waFieldText(resp, { "file", "path", "name" });
+                if (!file.isEmpty())
+                    out = QStringLiteral("Baixado: %1").arg(file);
+                done(true, out);
+            });
+            return;
+        }
         if (action == QLatin1String("react") || action == QLatin1String("delete") || action == QLatin1String("edit")) {
             const QString chat = args.value("chat").toString().trimmed();
             const QString mid = args.value("message_id").toString(args.value("id").toString()).trimmed();
@@ -6904,6 +6933,8 @@ void ChannelViewModel::hubCall(const QString &tool, const QJsonObject &args, con
             QJsonObject opArgs;
             opArgs.insert("chat", chat);
             opArgs.insert("message_id", mid);
+            if (args.contains("sender"))
+                opArgs.insert("sender", args.value("sender"));
             if (action == QLatin1String("react"))
                 opArgs.insert("emoji", args.value("emoji").toString());
             if (action == QLatin1String("edit"))

@@ -5,6 +5,9 @@
 #include <QTimer>
 #include <QUrl>
 #include <QDebug>
+#include <QImage>
+#include <QPainter>
+#include "core/Util.h"
 #include <QtWebEngineQuick/QtWebEngineQuick>
 
 #include "core/AppItems.h"
@@ -179,6 +182,60 @@ int main(int argc, char *argv[])
                     approvals.approve(id);
                 });
         });
+    }
+    // Starts a real WhatsApp QR link through the app and renders each QR matrix to
+    // channels/link-qr.png (for scanning with the phone) on the test data dir.
+    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_LINK_WHATSAPP")) {
+        QTimer::singleShot(1800, &app, [&whatsapp]() { whatsapp.link(QStringLiteral("qr"), QString()); });
+        auto *linkPoll = new QTimer(&app);
+        linkPoll->setInterval(1000);
+        QObject::connect(linkPoll, &QTimer::timeout, &app, [&whatsapp, linkPoll]() {
+            static QString lastMatrix;
+            const QVariantMap st = whatsapp.linkStatus();
+            const QVariantList matrix = st.value("matrix").toList();
+            if (!matrix.isEmpty()) {
+                QStringList rows;
+                for (const QVariant &rv : matrix)
+                    rows << rv.toString();
+                const QString joined = rows.join(QLatin1Char('/'));
+                if (joined != lastMatrix) {
+                    lastMatrix = joined;
+                    const int cells = rows.first().size();
+                    const int scale = 10;
+                    const int quiet = 2;
+                    QImage img((cells + 2 * quiet) * scale, (rows.size() + 2 * quiet) * scale, QImage::Format_RGB32);
+                    img.fill(Qt::white);
+                    QPainter painter(&img);
+                    painter.fillRect(0, 0, img.width(), img.height(), Qt::white);
+                    for (int y = 0; y < rows.size(); ++y) {
+                        const QString row = rows.at(y);
+                        for (int x = 0; x < row.size(); ++x) {
+                            if (row.at(x) == QLatin1Char('1'))
+                                painter.fillRect(QRect((x + quiet) * scale, (y + quiet) * scale, scale, scale), Qt::black);
+                        }
+                    }
+                    painter.end();
+                    const QString qrPath = dataDir() + QStringLiteral("/channels/link-qr.png");
+                    QDir().mkpath(QFileInfo(qrPath).absolutePath());
+                    if (img.save(qrPath, "PNG"))
+                        qWarning() << "[wa-test] qr atualizado:" << qrPath;
+                }
+            }
+            const QVariantList nums = whatsapp.numbers();
+            for (const QVariant &nv : nums) {
+                if (nv.toMap().value("state").toString() == QLatin1String("online")) {
+                    qWarning() << "[wa-test] online numero=" << nv.toMap().value("id");
+                    linkPoll->stop();
+                    break;
+                }
+            }
+            const QString err = st.value("error").toString();
+            if (!err.isEmpty()) {
+                qWarning() << "[wa-test] link erro:" << err;
+                linkPoll->stop();
+            }
+        });
+        linkPoll->start();
     }
     const int quitMs = qEnvironmentVariableIntValue("ZABOT_TEST_QUIT_MS");
     if (quitMs > 0)
