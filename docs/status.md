@@ -78,6 +78,8 @@
 - Runtimes gerenciados: status real por `runtimes/lock.json`, consulta ao registro npm
   (`checkNow`), instalação/atualização real com npm embutido em
   `runtimes/<agent>/<version>`, cancelar e remover; detecção local de Ollama/LM Studio.
+  `Setup.install` usa o mesmo instalador npm (os botões "Instalar" do seletor de modelos e
+  dos provedores instalam o runtime de verdade).
 - Conectores: catálogo real, estado em `connectors/clone-state.json` (não sobrescreve o
   `state.json` original), segredos em `connectors/secrets.json` (0600), conectar/desconectar,
   ativar, acesso leitura/escrita, agentes por conector, conectores personalizados.
@@ -112,8 +114,7 @@
   `Browsers` ↔ hub) — o navegador manual funciona; chamadas do agente não são roteadas
   pelo hub (inexistente no clone).
 - `startup.qml` original (tela de abertura) não estava no bundle extraível.
-- Atualizador APT/rolling back do app e instalação de agentes via `Setup.install`
-  (o instalador npm de runtimes já funciona pelo painel de runtimes).
+- Atualizador APT/rolling back do app (`Updates` apenas informa que o build está em dia).
 - Disparos de rotina por evento (triggers) e pré-verificação (precheck) — a agenda por
   horário/cron e a execução manual funcionam.
 - Turnos continuam só no tópico aberto: trocar de tópico/agente cancela o turno em

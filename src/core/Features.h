@@ -20,6 +20,7 @@ class BotsViewModel;
 class KnowledgeViewModel;
 class ChatViewModel;
 class AcpClient;
+class RuntimesViewModel;
 
 // ---------------------------------------------------------------------------
 // Connectors
@@ -109,6 +110,7 @@ class SetupViewModel : public QObject
     Q_PROPERTY(bool available READ available CONSTANT)
 public:
     explicit SetupViewModel(QObject *parent = nullptr);
+    void setRuntimes(RuntimesViewModel *runtimes);
     bool available() const { return true; }
     Q_INVOKABLE QVariantMap status(const QString &agent) const;
     Q_INVOKABLE bool accountsSupported(const QString &agent) const;
@@ -144,6 +146,7 @@ private:
     QJsonObject m_data;
     QString m_path;
     QProcess *m_loginProc = nullptr;
+    RuntimesViewModel *m_runtimes = nullptr;
     QString m_loginAccount;
     QString m_loginAgent;
     QByteArray m_loginBuf;
@@ -266,7 +269,7 @@ class UsageViewModel : public QObject
     Q_PROPERTY(bool available READ available CONSTANT)
 public:
     explicit UsageViewModel(QObject *parent = nullptr);
-    QVariantList providers() const { return m_providers; }
+    QVariantList providers() const;
     QString sort() const { return m_sort; }
     void setSort(const QString &v);
     bool refreshing() const { return m_refreshing; }

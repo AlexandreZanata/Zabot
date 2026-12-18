@@ -882,6 +882,20 @@ SetupViewModel::SetupViewModel(QObject *parent)
     load();
 }
 
+void SetupViewModel::setRuntimes(RuntimesViewModel *runtimes)
+{
+    m_runtimes = runtimes;
+    if (m_runtimes) {
+        connect(m_runtimes, &RuntimesViewModel::finished, this,
+                [this](const QString &agent, bool ok, const QString &message) {
+            emit statusChanged(agent);
+            emit installFinished(agent, ok, message);
+            if (!ok)
+                emit failed(message);
+        });
+    }
+}
+
 void SetupViewModel::load()
 {
     const QJsonDocument doc = readJsonFile(m_path);
@@ -1023,7 +1037,11 @@ void SetupViewModel::refreshAccounts(const QString &agent)
 }
 void SetupViewModel::install(const QString &agent)
 {
-    const QString msg = QStringLiteral("Instalação automática não disponível neste build de reconstrução.");
+    if (m_runtimes) {
+        m_runtimes->install(agent);
+        return;
+    }
+    const QString msg = QStringLiteral("Instalação automática indisponível.");
     QTimer::singleShot(0, this, [this, agent, msg]() {
         emit statusChanged(agent);
         emit installFinished(agent, false, msg);
@@ -2212,6 +2230,21 @@ void UsageViewModel::saveState()
     QJsonObject o;
     o.insert("enabled", en);
     writeJsonFile(dataDir() + "/usage-state.json", o);
+}
+
+QVariantList UsageViewModel::providers() const
+{
+    QVariantList list = m_providers;
+    if (m_sort == QLatin1String("name")) {
+        std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+            return a.toMap().value("name").toString().localeAwareCompare(b.toMap().value("name").toString()) < 0;
+        });
+    } else {
+        std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+            return a.toMap().value("percent", -1).toInt() > b.toMap().value("percent", -1).toInt();
+        });
+    }
+    return list;
 }
 
 void UsageViewModel::setSort(const QString &v)

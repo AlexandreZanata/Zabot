@@ -49,6 +49,7 @@ int main(int argc, char *argv[])
     UsageViewModel usage;
     RoomsViewModel rooms(&bots);
     RuntimesViewModel runtimes;
+    setup.setRuntimes(&runtimes);
     StoreViewModel store(&knowledge);
     SearchViewModel search(&bots);
     ActivityViewModel activity;
