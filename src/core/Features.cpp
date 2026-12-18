@@ -51,6 +51,7 @@
 #include <QEventLoop>
 #include <functional>
 #include <QHash>
+#include <QSet>
 
 namespace zabot {
 
@@ -2391,9 +2392,54 @@ void UsageViewModel::fetchProvider(const QString &agent)
         finishIfIdle();
         return;
     }
+    if (agent == QLatin1String("codex")) {
+        // Codex: query the ChatGPT usage endpoint with the tokens from auth.json.
+        for (int ai = 0; ai < accounts.size(); ++ai) {
+            QVariantMap acc = accounts.at(ai).toMap();
+            const QString accId = acc.value("id").toString();
+            const QString dir = accId == QLatin1String("system")
+                    ? QDir::homePath() + "/.codex"
+                    : dataDir() + "/accounts/codex/" + accId;
+            const QJsonObject auth = readJsonFile(dir + "/auth.json").object();
+            const QJsonObject tokens = auth.value("tokens").toObject();
+            const QString token = tokens.value("access_token").toString();
+            if (token.isEmpty()) {
+                acc.insert("state", QStringLiteral("signed_out"));
+                acc.insert("percentText", QStringLiteral("--"));
+                accounts[ai] = acc;
+                continue;
+            }
+            ++m_pending;
+            ++m_pendingByAgent[agent];
+            QNetworkRequest req(QUrl(QStringLiteral("https://chatgpt.com/backend-api/wham/usage")));
+            req.setRawHeader("Authorization", ("Bearer " + token).toUtf8());
+            const QString accountId = tokens.value("account_id").toString();
+            if (!accountId.isEmpty())
+                req.setRawHeader("ChatGPT-Account-Id", accountId.toUtf8());
+            req.setHeader(QNetworkRequest::UserAgentHeader, "codex-cli/2.16.1");
+            req.setRawHeader("Accept", "application/json");
+            QNetworkReply *reply = m_nam->get(req);
+            const QString aid = accId;
+            connect(reply, &QNetworkReply::finished, this, [this, reply, agent, aid]() {
+                const QByteArray raw = reply->readAll();
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                reply->deleteLater();
+                QJsonObject usage;
+                if (status == 200)
+                    usage = QJsonDocument::fromJson(raw).object();
+                applyCodexUsage(agent, aid, usage);
+                if (m_pending > 0) --m_pending;
+                if (m_pendingByAgent.contains(agent)) --m_pendingByAgent[agent];
+                finishIfIdle();
+            });
+        }
+        prov.insert("accounts", accounts);
+        m_providers[provIdx] = prov;
+        emit changed();
+        return;
+    }
     if (agent != QLatin1String("claude-code")) {
         // Other providers are not queried by this build; report unavailable unless logged out.
-        bool anyLogged = false;
         for (int i = 0; i < accounts.size(); ++i) {
             QVariantMap a = accounts.at(i).toMap();
             a.insert("state", QStringLiteral("unavailable"));
@@ -2401,7 +2447,7 @@ void UsageViewModel::fetchProvider(const QString &agent)
             accounts[i] = a;
         }
         prov.insert("accounts", accounts);
-        prov.insert("state", anyLogged ? QStringLiteral("unavailable") : QStringLiteral("unavailable"));
+        prov.insert("state", QStringLiteral("unavailable"));
         prov.insert("percentText", QStringLiteral("--"));
         m_providers[provIdx] = prov;
         finishIfIdle();
@@ -2531,6 +2577,103 @@ void UsageViewModel::applyAccountUsage(const QString &agent, const QString &acco
         prov.insert("percentText", chosen.value("percentText", QStringLiteral("--")));
         prov.insert("resetIn", chosen.value("resetIn"));
         prov.insert("plan", chosen.value("plan"));
+        prov.insert("state", QStringLiteral("ok"));
+    } else {
+        prov.insert("state", QStringLiteral("unavailable"));
+        prov.insert("percent", -1);
+        prov.insert("percentText", QStringLiteral("--"));
+    }
+    m_providers[provIdx] = prov;
+    emit changed();
+}
+
+void UsageViewModel::applyCodexUsage(const QString &agent, const QString &accountId, const QJsonObject &usage)
+{
+    int provIdx = -1;
+    for (int i = 0; i < m_providers.size(); ++i) {
+        if (m_providers.at(i).toMap().value("agent").toString() == agent) {
+            provIdx = i;
+            break;
+        }
+    }
+    if (provIdx < 0)
+        return;
+    QVariantMap prov = m_providers.at(provIdx).toMap();
+    QVariantList accounts = prov.value("accounts").toList();
+    QVariantList windows;
+    const QJsonObject rate = usage.value("rate_limit").toObject();
+    auto addWindow = [&](const QString &field) {
+        if (!rate.contains(field) || !rate.value(field).isObject())
+            return;
+        const QJsonObject w = rate.value(field).toObject();
+        if (!w.contains("used_percent"))
+            return;
+        const int pct = qBound(0, int(qRound(w.value("used_percent").toDouble())), 100);
+        const qint64 secs = qint64(w.value("limit_window_seconds").toDouble(0));
+        QString label = QStringLiteral("Janela");
+        if (secs >= 604800) label = QStringLiteral("Semana (7 dias)");
+        else if (secs >= 86400) label = QStringLiteral("Dia");
+        else if (secs >= 18000) label = QStringLiteral("Sessão (5 h)");
+        else if (secs > 0) label = QStringLiteral("%1 h").arg(secs / 3600);
+        QString resetIn;
+        if (w.contains("reset_after_seconds")) {
+            const qint64 r = qint64(w.value("reset_after_seconds").toDouble());
+            const qint64 days = r / 86400, hours = (r % 86400) / 3600, mins = (r % 3600) / 60;
+            resetIn = days > 0 ? QStringLiteral("%1 d %2 h").arg(days).arg(hours)
+                     : hours > 0 ? QStringLiteral("%1 h %2 min").arg(hours).arg(mins)
+                     : QStringLiteral("%1 min").arg(qMax<qint64>(1, mins));
+        }
+        QVariantMap win;
+        win.insert("label", label);
+        win.insert("percent", pct);
+        win.insert("percentText", QStringLiteral("%1%").arg(pct));
+        win.insert("resetIn", resetIn);
+        windows << win;
+    };
+    addWindow("primary_window");
+    addWindow("secondary_window");
+
+    const bool ok = !windows.isEmpty();
+    QString plan = usage.value("plan_type").toString();
+    if (!plan.isEmpty())
+        plan = plan.left(1).toUpper() + plan.mid(1);
+    const QString email = usage.value("email").toString();
+    for (int i = 0; i < accounts.size(); ++i) {
+        QVariantMap a = accounts.at(i).toMap();
+        if (a.value("id").toString() != accountId)
+            continue;
+        a.insert("plan", plan);
+        if (!email.isEmpty())
+            a.insert("email", email);
+        a.insert("windows", windows);
+        a.insert("state", ok ? QStringLiteral("ok") : QStringLiteral("unavailable"));
+        if (ok) {
+            const QVariantMap first = windows.first().toMap();
+            a.insert("percent", first.value("percent"));
+            a.insert("percentText", first.value("percentText"));
+            a.insert("resetIn", first.value("resetIn"));
+            a.insert("verified", true);
+        } else {
+            a.insert("percent", -1);
+            a.insert("percentText", QStringLiteral("--"));
+            a.insert("resetIn", QString());
+        }
+        accounts[i] = a;
+    }
+    prov.insert("accounts", accounts);
+    if (ok) {
+        QVariantMap chosen;
+        for (const QVariant &av : accounts) {
+            const QVariantMap a = av.toMap();
+            if (a.value("active").toBool()) { chosen = a; break; }
+        }
+        if (chosen.isEmpty() && !accounts.isEmpty())
+            chosen = accounts.first().toMap();
+        prov.insert("percent", chosen.value("percent", -1));
+        prov.insert("percentText", chosen.value("percentText", QStringLiteral("--")));
+        prov.insert("resetIn", chosen.value("resetIn"));
+        prov.insert("plan", chosen.value("plan"));
+        prov.insert("email", chosen.value("email"));
         prov.insert("state", QStringLiteral("ok"));
     } else {
         prov.insert("state", QStringLiteral("unavailable"));
@@ -3739,6 +3882,9 @@ void SearchViewModel::search(const QString &query)
                 topicInfo.insert(to.value("id").toString(), { it.key(), to.value("title").toString() });
             }
         }
+        QSet<QString> seenIds;
+        for (const QVariantMap &r : rows)
+            seenIds.insert(r.value("messageId").toString());
         QList<QVariantMap> localHits;
         for (auto it = msgsByTopic.begin(); it != msgsByTopic.end(); ++it) {
             const QString tid = it.key();
@@ -3752,6 +3898,8 @@ void SearchViewModel::search(const QString &query)
                 if (kind != QLatin1String("owner") && kind != QLatin1String("bot"))
                     continue;
                 const QString text = mo.value("text").toString();
+                if (seenIds.contains(mo.value("messageId").toString()))
+                    continue;
                 const int at = text.toLower().indexOf(needle.toLower());
                 if (at < 0)
                     continue;

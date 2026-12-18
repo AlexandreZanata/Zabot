@@ -54,8 +54,9 @@
 - Conectores MCP enviados em `session/new.mcpServers`: conectores de token (GitHub, X,
   Discord, Obsidian) e similares com credenciais próprias; HTTP com header Authorization ou
   stdio com env; status por bot.
-- Leitura de tópicos e mensagens do `zabot.db`; mensagens novas, tópicos, fixadas,
-  respostas de cartões, rascunhos e sessões ACP em `local-chat.json` (overlay local).
+- Leitura de tópicos e mensagens do `zabot.db`; mensagens novas, tópicos, fixadas e
+  respostas de cartões são gravados também nas tabelas de projeção `bt_topics`/`bt_chat`
+  do `zabot.db` (com overlay de segurança em `local-chat.json`, rascunhos e sessões ACP).
 - Cartões de pergunta (responder/pular), fixar, ramificar, busca na conversa, fila,
   anexos (imagem/texto/arquivo), estimativa do anel de contexto, compactação (nova sessão).
 - Prévia e horário dos agentes atualizados na lista; contagem de não lidas.
@@ -91,9 +92,10 @@
   segredos (`connectors/secrets.json`, 0600).
 - Login de contas pelo app (`Setup.login`): executa o comando de login do agente (ex.:
   `claude auth login`), captura a URL, envia o código digitado e verifica as credenciais.
-- Uso (`Usage`): conta Claude consultada em `api.anthropic.com/api/oauth/usage` com os
-  tokens das contas (janelas 5 h/semana/Sonnet/Opus, plano, reset), faixa "Usado" no rodapé
-  da lista de agentes; demais provedores aparecem com "--" quando há conta conectada.
+- Uso (`Usage`): contas Claude consultadas em `api.anthropic.com/api/oauth/usage`
+  (janelas 5 h/semana/Sonnet/Opus, plano, reset) e contas Codex em
+  `chatgpt.com/backend-api/wham/usage` (janela primária/secundária, plano, e-mail);
+  faixa "Usado" no rodapé da lista de agentes; demais provedores aparecem com "--".
 - Canais WhatsApp/Telegram/Discord: `present`/`available` refletem os sidecars do pacote e
   os números existentes em `channels/<canal>.json` são exibidos (estado, nome, telefone);
   iniciar novos pareamentos/mensagens pelos sidecars ainda não é feito pelo clone.
@@ -104,15 +106,19 @@
 - Sidecars de canais WhatsApp/Telegram/Discord: o clone lê a configuração e mostra os
   números existentes, mas não fala o protocolo do hub com os binários Go (parear número,
   receber/enviar mensagens, grupos, canais do Discord/Telegram).
-- `Usage` dos provedores diferentes de Claude (Codex/Copilot/Cursor/Gemini/OpenCode)
-  aparece como "Uso indisponível" (`--`).
+- `Usage` dos provedores Copilot/Cursor/Gemini/OpenCode aparece como "Uso indisponível"
+  (`--`); Claude e Codex consultam as APIs reais.
 - Execução completa das ferramentas do navegador interno pelo agente (bridge
   `Browsers` ↔ hub) — o navegador manual funciona; chamadas do agente não são roteadas
   pelo hub (inexistente no clone).
 - `startup.qml` original (tela de abertura) não estava no bundle extraível.
 - Atualizador APT/rolling back do app e instalação de agentes via `Setup.install`
   (o instalador npm de runtimes já funciona pelo painel de runtimes).
-- Persistência das mensagens novas dentro das tabelas de projeção do `zabot.db`
-  (hoje ficam em overlay local, sem alterar o banco do app original).
 - Disparos de rotina por evento (triggers) e pré-verificação (precheck) — a agenda por
   horário/cron e a execução manual funcionam.
+- Turnos continuam só no tópico aberto: trocar de tópico/agente cancela o turno em
+  andamento (o original mantém o turno rodando em segundo plano).
+- Canais (`Rooms`): mensagens/handoff/mail/arquivos e turnos entre vários agentes são
+  simplificados (dono da tarefa responde; sem rodízio/mail/anexos).
+- Anexos de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
+  ficam simplificados.

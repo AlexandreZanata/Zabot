@@ -21,6 +21,7 @@
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QGuiApplication>
+#include <functional>
 #include <QClipboard>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -235,6 +236,131 @@ static QString stampForDate(qint64 ms)
     return d.toString("dd/MM/yyyy");
 }
 
+static bool withChatDb(const std::function<void(QSqlDatabase &)> &fn)
+{
+    if (!QFileInfo::exists(dbPath()))
+        return false;
+    const QString conn = QStringLiteral("zabot-chat-write");
+    bool ok = false;
+    {
+        QSqlDatabase db = QSqlDatabase::contains(conn) ? QSqlDatabase::database(conn) : QSqlDatabase::addDatabase("QSQLITE", conn);
+        db.setDatabaseName(dbPath());
+        db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=500");
+        if (db.isOpen() || db.open()) {
+            fn(db);
+            ok = true;
+        }
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return ok;
+}
+
+static QString encodeOptions(const QVariantList &options)
+{
+    QStringList parts;
+    for (const QVariant &ov : options) {
+        const QVariantMap o = ov.toMap();
+        parts << o.value("label").toString() + QChar(0x1f) + o.value("description").toString();
+    }
+    return parts.join(QChar(0x1e));
+}
+
+static void dbEnsureTopic(const QString &topicId, const QString &botId, const QString &title, qint64 createdMs)
+{
+    if (topicId.isEmpty() || botId.isEmpty())
+        return;
+    withChatDb([&](QSqlDatabase &db) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR IGNORE INTO bt_topics (topic_id, bot_id, title, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?)");
+        q.addBindValue(topicId);
+        q.addBindValue(botId);
+        q.addBindValue(title);
+        q.addBindValue(createdMs);
+        q.addBindValue(createdMs);
+        q.exec();
+        QSqlQuery u(db);
+        u.prepare("UPDATE bt_topics SET title = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE topic_id = ?");
+        u.addBindValue(title);
+        u.addBindValue(createdMs);
+        u.addBindValue(topicId);
+        u.exec();
+    });
+}
+
+static void dbUpdateTopicTitle(const QString &topicId, const QString &title, qint64 updatedMs)
+{
+    withChatDb([&](QSqlDatabase &db) {
+        QSqlQuery u(db);
+        u.prepare("UPDATE bt_topics SET title = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE topic_id = ?");
+        u.addBindValue(title);
+        u.addBindValue(updatedMs);
+        u.addBindValue(topicId);
+        u.exec();
+    });
+}
+
+static qint64 rowAtMs(const QVariantMap &row)
+{
+    const QVariant v = row.value("atMs");
+    return v.isValid() && !v.isNull() ? static_cast<qint64>(v.toDouble()) : QDateTime::currentMSecsSinceEpoch();
+}
+
+static void dbSaveMessage(const QVariantMap &row, const QString &topicId)
+{
+    const qint64 atMs = rowAtMs(row);
+    const QString kind = row.value("kind").toString();
+    const QString role = kind == QLatin1String("card") ? QStringLiteral("card") : kind;
+    withChatDb([&](QSqlDatabase &db) {
+        QSqlQuery q(db);
+        q.prepare("INSERT OR REPLACE INTO bt_chat (message_id, topic_id, role, text, options, card, answer, at_ms, kind, subject, mentions, held, attachments, pinned_at_ms) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        q.addBindValue(row.value("messageId").toString());
+        q.addBindValue(topicId);
+        q.addBindValue(role);
+        q.addBindValue(row.value("text").toString());
+        q.addBindValue(encodeOptions(row.value("options").toList()));
+        { QString card = row.value("card").toString(); if (card.isEmpty()) card = QStringLiteral("open"); q.addBindValue(card); }
+        q.addBindValue(row.value("answer").toString());
+        q.addBindValue(atMs);
+        q.addBindValue(kind == QLatin1String("card") ? row.value("cardKind").toString() : QString());
+        q.addBindValue(row.value("subject").toString());
+        q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(row.value("mentions")).toJson(QJsonDocument::Compact)));
+        q.addBindValue(row.value("held").toBool() ? 1 : 0);
+        q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(row.value("attachments")).toJson(QJsonDocument::Compact)));
+        const qint64 pinMs = row.value("pinned").toBool() ? atMs : 0;
+        q.addBindValue(pinMs);
+        q.exec();
+        QSqlQuery u(db);
+        u.prepare("UPDATE bt_topics SET updated_at_ms = MAX(updated_at_ms, ?) WHERE topic_id = ?");
+        u.addBindValue(atMs);
+        u.addBindValue(topicId);
+        u.exec();
+    });
+}
+
+static void dbUpdateCard(const QString &messageId, const QString &card, const QString &answer)
+{
+    withChatDb([&](QSqlDatabase &db) {
+        QSqlQuery u(db);
+        u.prepare("UPDATE bt_chat SET card = ?, answer = ? WHERE message_id = ?");
+        u.addBindValue(card);
+        u.addBindValue(answer);
+        u.addBindValue(messageId);
+        u.exec();
+    });
+}
+
+static void dbUpdatePinned(const QString &messageId, bool pinned)
+{
+    withChatDb([&](QSqlDatabase &db) {
+        QSqlQuery u(db);
+        u.prepare("UPDATE bt_chat SET pinned_at_ms = ? WHERE message_id = ?");
+        u.addBindValue(pinned ? nowMs() : 0);
+        u.addBindValue(messageId);
+        u.exec();
+    });
+}
+
 void ChatViewModel::loadTopicsFromDb()
 {
     m_allTopics.clear();
@@ -401,6 +527,8 @@ QVariantMap ChatViewModel::parseDbRow(const QJsonObject &o) const
         }
     }
     row.insert("mentions", mentions);
+    if (o.contains("pinnedAtMs"))
+        row.insert("pinned", qint64(o.value("pinnedAtMs").toDouble()) > 0);
     const QString attRaw = o.value("attachments").toString();
     if (!attRaw.trimmed().isEmpty()) {
         const QJsonDocument ad = QJsonDocument::fromJson(attRaw.toUtf8());
@@ -440,6 +568,7 @@ void ChatViewModel::loadMessagesForTopic()
                         o.insert("mentions", q.value(9).toString());
                         o.insert("held", q.value(10).toInt() != 0);
                         o.insert("attachments", q.value(11).toString());
+                        o.insert("pinnedAtMs", q.value(12).toLongLong());
                         rows.append(parseDbRow(o));
                     }
                 }
@@ -448,10 +577,15 @@ void ChatViewModel::loadMessagesForTopic()
         QSqlDatabase::removeDatabase(conn);
     }
 
-    // Local overlay messages (ordered by atMs).
+    QSet<QString> dbIds;
+    for (const QVariantMap &r : rows)
+        dbIds.insert(r.value("messageId").toString());
+    // Local overlay messages (ordered by atMs); skip ids already loaded from the database.
     const QJsonArray localMsgs = m_local.value("messages").toObject().value(m_topicId).toArray();
     for (const QJsonValue &v : localMsgs) {
         const QJsonObject o = v.toObject();
+        if (dbIds.contains(o.value("messageId").toString()))
+            continue;
         QVariantMap row = makeMessage(o.value("messageId").toString(), o.value("kind").toString("owner"),
                                        o.value("text").toString(), qint64(o.value("atMs").toDouble()));
         row.insert("options", o.value("options").toArray().toVariantList());
@@ -498,7 +632,7 @@ void ChatViewModel::loadMessagesForTopic()
             lastDate = d;
         }
         const QString id = rows.at(i).value("messageId").toString();
-        rows[i].insert("pinned", pinnedIds.contains(id));
+        rows[i].insert("pinned", pinnedIds.contains(id) || rows[i].value("pinned").toBool());
         rows[i].insert("firstNew", !m_newFrom.isEmpty() && id == m_newFrom);
     }
     m_messages->setRows(rows);
@@ -626,6 +760,7 @@ void ChatViewModel::newTopic()
     if (!m_openTabs.contains(id))
         m_openTabs << id;
     m_topicId = id;
+    dbEnsureTopic(id, m_botId, QStringLiteral("Nova conversa"), ms);
     m_newFrom.clear();
     loadMessagesForTopic();
     emit topicChanged();
@@ -778,6 +913,7 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
             }
             topicsObj.insert(m_botId, arr);
             m_local.insert("topics", topicsObj);
+            dbUpdateTopicTitle(m_topicId, title, ms);
             emit topicsChanged();
             emit tabsChanged();
             break;
@@ -805,6 +941,14 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
         row.insert("attachments", atts);
     }
     m_messages->appendRow(row);
+    {
+        QString topicTitle = QStringLiteral("Nova conversa");
+        for (const QVariantMap &t : m_allTopics)
+            if (t.value("id").toString() == m_topicId) { topicTitle = t.value("title").toString(); break; }
+        dbEnsureTopic(m_topicId, m_botId, topicTitle, ms);
+        dbUpdateTopicTitle(m_topicId, topicTitle, ms);
+        dbSaveMessage(row, m_topicId);
+    }
     if (m_bots)
         m_bots->noteLocalMessage(m_botId, text, ms, false);
 
@@ -1009,6 +1153,7 @@ void ChatViewModel::answer(const QString &messageId, int index)
         m_messages->updateRow(messageId, { { "card", "answered" }, { "answer", label } });
         saveCardOverride(m_local, m_topicId, messageId, QStringLiteral("answered"), label);
         saveLocal();
+        dbUpdateCard(messageId, QStringLiteral("answered"), label);
         // Persist in local messages if it is a local row.
         QJsonObject messagesObj = m_local.value("messages").toObject();
         QJsonArray arr = messagesObj.value(m_topicId).toArray();
@@ -1033,6 +1178,7 @@ void ChatViewModel::skip(const QString &messageId)
     m_messages->updateRow(messageId, { { "card", "skipped" } });
     saveCardOverride(m_local, m_topicId, messageId, QStringLiteral("skipped"), QString());
     saveLocal();
+    dbUpdateCard(messageId, QStringLiteral("skipped"), QString());
     QJsonObject messagesObj = m_local.value("messages").toObject();
     QJsonArray arr = messagesObj.value(m_topicId).toArray();
     for (int i = 0; i < arr.size(); ++i) {
@@ -1054,6 +1200,7 @@ void ChatViewModel::resolveApp(const QString &messageId, bool accepted)
     m_messages->updateRow(messageId, { { "card", card } });
     saveCardOverride(m_local, m_topicId, messageId, card, QString());
     saveLocal();
+    dbUpdateCard(messageId, card, QString());
 }
 
 void ChatViewModel::pin(const QString &messageId, bool pinned)
@@ -1067,6 +1214,7 @@ void ChatViewModel::pin(const QString &messageId, bool pinned)
     pinnedObj.insert(m_topicId, QJsonArray::fromStringList(ids));
     m_local.insert("pinned", pinnedObj);
     saveLocal();
+    dbUpdatePinned(messageId, pinned);
     m_messages->updateRow(messageId, { { "pinned", pinned } });
     recomputePinned();
 }
@@ -1451,6 +1599,7 @@ void ChatViewModel::finalizeAgentTurn(const QString &stopReason, const QString &
             row.insert("tools", tools);
             row.insert("blocks", m_markdown->blocks(text));
             m_messages->appendRow(row);
+            dbSaveMessage(row, m_topicId);
             QJsonObject messagesObj = m_local.value("messages").toObject();
             QJsonArray arr = messagesObj.value(m_topicId).toArray();
             arr.append(rowToLocalJson(row));

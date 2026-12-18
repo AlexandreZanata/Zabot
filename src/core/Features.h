@@ -286,6 +286,7 @@ private:
     void buildInitial();
     void fetchProvider(const QString &agent);
     void applyAccountUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QJsonObject &creds);
+    void applyCodexUsage(const QString &agent, const QString &accountId, const QJsonObject &usage);
     void finishIfIdle();
     QVariantList m_providers;
     QString m_sort = QStringLiteral("used");
