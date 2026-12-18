@@ -105,9 +105,11 @@ cmake --build build -j4
 ./build/zabot
 ```
 
-Requisitos: Qt 6.8.3 (Core, Gui, Qml, Quick, QuickControls2, Svg, Sql, Network) e CMake 3.21+.
+Requisitos: Qt 6.8.3 (Core, Gui, Qml, Quick, QuickControls2, Svg, Sql, Network,
+WebEngineQuick, PdfQuick) e CMake 3.21+. Os módulos QtWebEngine/QtPdf/QtWebChannel/
+QtPositioning vêm do instalador `aqt` (`-m qtwebengine qtpdf qtwebchannel qtpositioning`).
 O binário original foi compilado com Qt 6.8.3 e usa `font.features` (Qt 6.7+); com Qt 6.5 o
 `UsageProviderPanel.qml` não carrega. A instalação usada aqui foi obtida com
 `aqt install-qt linux desktop 6.8.3 linux_gcc_64` (caminho de exemplo acima).
-`QtWebEngine` e `QtQuick.Pdf` não são necessários: `App.webEngine` e `App.pdfViewer` são
-`false` e o QML cai nos painéis alternativos (`SystemBrowserPanel`, pré-visualização textual).
+`App.webEngine` e `App.pdfViewer` são `true`: o navegador interno (`BrowserView.qml`,
+QtWebEngine) e o visualizador de PDF (`PdfPreview.qml`, QtQuick.Pdf) originais são usados.

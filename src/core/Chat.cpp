@@ -1548,7 +1548,6 @@ void TerminalView::rebuildLines()
 {
     m_lines.clear();
     QString raw = m_raw;
-    raw.remove(QChar(0x07));
     QStringList lines;
     QString cur;
     int col = 0;

@@ -300,6 +300,7 @@ class TerminalView : public QQuickPaintedItem
     Q_PROPERTY(int scrolled READ scrolled NOTIFY changed)
     Q_PROPERTY(int columns READ columns NOTIFY changed)
     Q_PROPERTY(int lines READ lines NOTIFY changed)
+    Q_PROPERTY(bool hasSelection READ hasSelection NOTIFY changed)
 public:
     explicit TerminalView(QQuickItem *parent = nullptr);
     QObject *source() const { return m_source; }
@@ -317,6 +318,7 @@ public:
     int scrolled() const { return m_scroll; }
     int columns() const;
     int lines() const;
+    bool hasSelection() const { return !m_raw.isEmpty(); }
     Q_INVOKABLE void copy();
     Q_INVOKABLE void scrollToBottom();
 

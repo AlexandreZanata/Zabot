@@ -21,6 +21,20 @@
 #include <QTimer>
 #include <QUuid>
 #include <QUrl>
+#include <QRegularExpression>
+#include <QQuickItem>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QEventLoop>
+#include <QUrlQuery>
+#include <QCryptographicHash>
+#include <QRandomGenerator>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QProcessEnvironment>
 #include <QSocketNotifier>
@@ -220,14 +234,43 @@ QVariantList ConnectorsViewModel::mcpServersFor(const QString &botId)
             if (access == QLatin1String("read") && !server.value("read_url").toString().isEmpty())
                 url = server.value("read_url").toString();
             QVariantList headers;
-            const QString token = sec.value("GITHUB_TOKEN").toString(sec.value("ACCESS_TOKEN").toString());
+            QString token = sec.value("GITHUB_TOKEN").toString(sec.value("ACCESS_TOKEN").toString());
+            const double expiresAt = sec.value("EXPIRES_AT").toDouble(0);
+            if (!token.isEmpty() && expiresAt > 0 && expiresAt < double(nowMs())) {
+                const QString refresh = sec.value("REFRESH_TOKEN").toString();
+                const QJsonObject app = m_state.value("apps").toObject().value(id).toObject();
+                const QString tokenEndpoint = app.value("token_endpoint").toString();
+                if (!refresh.isEmpty() && !tokenEndpoint.isEmpty()) {
+                    QUrlQuery form;
+                    form.addQueryItem("grant_type", "refresh_token");
+                    form.addQueryItem("refresh_token", refresh);
+                    form.addQueryItem("client_id", app.value("client_id").toString());
+                    if (!app.value("resource").toString().isEmpty())
+                        form.addQueryItem("resource", app.value("resource").toString());
+                    const QJsonObject tok = httpPostJson(tokenEndpoint, form.toString(QUrl::FullyEncoded).toLatin1(),
+                                                         "application/x-www-form-urlencoded");
+                    const QString fresh = tok.value("access_token").toString();
+                    if (!fresh.isEmpty()) {
+                        token = fresh;
+                        QJsonObject newSec = sec;
+                        newSec.insert("ACCESS_TOKEN", fresh);
+                        if (tok.contains("refresh_token"))
+                            newSec.insert("REFRESH_TOKEN", tok.value("refresh_token").toString());
+                        if (tok.contains("expires_in"))
+                            newSec.insert("EXPIRES_AT", double(nowMs()) + tok.value("expires_in").toDouble() * 1000.0);
+                        m_secrets.insert(id, newSec);
+                        writeJsonFile(m_secretsPath, m_secrets);
+                        QFile::setPermissions(m_secretsPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+                    }
+                }
+            }
+            const bool authNone = m.value("auth").toObject().value("kind").toString() == QLatin1String("none");
             if (!token.isEmpty()) {
                 QVariantMap h;
                 h.insert("name", "Authorization");
                 h.insert("value", QStringLiteral("Bearer %1").arg(token));
                 headers << h;
-            } else {
-                // No credential available for this remote server.
+            } else if (!authNone) {
                 continue;
             }
             QVariantMap srv;
@@ -374,35 +417,378 @@ void ConnectorsViewModel::removeCustom(const QString &id)
     emit revisionChanged();
 }
 
-void ConnectorsViewModel::beginLogin(const QString &id, const QString &access)
+QJsonObject ConnectorsViewModel::httpGetJson(const QString &url, QByteArray *rawOut, int *statusOut)
 {
-    Q_UNUSED(access);
-    QJsonObject lg;
-    lg.insert("step", "error");
-    lg.insert("error", QStringLiteral("Login pelo navegador não está disponível neste build de reconstrução."));
-    m_login.insert(id, lg);
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, "zabot/0.6.4");
+    req.setRawHeader("Accept", "application/json");
+    QNetworkReply *reply = nam.get(req);
+    QEventLoop loop;
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const QByteArray raw = reply->readAll();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (rawOut) *rawOut = raw;
+    if (statusOut) *statusOut = status;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    reply->deleteLater();
+    return doc.isObject() ? doc.object() : QJsonObject();
+}
+
+QJsonObject ConnectorsViewModel::httpPostJson(const QString &url, const QByteArray &body, const QByteArray &contentType,
+                                              QByteArray *rawOut, int *statusOut)
+{
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, "zabot/0.6.4");
+    req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
+    req.setRawHeader("Accept", "application/json");
+    QNetworkReply *reply = nam.post(req, body);
+    QEventLoop loop;
+    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const QByteArray raw = reply->readAll();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (rawOut) *rawOut = raw;
+    if (statusOut) *statusOut = status;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    reply->deleteLater();
+    return doc.isObject() ? doc.object() : QJsonObject();
+}
+
+static QString base64Url(const QByteArray &data)
+{
+    return QString::fromLatin1(data.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+
+void ConnectorsViewModel::failOAuth(const QString &id, const QString &message)
+{
+    QVariantMap login;
+    login.insert("step", "error");
+    login.insert("error", message);
+    login.insert("url", QString());
+    m_login.insert(id, QJsonObject::fromVariantMap(login));
+    if (m_oauthServer) {
+        m_oauthServer->close();
+        m_oauthServer->deleteLater();
+        m_oauthServer = nullptr;
+    }
     ++m_revision;
     emit loginChanged(id);
-    emit failed(QStringLiteral("Login pelo navegador não está disponível neste build de reconstrução."));
+    emit failed(message);
+    emit revisionChanged();
+}
+
+void ConnectorsViewModel::beginLogin(const QString &id, const QString &access)
+{
+    const QJsonObject m = manifest(id);
+    if (m.isEmpty()) {
+        emit failed(QStringLiteral("Conector desconhecido."));
+        return;
+    }
+    m_oauthId = id;
+    m_oauthAccess = access;
+    m_oauthVerifier.clear();
+    m_oauthClientId.clear();
+    m_oauthTokenEndpoint.clear();
+    m_oauthRefresh.clear();
+    {
+        QVariantMap login;
+        login.insert("step", "preparing");
+        login.insert("url", QString());
+        login.insert("error", QString());
+        m_login.insert(id, QJsonObject::fromVariantMap(login));
+        ++m_revision;
+        emit loginChanged(id);
+        emit revisionChanged();
+    }
+    startOAuth(id, access);
+}
+
+void ConnectorsViewModel::startOAuth(const QString &id, const QString &access)
+{
+    const QJsonObject m = manifest(id);
+    const QJsonObject server = m.value("server").toObject();
+    const QString resourceUrl = server.value("url").toString();
+    if (resourceUrl.isEmpty()) {
+        failOAuth(id, QStringLiteral("Este conector não tem servidor OAuth configurado."));
+        return;
+    }
+    // 1. Discover protected resource metadata from the MCP server 401 response.
+    QString metadataUrl;
+    QNetworkAccessManager nam;
+    {
+        QNetworkRequest req{QUrl(resourceUrl)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        req.setRawHeader("Accept", "application/json, text/event-stream");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "zabot/0.6.4");
+        const QByteArray body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"zabot\",\"version\":\"0.6.4\"}}}";
+        QNetworkReply *reply = nam.post(req, body);
+        QEventLoop loop;
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        const QByteArray www = reply->rawHeader("WWW-Authenticate");
+        reply->deleteLater();
+        const QRegularExpression re(QStringLiteral("resource_metadata=\"([^\"]+)\""));
+        const auto mm = re.match(QString::fromLatin1(www));
+        if (mm.hasMatch())
+            metadataUrl = mm.captured(1);
+    }
+    if (metadataUrl.isEmpty()) {
+        const QUrl u(resourceUrl);
+        metadataUrl = u.scheme() + "://" + u.host() + "/.well-known/oauth-protected-resource";
+    }
+    const QJsonObject prm = httpGetJson(metadataUrl);
+    const QJsonArray authServers = prm.value("authorization_servers").toArray();
+    QString issuer = authServers.isEmpty() ? QString() : authServers.first().toString();
+    if (issuer.isEmpty()) {
+        const QUrl u(resourceUrl);
+        issuer = u.scheme() + "://" + u.host();
+    }
+    m_oauthResource = prm.value("resource").toString(resourceUrl);
+    // 2. Authorization server metadata.
+    QJsonObject asm_ = httpGetJson(issuer + "/.well-known/oauth-authorization-server");
+    if (asm_.isEmpty())
+        asm_ = httpGetJson(issuer + "/.well-known/openid-configuration");
+    QString authEndpoint = asm_.value("authorization_endpoint").toString();
+    QString tokenEndpoint = asm_.value("token_endpoint").toString();
+    QString regEndpoint = asm_.value("registration_endpoint").toString();
+    QString revokeEndpoint = asm_.value("revocation_endpoint").toString();
+    if (authEndpoint.isEmpty() || tokenEndpoint.isEmpty()) {
+        failOAuth(id, QStringLiteral("Não foi possível descobrir os endpoints OAuth do serviço."));
+        return;
+    }
+    m_oauthTokenEndpoint = tokenEndpoint;
+    m_oauthRevoke = revokeEndpoint;
+
+    // 3. Local callback server.
+    if (m_oauthServer) {
+        m_oauthServer->close();
+        m_oauthServer->deleteLater();
+        m_oauthServer = nullptr;
+    }
+    m_oauthServer = new QTcpServer(this);
+    quint16 port = 47821;
+    if (!m_oauthServer->listen(QHostAddress::LocalHost, port))
+        port = m_oauthServer->serverPort();
+    if (!m_oauthServer->isListening()) {
+        failOAuth(id, QStringLiteral("Não foi possível abrir a porta local para o retorno do login."));
+        return;
+    }
+    m_oauthRedirect = QStringLiteral("http://127.0.0.1:%1/callback").arg(m_oauthServer->serverPort());
+    connect(m_oauthServer, &QTcpServer::newConnection, this, [this, id]() {
+        while (m_oauthServer && m_oauthServer->hasPendingConnections()) {
+            QTcpSocket *sock = m_oauthServer->nextPendingConnection();
+            connect(sock, &QTcpSocket::readyRead, this, [this, id, sock]() {
+                const QByteArray req = sock->readAll();
+                const QByteArray first = req.split('\n').value(0).trimmed();
+                const QList<QByteArray> parts = first.split(' ');
+                QString path = parts.size() > 1 ? QString::fromLatin1(parts.at(1)) : QString();
+                const QUrl u(QStringLiteral("http://127.0.0.1") + path);
+                const QUrlQuery q(u);
+                const QString code = q.queryItemValue("code", QUrl::FullyDecoded);
+                const QString err = q.queryItemValue("error", QUrl::FullyDecoded);
+                const QString state = q.queryItemValue("state", QUrl::FullyDecoded);
+                const QByteArray page = readResource(":/assets/pages/login_received.html");
+                const QByteArray html = page.isEmpty()
+                        ? QByteArray("<!doctype html><meta charset=\"utf-8\"><p>Login recebido. Pode fechar esta janela.</p>")
+                        : page;
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
+                            + QByteArray::number(html.size()) + "\r\nConnection: close\r\n\r\n" + html);
+                sock->flush();
+                sock->disconnectFromHost();
+                if (m_oauthServer) {
+                    m_oauthServer->close();
+                    m_oauthServer->deleteLater();
+                    m_oauthServer = nullptr;
+                }
+                if (!err.isEmpty()) {
+                    failOAuth(id, QStringLiteral("O provedor recusou o login: %1").arg(err));
+                    return;
+                }
+                if (state != m_oauthState) {
+                    failOAuth(id, QStringLiteral("Resposta de login inválida (state)."));
+                    return;
+                }
+                if (code.isEmpty()) {
+                    failOAuth(id, QStringLiteral("O provedor não devolveu o código de autorização."));
+                    return;
+                }
+                completeOAuth(id, code, QString());
+            });
+            connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+
+    // 4. Dynamic Client Registration (RFC 7591) when available.
+    if (m_oauthClientId.isEmpty()) {
+        if (!regEndpoint.isEmpty()) {
+            QJsonObject reg;
+            reg.insert("client_name", "zabot");
+            reg.insert("redirect_uris", QJsonArray{ m_oauthRedirect });
+            reg.insert("grant_types", QJsonArray{ "authorization_code", "refresh_token" });
+            reg.insert("response_types", QJsonArray{ "code" });
+            reg.insert("token_endpoint_auth_method", "none");
+            const QStringList scopes = prm.value("scopes_supported").toVariant().toStringList();
+            if (!scopes.isEmpty())
+                reg.insert("scope", scopes.join(' '));
+            const QJsonObject regResp = httpPostJson(regEndpoint, QJsonDocument(reg).toJson(QJsonDocument::Compact), "application/json");
+            m_oauthClientId = regResp.value("client_id").toString();
+        }
+        if (m_oauthClientId.isEmpty()) {
+            failOAuth(id, QStringLiteral("O serviço não permitiu registrar o cliente OAuth."));
+            return;
+        }
+        // Persist OAuth app metadata in the clone state (not the original state.json).
+        QJsonObject apps = m_state.value("apps").toObject();
+        QJsonObject app;
+        app.insert("client_id", m_oauthClientId);
+        app.insert("issuer", issuer);
+        app.insert("redirect", m_oauthRedirect);
+        app.insert("token_endpoint", tokenEndpoint);
+        app.insert("authorization_endpoint", authEndpoint);
+        app.insert("registration_endpoint", regEndpoint);
+        app.insert("revocation_endpoint", revokeEndpoint);
+        app.insert("resource", m_oauthResource);
+        apps.insert(id, app);
+        m_state.insert("apps", apps);
+        saveState();
+    }
+
+    // 5. PKCE + authorization URL.
+    QByteArray verifierBytes;
+    const QString alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    for (int i = 0; i < 64; ++i)
+        verifierBytes.append(static_cast<char>(alphabet.at(QRandomGenerator::global()->bounded(alphabet.size())).unicode()));
+    m_oauthVerifier = QString::fromLatin1(verifierBytes);
+    const QString challenge = base64Url(QCryptographicHash::hash(verifierBytes, QCryptographicHash::Sha256));
+    m_oauthState = base64Url(QCryptographicHash::hash(QByteArray::number(QRandomGenerator::global()->generate64()), QCryptographicHash::Sha256).left(16));
+
+    QUrl authUrl(authEndpoint);
+    QUrlQuery query;
+    query.addQueryItem("response_type", "code");
+    query.addQueryItem("client_id", m_oauthClientId);
+    query.addQueryItem("redirect_uri", m_oauthRedirect);
+    query.addQueryItem("code_challenge", challenge);
+    query.addQueryItem("code_challenge_method", "S256");
+    query.addQueryItem("state", m_oauthState);
+    if (!m_oauthResource.isEmpty())
+        query.addQueryItem("resource", m_oauthResource);
+    const QStringList scopes = prm.value("scopes_supported").toVariant().toStringList();
+    if (!scopes.isEmpty())
+        query.addQueryItem("scope", scopes.join(' '));
+    authUrl.setQuery(query);
+
+    QVariantMap login;
+    login.insert("step", "waiting");
+    login.insert("url", authUrl.toString());
+    login.insert("error", QString());
+    m_login.insert(id, QJsonObject::fromVariantMap(login));
+    ++m_revision;
+    emit loginChanged(id);
+    emit revisionChanged();
+    // Open the system browser for the provider login page.
+    if (!qEnvironmentVariableIsSet("ZABOT_NO_BROWSER"))
+        QDesktopServices::openUrl(authUrl);
+}
+
+void ConnectorsViewModel::completeOAuth(const QString &id, const QString &code, const QString &error)
+{
+    if (!error.isEmpty()) {
+        failOAuth(id, error);
+        return;
+    }
+    QVariantMap login;
+    login.insert("step", "finishing");
+    login.insert("url", QString());
+    login.insert("error", QString());
+    m_login.insert(id, QJsonObject::fromVariantMap(login));
+    ++m_revision;
+    emit loginChanged(id);
+    emit revisionChanged();
+
+    QUrlQuery form;
+    form.addQueryItem("grant_type", "authorization_code");
+    form.addQueryItem("code", code);
+    form.addQueryItem("redirect_uri", m_oauthRedirect);
+    form.addQueryItem("client_id", m_oauthClientId);
+    form.addQueryItem("code_verifier", m_oauthVerifier);
+    if (!m_oauthResource.isEmpty())
+        form.addQueryItem("resource", m_oauthResource);
+    const QJsonObject tok = httpPostJson(m_oauthTokenEndpoint, form.toString(QUrl::FullyEncoded).toLatin1(),
+                                         "application/x-www-form-urlencoded");
+    const QString accessToken = tok.value("access_token").toString();
+    if (accessToken.isEmpty()) {
+        failOAuth(id, tok.value("error_description").toString(QStringLiteral("O provedor não devolveu o token de acesso.")));
+        return;
+    }
+    QJsonObject sec;
+    sec.insert("ACCESS_TOKEN", accessToken);
+    if (tok.contains("refresh_token"))
+        sec.insert("REFRESH_TOKEN", tok.value("refresh_token").toString());
+    if (tok.contains("expires_in"))
+        sec.insert("EXPIRES_AT", double(nowMs()) + tok.value("expires_in").toDouble() * 1000.0);
+    if (tok.contains("scope"))
+        sec.insert("SCOPE", tok.value("scope").toString());
+    m_secrets.insert(id, sec);
+    writeJsonFile(m_secretsPath, m_secrets);
+    QFile::setPermissions(m_secretsPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+    QJsonObject connectors = m_state.value("connectors").toObject();
+    QJsonObject st = connectors.value(id).toObject();
+    st.insert("connected", true);
+    st.insert("enabled", true);
+    st.insert("access", m_oauthAccess.isEmpty() ? QStringLiteral("read") : m_oauthAccess);
+    connectors.insert(id, st);
+    m_state.insert("connectors", connectors);
+    saveState();
+    m_login.remove(id);
+    ++m_revision;
+    emit connected(id);
+    emit loginChanged(id);
+    emit revisionChanged();
 }
 
 void ConnectorsViewModel::cancelLogin(const QString &id)
 {
+    if (m_oauthServer) {
+        m_oauthServer->close();
+        m_oauthServer->deleteLater();
+        m_oauthServer = nullptr;
+    }
     m_login.remove(id);
     ++m_revision;
     emit loginChanged(id);
+    emit revisionChanged();
 }
 
 void ConnectorsViewModel::openLogin(const QString &id)
 {
     const QJsonObject lg = m_login.value(id).toObject();
-    open(lg.value("url").toString());
+    const QString url = lg.value("url").toString();
+    if (!url.isEmpty())
+        open(url);
 }
 
-void ConnectorsViewModel::finishLogin(const QString &id, const QString &code)
+void ConnectorsViewModel::finishLogin(const QString &id, const QString &codeOrUrl)
 {
-    Q_UNUSED(id); Q_UNUSED(code);
-    emit failed(QStringLiteral("Login pelo navegador não está disponível neste build de reconstrução."));
+    QString code = codeOrUrl.trimmed();
+    if (code.startsWith("http://") || code.startsWith("https://")) {
+        const QUrl u(code);
+        const QUrlQuery q(u);
+        const QString c = q.queryItemValue("code", QUrl::FullyDecoded);
+        if (!c.isEmpty())
+            code = c;
+    }
+    if (code.isEmpty()) {
+        failOAuth(id, QStringLiteral("Cole o código ou o endereço final do login."));
+        return;
+    }
+    completeOAuth(id, code, QString());
 }
 
 void ConnectorsViewModel::cliConnect(const QString &id, const QString &access)
@@ -421,21 +807,55 @@ void ConnectorsViewModel::cliCancel() {}
 
 void ConnectorsViewModel::addCustom(const QVariantMap &spec)
 {
-    QJsonObject m = QJsonObject::fromVariantMap(spec);
-    QString id = m.value("id").toString();
-    if (id.isEmpty()) {
-        id = m.value("name").toString().toLower();
-        id.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), "-");
-        while (id.startsWith('-')) id.remove(0, 1);
-        while (id.endsWith('-')) id.chop(1);
-        if (id.isEmpty()) id = QStringLiteral("custom");
+    const QString name = spec.value("name").toString().trimmed();
+    if (name.isEmpty()) {
+        emit failed(QStringLiteral("Dê um nome ao conector."));
+        return;
     }
-    m.insert("id", id);
+    QString id = name.toLower();
+    id.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), "-");
+    while (id.startsWith('-')) id.remove(0, 1);
+    while (id.endsWith('-')) id.chop(1);
+    if (id.isEmpty()) id = QStringLiteral("custom");
+    const QString baseId = id;
+    int n = 2;
+    while (manifest(id).size() > 0 && !manifest(id).value("custom").toBool())
+        id = baseId + "-" + QString::number(n++);
+
+    QJsonObject m;
     m.insert("format", 1);
+    m.insert("id", id);
+    m.insert("version", 1);
+    m.insert("name", name);
+    auto sget = [&spec](const char *key, const QString &def = QString()) {
+        const QVariant v = spec.value(QString::fromLatin1(key));
+        if (!v.isValid() || v.isNull())
+            return def;
+        const QString str = v.toString();
+        return str.isEmpty() ? def : str;
+    };
+    m.insert("tagline", sget("tagline", QStringLiteral("Conector personalizado")));
+    m.insert("description", sget("description"));
+    m.insert("icon", sget("icon", QStringLiteral("plug")));
+    m.insert("category", sget("category", QStringLiteral("Personalizado")));
+    m.insert("publisher", QStringLiteral("Você"));
+    m.insert("homepage", QString());
     m.insert("custom", true);
-    if (!m.contains("auth"))
-        m.insert("auth", QJsonObject{ { "kind", "token" }, { "steps", QJsonArray() }, { "fields", QJsonArray() } });
-    // Replace or append.
+    QJsonObject auth;
+    QJsonObject server;
+    if (spec.contains("url")) {
+        server.insert("url", spec.value("url").toString());
+        auth.insert("kind", sget("auth", QStringLiteral("none")));
+    } else {
+        server.insert("command", spec.value("command").toString());
+        server.insert("args", QJsonArray::fromStringList(spec.value("args").toStringList()));
+        server.insert("env", QJsonObject());
+        auth.insert("kind", QStringLiteral("none"));
+    }
+    auth.insert("steps", QJsonArray());
+    auth.insert("fields", QJsonArray());
+    m.insert("auth", auth);
+    m.insert("server", server);
     bool replaced = false;
     for (int i = 0; i < m_manifests.size(); ++i) {
         if (m_manifests.at(i).value("id").toString() == id) {
@@ -564,7 +984,10 @@ QString SetupViewModel::loginKind(const QString &agent) const
 {
     if (!accountsSupported(agent))
         return QStringLiteral("none");
-    return QStringLiteral("command");
+    if (agent == QLatin1String("claude-code") || agent == QLatin1String("codex")
+        || agent == QLatin1String("opencode") || agent == QLatin1String("copilot"))
+        return QStringLiteral("command");
+    return QStringLiteral("terminal");
 }
 
 QVariantMap SetupViewModel::status(const QString &agent) const
@@ -716,7 +1139,8 @@ void SetupViewModel::setDefaultAccount(const QString &agent, const QString &id)
 
 QVariantMap SetupViewModel::loginState(const QString &id) const
 {
-    Q_UNUSED(id);
+    if (m_loginStates.contains(id))
+        return m_loginStates.value(id);
     QVariantMap m;
     m.insert("active", false);
     m.insert("ok", false);
@@ -726,17 +1150,204 @@ QVariantMap SetupViewModel::loginState(const QString &id) const
     return m;
 }
 
+static QString loginCommandForAgent(const QString &agent)
+{
+    if (agent == QLatin1String("claude-code")) return QStringLiteral("auth login");
+    if (agent == QLatin1String("codex")) return QStringLiteral("login");
+    if (agent == QLatin1String("opencode")) return QStringLiteral("auth login");
+    if (agent == QLatin1String("copilot")) return QStringLiteral("login");
+    if (agent == QLatin1String("gemini")) return QStringLiteral("--experimental-acp");
+    return QStringLiteral("login");
+}
+
+static QString resolveLoginProgram(const QString &agent)
+{
+    if (agent == QLatin1String("claude-code")) {
+        // The managed runtime bundles the Claude Code CLI; use it for login.
+        QDir rt(dataDir() + "/runtimes/claude-code");
+        for (const QString &v : rt.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString cli = rt.filePath(v + "/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude");
+            if (QFileInfo::exists(cli))
+                return cli;
+        }
+        const QString direct = QStandardPaths::findExecutable(QStringLiteral("claude"));
+        if (!direct.isEmpty()) return direct;
+    }
+    if (agent == QLatin1String("gemini")) {
+        QDir rt(dataDir() + "/runtimes/gemini");
+        for (const QString &v : rt.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString js = rt.filePath(v + "/node_modules/@google/gemini-cli/bundle/gemini.js");
+            if (QFileInfo::exists(js)) {
+                const QString node = QFileInfo::exists(QStringLiteral("/opt/zabot/node/bin/node"))
+                        ? QStringLiteral("/opt/zabot/node/bin/node") : QStandardPaths::findExecutable("node");
+                if (!node.isEmpty()) return node;
+            }
+        }
+    }
+    const QString cmd = agentCommand(agent);
+    return cmd.isEmpty() ? QString() : QStandardPaths::findExecutable(cmd);
+}
+
 void SetupViewModel::login(const QString &id)
 {
+    if (m_loginProc) {
+        m_loginProc->kill();
+        m_loginProc->deleteLater();
+        m_loginProc = nullptr;
+    }
+    QString agent;
+    runDb([&](QSqlDatabase &db) {
+        QSqlQuery q(db);
+        q.prepare("SELECT agent_id FROM ag_accounts WHERE account_id = ? LIMIT 1");
+        q.addBindValue(id);
+        if (q.exec() && q.next())
+            agent = q.value(0).toString();
+    });
+    if (agent.isEmpty())
+        agent = QStringLiteral("claude-code");
+    const QString program = resolveLoginProgram(agent);
+    if (program.isEmpty()) {
+        QVariantMap st;
+        st.insert("active", false); st.insert("ok", false);
+        st.insert("error", QStringLiteral("Programa do agente não encontrado para o login."));
+        st.insert("url", QString()); st.insert("step", "error");
+        m_loginStates.insert(id, st);
+        emit loginChanged(id);
+        emit failed(st.value("error").toString());
+        return;
+    }
+    QStringList args;
+    if (agent == QLatin1String("gemini")) {
+        return; // handled by terminal flow in this build
+    } else if (agent == QLatin1String("claude-code")) {
+        args << QStringLiteral("auth") << QStringLiteral("login");
+    } else {
+        args << loginCommandForAgent(agent).split(' ', Qt::SkipEmptyParts);
+    }
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("PATH", QStringLiteral("/opt/zabot/node/bin:%1/.local/bin:%2").arg(QDir::homePath(), env.value("PATH")));
+    env.insert("NO_COLOR", "1");
+    QString envName, dir;
+    if (id == QLatin1String("system")) {
+        dir.clear();
+    } else {
+        const QString adir = dataDir() + "/accounts/" + agent + "/" + id;
+        QDir().mkpath(adir);
+        dir = adir;
+        if (agent == QLatin1String("claude-code")) envName = "CLAUDE_CONFIG_DIR";
+        else if (agent == QLatin1String("codex")) envName = "CODEX_HOME";
+        else if (agent == QLatin1String("gemini")) envName = "GEMINI_CLI_HOME";
+        else if (agent == QLatin1String("qwen")) envName = "QWEN_HOME";
+    }
+    if (!envName.isEmpty() && !dir.isEmpty())
+        env.insert(envName, dir);
+    m_loginProc = new QProcess(this);
+    m_loginAccount = id;
+    m_loginAgent = agent;
+    m_loginBuf.clear();
+    m_loginProc->setProcessEnvironment(env);
+    m_loginProc->setProcessChannelMode(QProcess::MergedChannels);
+    m_loginProc->setProgram(program);
+    m_loginProc->setArguments(args);
+    QVariantMap st;
+    st.insert("active", true); st.insert("ok", false);
+    st.insert("error", QString()); st.insert("url", QString()); st.insert("step", "preparing");
+    m_loginStates.insert(id, st);
     emit loginChanged(id);
-    emit failed(QStringLiteral("Login interativo não disponível neste build de reconstrução."));
+    connect(m_loginProc, &QProcess::readyReadStandardOutput, this, &SetupViewModel::handleLoginOutput);
+    connect(m_loginProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus) { finishLoginProcess(code); });
+    connect(m_loginProc, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError) {
+        if (!m_loginProc) return;
+        QVariantMap s = m_loginStates.value(id);
+        s.insert("active", false);
+        s.insert("error", QStringLiteral("Falha ao iniciar o login: %1").arg(m_loginProc->errorString()));
+        s.insert("step", "error");
+        m_loginStates.insert(id, s);
+        emit loginChanged(id);
+        emit failed(s.value("error").toString());
+        m_loginProc->deleteLater();
+        m_loginProc = nullptr;
+    });
+    m_loginProc->start();
+    QTimer::singleShot(20000, this, [this]() {
+        if (m_loginProc && m_loginProc->state() != QProcess::NotRunning) {
+            const QString id2 = m_loginAccount;
+            m_loginProc->kill();
+            Q_UNUSED(id2);
+        }
+    });
 }
+
+void SetupViewModel::handleLoginOutput()
+{
+    if (!m_loginProc)
+        return;
+    m_loginBuf += m_loginProc->readAllStandardOutput();
+    const QString text = QString::fromUtf8(m_loginBuf);
+    static const QRegularExpression urlRe(QStringLiteral("https?://[^\\s\"'<>\x1b]+"));
+    const auto m = urlRe.match(text);
+    if (m.hasMatch() && !m_loginAccount.isEmpty()) {
+        QVariantMap s = m_loginStates.value(m_loginAccount);
+        const QString found = m.captured(0);
+        if (s.value("url").toString() != found) {
+            s.insert("url", found);
+            s.insert("active", true);
+            s.insert("step", "waiting");
+            m_loginStates.insert(m_loginAccount, s);
+            emit loginChanged(m_loginAccount);
+        }
+    }
+}
+
+void SetupViewModel::finishLoginProcess(int exitCode)
+{
+    if (!m_loginProc)
+        return;
+    const QString id = m_loginAccount;
+    const QString agent = m_loginAgent;
+    const QString out = QString::fromUtf8(m_loginBuf + m_loginProc->readAllStandardOutput());
+    m_loginProc->deleteLater();
+    m_loginProc = nullptr;
+    const QString adir = dataDir() + "/accounts/" + agent + "/" + id;
+    const bool loggedIn = (id == QLatin1String("system")) ? systemCredentialExists(agent) : credentialExists(agent, adir);
+    QVariantMap s;
+    s.insert("active", false);
+    s.insert("url", QString());
+    s.insert("step", exitCode == 0 || loggedIn ? "done" : "error");
+    s.insert("ok", exitCode == 0 || loggedIn);
+    s.insert("error", (exitCode == 0 || loggedIn) ? QString()
+                 : (out.trimmed().isEmpty() ? QStringLiteral("O login não terminou (código %1).").arg(exitCode)
+                                            : out.trimmed().right(200)));
+    m_loginStates.insert(id, s);
+    emit loginChanged(id);
+    if (s.value("ok").toBool())
+        emit accountsChanged(agent);
+    else
+        emit failed(s.value("error").toString());
+}
+
 void SetupViewModel::sendLoginCode(const QString &id, const QString &code)
 {
-    Q_UNUSED(code);
+    if (!m_loginProc || m_loginAccount != id)
+        return;
+    m_loginProc->write(code.toUtf8() + "\n");
+    m_loginProc->waitForBytesWritten(300);
+}
+
+void SetupViewModel::cancelLogin(const QString &id)
+{
+    if (m_loginProc && m_loginAccount == id) {
+        m_loginProc->kill();
+        m_loginProc->deleteLater();
+        m_loginProc = nullptr;
+    }
+    QVariantMap s;
+    s.insert("active", false); s.insert("ok", false);
+    s.insert("error", QString()); s.insert("url", QString()); s.insert("step", "none");
+    m_loginStates.insert(id, s);
     emit loginChanged(id);
 }
-void SetupViewModel::cancelLogin(const QString &id) { emit loginChanged(id); }
 
 QString SetupViewModel::loginCommand(const QString &id) const
 {
@@ -752,7 +1363,7 @@ QString SetupViewModel::loginCommand(const QString &id) const
         agent = QStringLiteral("claude-code");
     const QString cmd = agentCommand(agent);
     if (agent == QLatin1String("claude-code"))
-        return QStringLiteral("claude /login");
+        return QStringLiteral("claude auth login");
     return cmd.isEmpty() ? QStringLiteral("login") : cmd + QStringLiteral(" login");
 }
 
@@ -1160,6 +1771,45 @@ QDateTime RoutinesViewModel::nextFire(const QVariantMap &routine, const QDateTim
         if (!dt.isValid()) dt = QDateTime::fromString(at, "yyyy-MM-dd HH:mm");
         return dt > base ? dt : QDateTime();
     }
+    if (type == QLatin1String("cron")) {
+        const QString expr = s.value("expr").toString().simplified();
+        const QStringList f = expr.split(' ', Qt::SkipEmptyParts);
+        if (f.size() != 5)
+            return QDateTime();
+        auto matchField = [](const QString &field, int value, int minV, int maxV) {
+            for (const QString &part : field.split(',', Qt::SkipEmptyParts)) {
+                const QStringList rng = part.split('-', Qt::KeepEmptyParts);
+                int step = 1;
+                QString rangeEnd = rng.size() > 1 ? rng.at(1) : QString();
+                if (rangeEnd.contains('/')) {
+                    step = rangeEnd.section('/', 1).toInt();
+                    rangeEnd = rangeEnd.section('/', 0, 0);
+                    if (step <= 0) step = 1;
+                }
+                int start = rng.at(0).trimmed() == "*" ? minV : rng.at(0).toInt();
+                if (start < minV || start > maxV) continue;
+                int end = rangeEnd.isEmpty() ? (rng.at(0).trimmed() == "*" ? maxV : start)
+                                             : (rangeEnd == "*" ? maxV : rangeEnd.toInt());
+                if (end < start) end = start;
+                for (int v = start; v <= end; v += step)
+                    if (v == value) return true;
+            }
+            return false;
+        };
+        QDateTime dt = base.addSecs(60 - base.time().second());
+        dt.setTime(QTime(dt.time().hour(), dt.time().minute()));
+        for (int i = 0; i < 366 * 24 * 60; ++i) {
+            if (matchField(f.at(0), dt.time().minute(), 0, 59)
+                && matchField(f.at(1), dt.time().hour(), 0, 23)
+                && matchField(f.at(2), dt.date().day(), 1, 31)
+                && matchField(f.at(3), dt.date().month(), 1, 12)
+                && matchField(f.at(4), dt.date().dayOfWeek() % 7, 0, 7)) {
+                if (dt > base) return dt;
+            }
+            dt = dt.addSecs(60);
+        }
+        return QDateTime();
+    }
     return QDateTime();
 }
 
@@ -1535,7 +2185,425 @@ void DraftsViewModel::accept(const QString &part, bool accepted)
 // ===========================================================================
 // UsageViewModel
 // ===========================================================================
-UsageViewModel::UsageViewModel(QObject *parent) : QObject(parent) {}
+UsageViewModel::UsageViewModel(QObject *parent) : QObject(parent)
+{
+    m_nam = new QNetworkAccessManager(this);
+    loadState();
+    buildInitial();
+    QTimer::singleShot(120, this, &UsageViewModel::refresh);
+}
+
+void UsageViewModel::loadState()
+{
+    const QJsonDocument doc = readJsonFile(dataDir() + "/usage-state.json");
+    if (doc.isObject()) {
+        const QJsonObject en = doc.object().value("enabled").toObject();
+        for (auto it = en.begin(); it != en.end(); ++it)
+            m_enabled.insert(it.key(), it.value().toBool(true));
+    }
+}
+
+void UsageViewModel::saveState()
+{
+    QJsonObject en;
+    for (auto it = m_enabled.begin(); it != m_enabled.end(); ++it)
+        en.insert(it.key(), it.value());
+    QJsonObject o;
+    o.insert("enabled", en);
+    writeJsonFile(dataDir() + "/usage-state.json", o);
+}
+
+void UsageViewModel::setSort(const QString &v)
+{
+    if (m_sort == v) return;
+    m_sort = v;
+    emit changed();
+}
+
+bool UsageViewModel::enabled(const QString &agent) const
+{
+    return m_enabled.value(agent, true);
+}
+
+void UsageViewModel::setEnabled(const QString &agent, bool on)
+{
+    m_enabled.insert(agent, on);
+    saveState();
+    buildInitial();
+    refreshProvider(agent);
+}
+
+static QString usagePrettyName(const QString &agent)
+{
+    if (agent == QLatin1String("claude-code")) return QStringLiteral("Claude");
+    if (agent == QLatin1String("codex")) return QStringLiteral("Codex");
+    if (agent == QLatin1String("copilot")) return QStringLiteral("Copilot");
+    if (agent == QLatin1String("gemini")) return QStringLiteral("Gemini");
+    if (agent == QLatin1String("opencode")) return QStringLiteral("OpenCode");
+    if (agent == QLatin1String("cursor")) return QStringLiteral("Cursor");
+    if (agent == QLatin1String("qwen")) return QStringLiteral("Qwen");
+    return agent;
+}
+
+static QString planPretty(const QString &raw)
+{
+    if (raw.isEmpty()) return QString();
+    if (raw.compare("team", Qt::CaseInsensitive) == 0) return QStringLiteral("Team");
+    if (raw.compare("max", Qt::CaseInsensitive) == 0) return QStringLiteral("Max");
+    if (raw.compare("pro", Qt::CaseInsensitive) == 0) return QStringLiteral("Pro");
+    return raw.left(1).toUpper() + raw.mid(1);
+}
+
+void UsageViewModel::buildInitial()
+{
+    m_providers.clear();
+    struct AccInfo { QString id; QString label; bool isDefault; QString credPath; };
+    QHash<QString, QList<AccInfo>> byAgent;
+    // Accounts recorded by the original app in zbot.db.
+    if (QFileInfo::exists(dbPath())) {
+        const QString conn = QStringLiteral("zabot-usage-db");
+        {
+            QSqlDatabase db = QSqlDatabase::contains(conn) ? QSqlDatabase::database(conn) : QSqlDatabase::addDatabase("QSQLITE", conn);
+            db.setDatabaseName(dbPath());
+            db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=200");
+            if (db.isOpen() || db.open()) {
+                QSqlQuery q(db);
+                if (q.exec("SELECT account_id, agent_id, label, is_default FROM ag_accounts ORDER BY agent_id, created_at_ms")) {
+                    while (q.next()) {
+                        AccInfo ai;
+                        ai.id = q.value(0).toString();
+                        ai.label = q.value(2).toString();
+                        ai.isDefault = q.value(3).toInt() != 0;
+                        const QString agent = q.value(1).toString();
+                        ai.credPath = dataDir() + "/accounts/" + agent + "/" + ai.id;
+                        byAgent[agent] << ai;
+                    }
+                }
+            }
+        }
+        QSqlDatabase::removeDatabase(conn);
+    }
+    // System accounts (when the user is logged in globally).
+    const QString home = QDir::homePath();
+    if (QFileInfo::exists(home + "/.claude/.credentials.json"))
+        byAgent["claude-code"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.claude" });
+    if (QFileInfo::exists(home + "/.codex/auth.json"))
+        byAgent["codex"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.codex" });
+    if (QFileInfo::exists(home + "/.gemini/oauth_creds.json"))
+        byAgent["gemini"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.gemini" });
+
+    const QStringList order = { "claude-code", "codex", "copilot", "gemini", "opencode", "cursor" };
+    for (const QString &agent : order) {
+        const QList<AccInfo> accs = byAgent.value(agent);
+        if (accs.isEmpty())
+            continue;
+        // Only expose a provider when at least one account looks logged in.
+        bool anyCred = false;
+        QStringList credFiles;
+        if (agent == QLatin1String("claude-code")) credFiles = { ".credentials.json" };
+        else if (agent == QLatin1String("codex")) credFiles = { "auth.json" };
+        else if (agent == QLatin1String("gemini")) credFiles = { ".gemini/oauth_creds.json", "oauth_creds.json" };
+        else credFiles = { "auth.json", ".credentials.json" };
+        for (const AccInfo &ai : accs) {
+            for (const QString &cf : credFiles)
+                if (QFileInfo::exists(ai.credPath + "/" + cf)) anyCred = true;
+        }
+        if (!anyCred && agent != QLatin1String("copilot"))
+            continue;
+        QVariantMap prov;
+        prov.insert("agent", agent);
+        prov.insert("name", usagePrettyName(agent));
+        prov.insert("plan", QString());
+        prov.insert("percent", -1);
+        prov.insert("percentText", QStringLiteral("--"));
+        prov.insert("state", enabled(agent) ? QStringLiteral("pending") : QStringLiteral("disabled"));
+        prov.insert("detail", QString());
+        prov.insert("resetIn", QString());
+        prov.insert("updatedText", QString());
+        QVariantList accounts;
+        for (const AccInfo &ai : accs) {
+            QVariantMap a;
+            a.insert("id", ai.id);
+            a.insert("label", ai.label);
+            a.insert("active", ai.isDefault || (accs.size() == 1));
+            a.insert("email", QString());
+            a.insert("organization", QString());
+            a.insert("plan", QString());
+            a.insert("windows", QVariantList());
+            a.insert("percent", -1);
+            a.insert("percentText", QStringLiteral("--"));
+            a.insert("state", enabled(agent) ? QStringLiteral("pending") : QStringLiteral("disabled"));
+            a.insert("resetIn", QString());
+            a.insert("verified", false);
+            accounts << a;
+        }
+        prov.insert("accounts", accounts);
+        m_providers << prov;
+    }
+    emit changed();
+}
+
+static QString formatResetIn(const QString &resetsAt)
+{
+    QDateTime dt = QDateTime::fromString(resetsAt, Qt::ISODateWithMs);
+    if (!dt.isValid())
+        dt = QDateTime::fromString(resetsAt, Qt::ISODate);
+    if (!dt.isValid())
+        return QString();
+    qint64 secs = QDateTime::currentDateTimeUtc().secsTo(dt.toUTC());
+    if (secs <= 0)
+        return QStringLiteral("agora");
+    const qint64 days = secs / 86400;
+    const qint64 hours = (secs % 86400) / 3600;
+    const qint64 mins = (secs % 3600) / 60;
+    if (days > 0)
+        return QStringLiteral("%1 d %2 h").arg(days).arg(hours);
+    if (hours > 0)
+        return QStringLiteral("%1 h %2 min").arg(hours).arg(mins);
+    return QStringLiteral("%1 min").arg(qMax<qint64>(1, mins));
+}
+
+void UsageViewModel::fetchProvider(const QString &agent)
+{
+    int provIdx = -1;
+    for (int i = 0; i < m_providers.size(); ++i) {
+        if (m_providers.at(i).toMap().value("agent").toString() == agent) {
+            provIdx = i;
+            break;
+        }
+    }
+    if (provIdx < 0) {
+        finishIfIdle();
+        return;
+    }
+    QVariantMap prov = m_providers.at(provIdx).toMap();
+    QVariantList accounts = prov.value("accounts").toList();
+    if (!enabled(agent)) {
+        prov.insert("state", QStringLiteral("disabled"));
+        prov.insert("percentText", QStringLiteral("--"));
+        for (int i = 0; i < accounts.size(); ++i) {
+            QVariantMap a = accounts.at(i).toMap();
+            a.insert("state", QStringLiteral("disabled"));
+            accounts[i] = a;
+        }
+        prov.insert("accounts", accounts);
+        m_providers[provIdx] = prov;
+        finishIfIdle();
+        return;
+    }
+    if (agent != QLatin1String("claude-code")) {
+        // Other providers are not queried by this build; report unavailable unless logged out.
+        bool anyLogged = false;
+        for (int i = 0; i < accounts.size(); ++i) {
+            QVariantMap a = accounts.at(i).toMap();
+            a.insert("state", QStringLiteral("unavailable"));
+            a.insert("percentText", QStringLiteral("--"));
+            accounts[i] = a;
+        }
+        prov.insert("accounts", accounts);
+        prov.insert("state", anyLogged ? QStringLiteral("unavailable") : QStringLiteral("unavailable"));
+        prov.insert("percentText", QStringLiteral("--"));
+        m_providers[provIdx] = prov;
+        finishIfIdle();
+        return;
+    }
+    // Claude Code: query the OAuth usage endpoint for each account with credentials.
+    for (int ai = 0; ai < accounts.size(); ++ai) {
+        QVariantMap acc = accounts.at(ai).toMap();
+        const QString accId = acc.value("id").toString();
+        const QString dir = accId == QLatin1String("system")
+                ? QDir::homePath() + "/.claude"
+                : dataDir() + "/accounts/claude-code/" + accId;
+        const QJsonDocument credDoc = readJsonFile(dir + "/.credentials.json");
+        const QJsonObject creds = credDoc.object().value("claudeAiOauth").toObject();
+        const QString token = creds.value("accessToken").toString();
+        if (token.isEmpty()) {
+            acc.insert("state", QStringLiteral("signed_out"));
+            acc.insert("percentText", QStringLiteral("--"));
+            accounts[ai] = acc;
+            continue;
+        }
+        // Show plan right away from the credentials file.
+        const QString plan = planPretty(creds.value("subscriptionType").toString());
+        acc.insert("plan", plan);
+        accounts[ai] = acc;
+        prov.insert("plan", plan);
+        ++m_pending;
+        ++m_pendingByAgent[agent];
+        QNetworkRequest req(QUrl(QStringLiteral("https://api.anthropic.com/api/oauth/usage")));
+        req.setRawHeader("Authorization", ("Bearer " + token).toUtf8());
+        req.setRawHeader("anthropic-beta", "oauth-2025-04-20");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "claude-code/2.0.0");
+        req.setRawHeader("Accept", "application/json");
+        QNetworkReply *reply = m_nam->get(req);
+        const QString aid = accId;
+        connect(reply, &QNetworkReply::finished, this, [this, reply, agent, aid]() {
+            const QByteArray raw = reply->readAll();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            reply->deleteLater();
+            QJsonObject usage;
+            if (status == 200)
+                usage = QJsonDocument::fromJson(raw).object();
+            QJsonObject creds;
+            const QString dir = aid == QLatin1String("system")
+                    ? QDir::homePath() + "/.claude"
+                    : dataDir() + "/accounts/claude-code/" + aid;
+            const QJsonDocument credDoc = readJsonFile(dir + "/.credentials.json");
+            creds = credDoc.object().value("claudeAiOauth").toObject();
+            applyAccountUsage(agent, aid, usage, creds);
+            if (m_pending > 0) --m_pending;
+            if (m_pendingByAgent.contains(agent)) --m_pendingByAgent[agent];
+            finishIfIdle();
+        });
+    }
+    prov.insert("accounts", accounts);
+    m_providers[provIdx] = prov;
+    emit changed();
+}
+
+void UsageViewModel::applyAccountUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QJsonObject &creds)
+{
+    int provIdx = -1;
+    for (int i = 0; i < m_providers.size(); ++i) {
+        if (m_providers.at(i).toMap().value("agent").toString() == agent) {
+            provIdx = i;
+            break;
+        }
+    }
+    if (provIdx < 0)
+        return;
+    QVariantMap prov = m_providers.at(provIdx).toMap();
+    QVariantList accounts = prov.value("accounts").toList();
+    QVariantList windows;
+    auto addWindow = [&](const QString &label, const QString &field) {
+        if (!usage.contains(field) || !usage.value(field).isObject())
+            return;
+        const QJsonObject w = usage.value(field).toObject();
+        if (!w.contains("utilization"))
+            return;
+        const double util = w.value("utilization").toDouble();
+        const int pct = qBound(0, int(qRound(util)), 100);
+        QVariantMap win;
+        win.insert("label", label);
+        win.insert("percent", pct);
+        win.insert("percentText", QStringLiteral("%1%").arg(pct));
+        win.insert("resetIn", formatResetIn(w.value("resets_at").toString()));
+        windows << win;
+    };
+    addWindow(QStringLiteral("Sessão (5 h)"), "five_hour");
+    addWindow(QStringLiteral("Semana (7 dias)"), "seven_day");
+    addWindow(QStringLiteral("Sonnet (7 dias)"), "seven_day_sonnet");
+    addWindow(QStringLiteral("Opus (7 dias)"), "seven_day_opus");
+
+    const QString plan = planPretty(creds.value("subscriptionType").toString());
+    const bool ok = !windows.isEmpty();
+    for (int i = 0; i < accounts.size(); ++i) {
+        QVariantMap a = accounts.at(i).toMap();
+        if (a.value("id").toString() != accountId)
+            continue;
+        a.insert("plan", plan);
+        a.insert("windows", windows);
+        a.insert("state", ok ? QStringLiteral("ok") : QStringLiteral("unavailable"));
+        if (ok) {
+            const QVariantMap first = windows.first().toMap();
+            a.insert("percent", first.value("percent"));
+            a.insert("percentText", first.value("percentText"));
+            a.insert("resetIn", first.value("resetIn"));
+            a.insert("verified", true);
+        } else {
+            a.insert("percent", -1);
+            a.insert("percentText", QStringLiteral("--"));
+            a.insert("resetIn", QString());
+        }
+        accounts[i] = a;
+    }
+    prov.insert("accounts", accounts);
+    if (ok) {
+        // Aggregate: the active account (or the first) drives the summary strip.
+        QVariantMap chosen;
+        for (const QVariant &av : accounts) {
+            const QVariantMap a = av.toMap();
+            if (a.value("active").toBool()) { chosen = a; break; }
+        }
+        if (chosen.isEmpty() && !accounts.isEmpty())
+            chosen = accounts.first().toMap();
+        prov.insert("percent", chosen.value("percent", -1));
+        prov.insert("percentText", chosen.value("percentText", QStringLiteral("--")));
+        prov.insert("resetIn", chosen.value("resetIn"));
+        prov.insert("plan", chosen.value("plan"));
+        prov.insert("state", QStringLiteral("ok"));
+    } else {
+        prov.insert("state", QStringLiteral("unavailable"));
+        prov.insert("percent", -1);
+        prov.insert("percentText", QStringLiteral("--"));
+    }
+    m_providers[provIdx] = prov;
+    emit changed();
+}
+
+void UsageViewModel::finishIfIdle()
+{
+    if (m_pending <= 0) {
+        m_pending = 0;
+        if (m_refreshing || m_refreshingAll) {
+            m_refreshing = false;
+            m_refreshingAll = false;
+        }
+        m_updatedText = QStringLiteral("Atualizado agora");
+        emit changed();
+    }
+}
+
+void UsageViewModel::refresh()
+{
+    if (m_refreshing)
+        return;
+    m_refreshing = true;
+    m_refreshingAll = true;
+    emit changed();
+    QStringList agents;
+    for (const QVariant &pv : m_providers)
+        agents << pv.toMap().value("agent").toString();
+    if (agents.isEmpty()) {
+        m_refreshing = false;
+        m_refreshingAll = false;
+        emit changed();
+        return;
+    }
+    for (const QString &agent : agents)
+        fetchProvider(agent);
+    QTimer::singleShot(12000, this, [this]() {
+        if (m_refreshing) {
+            m_pending = 0;
+            m_refreshing = false;
+            m_refreshingAll = false;
+            emit changed();
+        }
+    });
+}
+
+void UsageViewModel::refreshProvider(const QString &agent)
+{
+    m_refreshing = true;
+    emit changed();
+    fetchProvider(agent);
+    QTimer::singleShot(12000, this, [this]() {
+        if (m_refreshing && m_pending == 0) {
+            m_refreshing = false;
+            emit changed();
+        }
+    });
+}
+
+QVariantMap UsageViewModel::provider(const QString &agent) const
+{
+    for (const QVariant &pv : m_providers) {
+        const QVariantMap p = pv.toMap();
+        if (p.value("agent").toString() == agent)
+            return p;
+    }
+    return {};
+}
 
 // ===========================================================================
 // ApprovalsViewModel
@@ -2811,9 +3879,123 @@ void ActivityViewModel::stopTopic(const QString &topic)
 
 void ActivityViewModel::stopRoutine(const QString &run) { Q_UNUSED(run); }
 
+static QPointF mapToScene(QQuickItem *item, double x, double y)
+{
+    return item ? item->mapToScene(QPointF(x, y)) : QPointF(x, y);
+}
+
+bool BrowsersViewModel::mouse(QObject *view, const QString &action, double x, double y)
+{
+    auto *item = qobject_cast<QQuickItem *>(view);
+    if (!item)
+        return false;
+    const QPointF scene = mapToScene(item, x, y);
+    const QPointF local = item->mapFromScene(scene);
+    if (action == QLatin1String("move")) {
+        QMouseEvent ev(QEvent::MouseMove, local, scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(item, &ev);
+        return true;
+    }
+    QMouseEvent press(QEvent::MouseButtonPress, local, scene, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, scene, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(item, &press);
+    QCoreApplication::sendEvent(item, &release);
+    return true;
+}
+
+static int qtKeyFromName(const QString &name)
+{
+    static const QHash<QString, int> keys = {
+        { "Enter", Qt::Key_Return }, { "Return", Qt::Key_Return }, { "Tab", Qt::Key_Tab },
+        { "Escape", Qt::Key_Escape }, { "Backspace", Qt::Key_Backspace }, { "Delete", Qt::Key_Delete },
+        { "ArrowUp", Qt::Key_Up }, { "ArrowDown", Qt::Key_Down }, { "ArrowLeft", Qt::Key_Left },
+        { "ArrowRight", Qt::Key_Right }, { "Space", Qt::Key_Space }, { "Home", Qt::Key_Home },
+        { "End", Qt::Key_End }, { "PageUp", Qt::Key_PageUp }, { "PageDown", Qt::Key_PageDown }
+    };
+    if (keys.contains(name))
+        return keys.value(name);
+    if (name.size() == 1)
+        return name.at(0).toUpper().unicode();
+    return 0;
+}
+
+bool BrowsersViewModel::key(QObject *view, const QString &keyPressed)
+{
+    auto *item = qobject_cast<QQuickItem *>(view);
+    if (!item)
+        return false;
+    QString k = keyPressed.trimmed();
+    Qt::KeyboardModifiers mods = Qt::NoModifier;
+    if (k.contains('+')) {
+        const QStringList parts = k.split('+');
+        k = parts.last();
+        for (int i = 0; i < parts.size() - 1; ++i) {
+            const QString m = parts.at(i).toLower();
+            if (m == "control" || m == "ctrl") mods |= Qt::ControlModifier;
+            else if (m == "shift") mods |= Qt::ShiftModifier;
+            else if (m == "alt") mods |= Qt::AltModifier;
+            else if (m == "meta" || m == "cmd") mods |= Qt::MetaModifier;
+        }
+    }
+    const int key = qtKeyFromName(k);
+    if (key == 0)
+        return false;
+    QKeyEvent press(QEvent::KeyPress, key, mods);
+    QKeyEvent release(QEvent::KeyRelease, key, mods);
+    QCoreApplication::sendEvent(item, &press);
+    QCoreApplication::sendEvent(item, &release);
+    return true;
+}
+
+bool BrowsersViewModel::typeText(QObject *view, const QString &text)
+{
+    auto *item = qobject_cast<QQuickItem *>(view);
+    if (!item)
+        return false;
+    for (const QChar ch : text) {
+        QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+        QKeyEvent release(QEvent::KeyRelease, 0, Qt::NoModifier, QString(ch));
+        QCoreApplication::sendEvent(item, &press);
+        QCoreApplication::sendEvent(item, &release);
+    }
+    return true;
+}
+
 ChannelViewModel::ChannelViewModel(const QString &platform, const QString &name, QObject *parent)
     : QObject(parent), m_platform(platform), m_name(name)
 {
+    const QString sidecar = QStringLiteral("/opt/zabot/usr/bin/zabot-%1").arg(platform);
+    const QString cfgPath = dataDir() + "/channels/" + platform + ".json";
+    m_present = QFileInfo::exists(sidecar) || QFileInfo::exists(cfgPath);
+    m_config = readJsonFile(cfgPath).object();
+}
+
+QVariantList ChannelViewModel::numbers() const
+{
+    QVariantList out;
+    for (const QJsonValue &v : m_config.value("numbers").toArray()) {
+        const QJsonObject o = v.toObject();
+        QVariantMap m;
+        const QString id = o.value("id").toString();
+        m.insert("id", id);
+        m.insert("phone", o.value("phone").toString());
+        m.insert("jid", o.value("jid").toString());
+        m.insert("name", o.value("name").toString());
+        m.insert("username", o.value("username").toString());
+        m.insert("linkedAt", double(o.value("linked_at").toDouble()));
+        const bool paused = o.value("paused").toBool(false);
+        m.insert("state", paused ? QStringLiteral("paused") : QStringLiteral("online"));
+        m.insert("pairings", o.value("pairings").toArray().toVariantList());
+        const QJsonObject st = o.value("settings").toObject();
+        m.insert("personal", st.value("personal").toBool(true));
+        m.insert("workingMessage", st.value("working_message").toBool(true));
+        m.insert("reactions", st.value("reactions").toBool(true));
+        m.insert("allowed", o.value("allowed").toArray().toVariantList());
+        m.insert("readOnly", o.value("read_only").toBool(false));
+        m.insert("workingMessageOn", st.value("working_message").toBool(true));
+        out << m;
+    }
+    return out;
 }
 
 QVariantMap ChannelViewModel::linkStatus() const

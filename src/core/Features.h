@@ -3,7 +3,10 @@
 #include <QAbstractListModel>
 #include <QProcess>
 #include <QSocketNotifier>
+class QTcpServer;
+class QNetworkAccessManager;
 #include <QDateTime>
+#include <QNetworkAccessManager>
 #include <QTimer>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -74,6 +77,13 @@ private:
     void saveState();
     void saveCustom();
 
+    void startOAuth(const QString &id, const QString &access);
+    void completeOAuth(const QString &id, const QString &code, const QString &error);
+    void failOAuth(const QString &id, const QString &message);
+    QJsonObject httpGetJson(const QString &url, QByteArray *rawOut = nullptr, int *statusOut = nullptr);
+    QJsonObject httpPostJson(const QString &url, const QByteArray &body, const QByteArray &contentType,
+                             QByteArray *rawOut = nullptr, int *statusOut = nullptr);
+
     QList<QJsonObject> m_manifests;
     QJsonObject m_state;
     QJsonObject m_origState;
@@ -84,6 +94,10 @@ private:
     QString m_origStatePath;
     QString m_secretsPath;
     QString m_customPath;
+    // Pending OAuth (one flow at a time).
+    QTcpServer *m_oauthServer = nullptr;
+    QString m_oauthId, m_oauthAccess, m_oauthVerifier, m_oauthClientId, m_oauthRedirect,
+            m_oauthResource, m_oauthTokenEndpoint, m_oauthRefresh, m_oauthRevoke, m_oauthState;
 };
 
 // ---------------------------------------------------------------------------
@@ -125,8 +139,15 @@ signals:
 private:
     void load();
     void save();
+    void handleLoginOutput();
+    void finishLoginProcess(int exitCode);
     QJsonObject m_data;
     QString m_path;
+    QProcess *m_loginProc = nullptr;
+    QString m_loginAccount;
+    QString m_loginAgent;
+    QByteArray m_loginBuf;
+    QHash<QString, QVariantMap> m_loginStates;
 };
 
 // ---------------------------------------------------------------------------
@@ -245,22 +266,36 @@ class UsageViewModel : public QObject
     Q_PROPERTY(bool available READ available CONSTANT)
 public:
     explicit UsageViewModel(QObject *parent = nullptr);
-    QVariantList providers() const { return {}; }
+    QVariantList providers() const { return m_providers; }
     QString sort() const { return m_sort; }
-    void setSort(const QString &v) { m_sort = v; emit changed(); }
-    bool refreshing() const { return false; }
-    QString updatedText() const { return QString(); }
-    QString platform() const { return QStringLiteral("linux"); }
-    bool available() const { return false; }
-    Q_INVOKABLE QVariantMap provider(const QString &agent) const { Q_UNUSED(agent); return {}; }
-    Q_INVOKABLE void refreshProvider(const QString &agent) { Q_UNUSED(agent); }
-    Q_INVOKABLE void refresh() {}
-    Q_INVOKABLE bool enabled(const QString &agent) const { Q_UNUSED(agent); return false; }
-    Q_INVOKABLE void setEnabled(const QString &agent, bool on) { Q_UNUSED(agent); Q_UNUSED(on); }
+    void setSort(const QString &v);
+    bool refreshing() const { return m_refreshing; }
+    QString updatedText() const { return m_updatedText; }
+    QString platform() const { return QStringLiteral("Linux"); }
+    bool available() const { return true; }
+    Q_INVOKABLE QVariantMap provider(const QString &agent) const;
+    Q_INVOKABLE void refreshProvider(const QString &agent);
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE bool enabled(const QString &agent) const;
+    Q_INVOKABLE void setEnabled(const QString &agent, bool on);
 signals:
     void changed();
 private:
-    QString m_sort = QStringLiteral("default");
+    void loadState();
+    void saveState();
+    void buildInitial();
+    void fetchProvider(const QString &agent);
+    void applyAccountUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QJsonObject &creds);
+    void finishIfIdle();
+    QVariantList m_providers;
+    QString m_sort = QStringLiteral("used");
+    bool m_refreshing = false;
+    QString m_updatedText;
+    QHash<QString, bool> m_enabled;
+    QHash<QString, int> m_pendingByAgent;
+    int m_pending = 0;
+    QNetworkAccessManager *m_nam = nullptr;
+    bool m_refreshingAll = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -588,10 +623,10 @@ public:
     Q_INVOKABLE void refuse(const QString &bot, const QString &message) { Q_UNUSED(bot); emit failed(message); }
     Q_INVOKABLE void reply(const QString &id, bool ok, const QString &text) { Q_UNUSED(id); Q_UNUSED(ok); Q_UNUSED(text); }
     Q_INVOKABLE void replyImage(const QString &id, const QVariant &image, const QString &text) { Q_UNUSED(id); Q_UNUSED(image); Q_UNUSED(text); }
-    Q_INVOKABLE void key(QObject *view, const QString &key) { Q_UNUSED(view); Q_UNUSED(key); }
-    Q_INVOKABLE void mouse(QObject *view, const QString &action, double x, double y) { Q_UNUSED(view); Q_UNUSED(action); Q_UNUSED(x); Q_UNUSED(y); }
+    Q_INVOKABLE bool key(QObject *view, const QString &key);
+    Q_INVOKABLE bool mouse(QObject *view, const QString &action, double x, double y);
     Q_INVOKABLE QVariantList uploadPaths(const QString &workdir, const QVariantList &files) { Q_UNUSED(workdir); return files; }
-    Q_INVOKABLE void typeText(QObject *view, const QString &text) { Q_UNUSED(view); Q_UNUSED(text); }
+    Q_INVOKABLE bool typeText(QObject *view, const QString &text);
 signals:
     void openRequested(const QString &bot);
     void failed(const QString &message);
@@ -612,12 +647,12 @@ class ChannelViewModel : public QObject
 public:
     explicit ChannelViewModel(const QString &platform, const QString &name, QObject *parent = nullptr);
     int revision() const { return m_revision; }
-    bool present() const { return false; }
-    bool available() const { return false; }
+    bool present() const { return m_present; }
+    bool available() const { return m_present; }
     bool dedicatedOnly() const { return m_platform != QLatin1String("whatsapp"); }
     QString platform() const { return m_platform; }
     QString name() const { return m_name; }
-    Q_INVOKABLE QVariantList numbers() const { return {}; }
+    Q_INVOKABLE QVariantList numbers() const;
     Q_INVOKABLE QVariantMap linkStatus() const;
     Q_INVOKABLE QString orchestrator() const { return QString(); }
     Q_INVOKABLE QString installUrl(const QString &phone) const { Q_UNUSED(phone); return QString(); }
@@ -654,6 +689,8 @@ private:
     QString m_platform;
     QString m_name;
     int m_revision = 0;
+    bool m_present = false;
+    QJsonObject m_config;
 };
 
 } // namespace zabot

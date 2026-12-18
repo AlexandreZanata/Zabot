@@ -14,6 +14,10 @@ Reconstrução do aplicativo **zabot 0.6.4-1** (`Agentes de IA no seu computador
 ## Compilar e executar
 
 ```bash
+# Qt 6.8.3 com os módulos usados pelo app (WebEngine, PDF, WebChannel, Positioning)
+aqt install-qt linux desktop 6.8.3 linux_gcc_64 \
+    -m qtwebengine qtpdf qtwebchannel qtpositioning -O /tmp/opencode/Qt
+
 cmake -S . -B build -DCMAKE_PREFIX_PATH=/tmp/opencode/Qt/6.8.3/gcc_64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ./build/zabot
@@ -23,6 +27,9 @@ Variáveis úteis:
 
 - `ZABOT_DATA_DIR` — diretório de dados (padrão `~/.local/share/zabot`).
 - `ZABOT_SMOKE_TEST=1` — abre a janela e encerra após 1,5 s (teste de fumaça).
+- `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_QUIT_MS` — ganchos de
+  verificação para enviar um prompt ao agente aberto, aprovar pedidos automaticamente e
+  encerrar após N ms.
 
 Teste rápido sem tela:
 

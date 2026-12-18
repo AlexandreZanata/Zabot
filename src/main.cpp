@@ -4,8 +4,7 @@
 #include <QQuickStyle>
 #include <QTimer>
 #include <QUrl>
-#include <QDebug>
-#include <QRegularExpression>
+#include <QtWebEngineQuick/QtWebEngineQuick>
 
 #include "core/AppItems.h"
 #include "core/Bots.h"
@@ -16,23 +15,9 @@
 
 using namespace zabot;
 
-static QObject *findQmlChild(QObject *root, const QString &classPart)
-{
-    if (!root)
-        return nullptr;
-    if (QString::fromLatin1(root->metaObject()->className()).contains(classPart))
-        return root;
-    const QObjectList kids = root->children();
-    for (QObject *c : kids) {
-        if (QObject *r = findQmlChild(c, classPart))
-            return r;
-    }
-    return nullptr;
-}
-
-
 int main(int argc, char *argv[])
 {
+    QtWebEngineQuick::initialize();
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("zabot");
     QCoreApplication::setApplicationName("zabot");
@@ -122,6 +107,7 @@ int main(int argc, char *argv[])
     if (engine.rootObjects().isEmpty())
         return 1;
 
+    // Verification hooks (all optional, environment-driven).
     if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_PROMPT")) {
         const QString prompt = qEnvironmentVariable("ZABOT_TEST_PROMPT");
         QTimer::singleShot(300, &chat, [&chat, prompt]() { chat.enqueue(prompt, {}); });
@@ -133,61 +119,6 @@ int main(int argc, char *argv[])
                 QTimer::singleShot(250, &approvals, [&approvals, id = pending.first().toMap().value("id").toString()]() {
                     approvals.approve(id);
                 });
-        });
-    }
-    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_TOOLS")) {
-        const QString key = qEnvironmentVariable("ZABOT_TEST_TOOLS");
-        QTimer::singleShot(600, &app, [&engine, key]() {
-            if (engine.rootObjects().isEmpty()) return;
-            QObject *panel = findQmlChild(engine.rootObjects().first(), QStringLiteral("ToolsPanel"));
-            if (panel) QMetaObject::invokeMethod(panel, "show", Q_ARG(QVariant, key));
-        });
-    }
-    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_SETTINGS_PAGE")) {
-        const QString page = qEnvironmentVariable("ZABOT_TEST_SETTINGS_PAGE");
-        QTimer::singleShot(1000, &app, [&engine, page]() {
-            if (engine.rootObjects().isEmpty()) return;
-            QObject *panel = findQmlChild(engine.rootObjects().first(), QStringLiteral("SettingsPanel"));
-            qDebug() << "SETTINGS PANEL" << panel;
-            if (panel) QMetaObject::invokeMethod(panel, "open", Q_ARG(QVariant, page), Q_ARG(QVariant, QVariantMap()));
-        });
-    }
-    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_CONSOLE")) {
-        QTimer::singleShot(300, &app, [&consoles, &bots]() {
-            const QString id = consoles.open(QStringLiteral("codador"), bots.workdirPath(QStringLiteral("codador")), 80, 24);
-            QTimer::singleShot(1500, &consoles, [&consoles, id]() { consoles.sendText(id, QStringLiteral("echo ola-pty\n")); });
-            QTimer::singleShot(3500, &consoles, [&consoles, id]() {
-                qDebug() << "TERM RAW:" << consoles.text(id);
-            });
-        });
-    }
-    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_ROUTINE")) {
-        QTimer::singleShot(300, &app, [&app, &routines]() {
-            QVariantMap form = routines.blank(QStringLiteral("codador"));
-            form.insert("title", QStringLiteral("Teste rápido"));
-            form.insert("instruction", QStringLiteral("Responda apenas: ROTINA OK"));
-            routines.save(QStringLiteral("codador"), form);
-            const QVariantList list = routines.forBot(QStringLiteral("codador"));
-            const QString id = list.isEmpty() ? QString() : list.last().toMap().value("id").toString();
-            qDebug() << "ROUTINE SAVED" << id;
-            if (!id.isEmpty()) {
-                routines.runNow(QStringLiteral("codador"), id);
-                QTimer::singleShot(25000, &app, [&routines, id]() {
-                    qDebug() << "ROUTINE RUNS" << routines.runs(QStringLiteral("codador"), id);
-                });
-            }
-        });
-    }
-    if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_ROOM")) {
-        QTimer::singleShot(300, &app, [&app, &rooms]() {
-            const QString id = rooms.create(QStringLiteral("Canal teste"), QVariantList{ QStringLiteral("codador") }, QStringLiteral("codador"));
-            qDebug() << "ROOM CREATED" << id;
-            if (!id.isEmpty()) {
-                rooms.post(id, QStringLiteral("Responda apenas: CANAL OK"));
-                QTimer::singleShot(25000, &app, [&rooms, id]() {
-                    qDebug() << "ROOM HISTORY" << rooms.history(id);
-                });
-            }
         });
     }
     const int quitMs = qEnvironmentVariableIntValue("ZABOT_TEST_QUIT_MS");

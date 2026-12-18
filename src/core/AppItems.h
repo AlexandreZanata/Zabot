@@ -76,8 +76,8 @@ public:
     bool reducedMotion() const;
     QVariantMap palette() const { return m_palette; }
     QVariantList chatColors() const { return m_chatColors; }
-    bool webEngine() const { return false; }
-    bool pdfViewer() const { return false; }
+    bool webEngine() const { return true; }
+    bool pdfViewer() const { return true; }
     bool firstRun() const;
     QString browserDataDir() const;
 
