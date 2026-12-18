@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-labelledby="lancamentos-title">
+  <title id="lancamentos-title">Lançamentos</title>
+  <defs>
+    <clipPath id="lancamentos-clip"><circle cx="32" cy="34.5" r="25.5"/></clipPath>
+  </defs>
+  <g id="lancamentos-body">
+    <circle cx="32" cy="34.5" r="25.5" fill="#FDBB5E"/>
+  </g>
+  <g id="lancamentos-details">
+    <circle id="lancamentos-face" cx="43.6" cy="34.1" r="28.5" fill="#FD8503" clip-path="url(#lancamentos-clip)"/>
+    <circle id="lancamentos-moon" cx="51.6" cy="6.9" r="4.4" fill="#E26804"/>
+  </g>
+  <g id="lancamentos-eyes" class="lancamentos-gaze" fill="#FFF7EE">
+    <g id="lancamentos-eye-left" class="lancamentos-eye-open">
+      <circle cx="28.6" cy="23.9" r="4.8"/>
+    </g>
+    <g id="lancamentos-eye-right" class="lancamentos-eye-wink">
+      <path d="M36.3 20.6A4.9 4.9 0 1 0 45.8 20.6A6 6 0 0 1 36.3 20.6Z"/>
+    </g>
+  </g>
+</svg>

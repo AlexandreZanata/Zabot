@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "id": "figma-desktop",
+  "version": 1,
+  "name": "Figma Desktop",
+  "tagline": "Figma pelo app para computador, sem login",
+  "description": "Seus agentes leem o que você seleciona no Figma: estrutura, estilos, variáveis, componentes, capturas e o código de referência de cada quadro, para implementar telas fiéis ao design. Funciona pelo servidor do aplicativo Figma para computador, que roda na sua máquina: nada sai dela além do que o próprio Figma já sincroniza.",
+  "icon": "figma",
+  "category": "Design",
+  "publisher": "Figma",
+  "homepage": "https://www.figma.com",
+  "links": {
+    "privacy": "https://www.figma.com/legal/privacy/",
+    "terms": "https://www.figma.com/legal/tos/"
+  },
+  "auth": {
+    "kind": "none",
+    "help_url": "https://help.figma.com/hc/en-us/articles/32132100833559",
+    "steps": [
+      "Instale e abra o aplicativo Figma para computador (o servidor não existe no Figma pelo navegador).",
+      "Abra um arquivo de design e entre no Dev Mode (Shift+D).",
+      "No painel de inspeção, em MCP server, clique em Enable desktop MCP server.",
+      "Volte ao zabot e conecte. Deixe o Figma aberto enquanto os agentes trabalham."
+    ]
+  },
+  "server": {
+    "url": "http://127.0.0.1:3845/mcp",
+    "package": "Figma Dev Mode MCP (servidor do app Figma para computador)"
+  },
+  "tools": [
+    {
+      "match": "get*",
+      "mode": "allow",
+      "title": "Ler design, variáveis, metadados e capturas da seleção"
+    },
+    {
+      "match": "create_design_system_rules",
+      "mode": "allow",
+      "title": "Gerar regras do design system"
+    },
+    {
+      "match": "whoami",
+      "mode": "allow",
+      "title": "Ver a conta conectada"
+    },
+    {
+      "match": "*code_connect*",
+      "mode": "ask",
+      "write": true,
+      "title": "Ligar componentes ao código (Code Connect)"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Outras ações"
+    }
+  ],
+  "prompts": [
+    "Implemente o quadro selecionado no Figma como componente, usando os tokens do nosso design system.",
+    "Liste as variáveis de cor e espaçamento usadas na seleção do Figma.",
+    "Compare a tela que implementamos com o quadro selecionado no Figma e aponte as diferenças."
+  ],
+  "notes": [
+    "Precisa do aplicativo Figma para computador aberto, com o servidor MCP ligado no Dev Mode (pede um assento Dev ou Full).",
+    "Conexão recusada quer dizer que o app não está aberto ou o servidor MCP está desligado no Dev Mode.",
+    "Prefere não instalar o app? Use o conector Figma, que entra pela sua conta no navegador.",
+    "Fechou o Figma: o conector fica tentando de novo com espera crescente e volta sozinho quando o app abrir."
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "obsidian",
+  "version": 1,
+  "name": "Obsidian",
+  "tagline": "Notas do seu cofre",
+  "description": "Seus agentes pesquisam, leem e listam as notas e etiquetas do seu cofre do Obsidian e, se você liberar a escrita, criam notas, acrescentam texto e ajustam propriedades. Tudo fica no seu computador: o zabot fala com o Obsidian aberto pelo plugin Local REST API, e toda escrita passa pela sua confirmação.",
+  "icon": "obsidian",
+  "category": "Documentos",
+  "publisher": "Comunidade (obsidian-mcp-server)",
+  "homepage": "https://obsidian.md",
+  "links": {
+    "privacy": "https://obsidian.md/privacy",
+    "terms": "https://obsidian.md/terms"
+  },
+  "auth": {
+    "kind": "token",
+    "help_url": "https://github.com/coddingtonbear/obsidian-local-rest-api",
+    "steps": [
+      "No Obsidian, abra Configurações › Plugins da comunidade, procure Local REST API, instale e ative.",
+      "Abra as configurações do Local REST API e copie a API Key.",
+      "Cole a chave aqui e deixe o Obsidian aberto enquanto os agentes usam o cofre."
+    ],
+    "fields": [
+      {
+        "secret": "OBSIDIAN_API_KEY",
+        "label": "API Key do Local REST API",
+        "placeholder": "a1b2c3…"
+      }
+    ]
+  },
+  "server": {
+    "command": "npx",
+    "args": ["-y", "obsidian-mcp-server@3.7.2"],
+    "env": {
+      "OBSIDIAN_BASE_URL": "https://127.0.0.1:27124",
+      "OBSIDIAN_ENABLE_COMMANDS": "false"
+    },
+    "package": "obsidian-mcp-server 3.7.2 (npm, servidor local)"
+  },
+  "tools": [
+    { "match": "obsidian_delete_note", "mode": "deny", "write": true, "title": "Apagar notas (bloqueado)" },
+    { "match": "obsidian_execute_command", "mode": "deny", "write": true, "title": "Rodar comandos do Obsidian (bloqueado)" },
+    { "match": "obsidian_search_notes", "mode": "allow", "title": "Pesquisar notas" },
+    { "match": "obsidian_get_note", "mode": "allow", "title": "Ler notas" },
+    { "match": "obsidian_list_notes", "mode": "allow", "title": "Listar notas e pastas" },
+    { "match": "obsidian_list_tags", "mode": "allow", "title": "Listar etiquetas" },
+    { "match": "obsidian_list_commands", "mode": "allow", "title": "Listar comandos" },
+    { "match": "obsidian_open_in_ui", "mode": "allow", "title": "Abrir uma nota no Obsidian" },
+    { "match": "obsidian_write_note", "mode": "ask", "write": true, "title": "Criar ou substituir notas" },
+    { "match": "obsidian_append_to_note", "mode": "ask", "write": true, "title": "Acrescentar a uma nota" },
+    { "match": "*", "mode": "ask", "write": true, "title": "Editar notas, etiquetas e propriedades" }
+  ],
+  "prompts": [
+    "O que eu anotei sobre o projeto zabot esta semana?",
+    "Crie uma nota com o resumo desta conversa na pasta Inbox.",
+    "Quais notas têm a etiqueta #ideia?"
+  ],
+  "notes": [
+    "Precisa do Obsidian aberto com o plugin Local REST API (porta HTTPS 27124, a padrão do plugin).",
+    "O certificado do plugin é autoassinado e só vale neste computador (127.0.0.1).",
+    "Roda o obsidian-mcp-server (npm, comunidade) com o Node.js; apagar notas e rodar comandos ficam bloqueados."
+  ]
+}

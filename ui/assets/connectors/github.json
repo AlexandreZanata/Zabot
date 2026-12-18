@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "id": "github",
+  "version": 1,
+  "name": "GitHub",
+  "tagline": "Repositórios, issues e pull requests",
+  "description": "Seus agentes leem código, commits, issues, pull requests, releases e execuções do Actions e, se você liberar a escrita, abrem issues e pull requests, comentam, revisam e criam branches. O acesso é o do token que você cria no GitHub, só com os repositórios e permissões que você escolher; toda escrita passa pela sua confirmação.",
+  "icon": "github",
+  "category": "Código",
+  "publisher": "GitHub",
+  "homepage": "https://github.com",
+  "links": {
+    "privacy": "https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement",
+    "terms": "https://docs.github.com/site-policy/github-terms/github-terms-of-service"
+  },
+  "auth": {
+    "kind": "token",
+    "help_url": "https://github.com/settings/personal-access-tokens/new",
+    "steps": [
+      "Abra Settings › Developer settings › Personal access tokens › Fine-grained tokens no GitHub e clique em Generate new token.",
+      "Dê um nome (por exemplo, zabot), escolha a validade e, em Repository access, só os repositórios que os agentes podem ver.",
+      "Em Permissions, dê leitura (Read-only) a Contents, Issues, Pull requests, Metadata e Actions; para os agentes escreverem, troque por Read and write onde quiser.",
+      "Clique em Generate token, copie o token (começa com github_pat_) e cole aqui."
+    ],
+    "fields": [
+      {
+        "secret": "GITHUB_TOKEN",
+        "label": "Token de acesso pessoal",
+        "placeholder": "github_pat_…",
+        "prefixes": ["github_pat_", "ghp_", "gho_"]
+      }
+    ],
+    "cli": {
+      "program": "gh",
+      "token": ["auth", "token", "--hostname", "github.com"],
+      "login": ["auth", "login", "--web", "--hostname", "github.com", "--git-protocol", "https", "--scopes", "workflow"],
+      "field": "GITHUB_TOKEN",
+      "label": "Entrar com o GitHub CLI",
+      "install_url": "https://cli.github.com"
+    }
+  },
+  "server": {
+    "url": "https://api.githubcopilot.com/mcp/",
+    "read_url": "https://api.githubcopilot.com/mcp/readonly",
+    "package": "GitHub MCP Server (servidor remoto do GitHub)"
+  },
+  "tools": [
+    { "match": "delete*", "mode": "deny", "write": true, "title": "Apagar arquivos e branches (bloqueado)" },
+    { "match": "dismiss*", "mode": "deny", "write": true, "title": "Descartar alertas (bloqueado)" },
+    { "match": "merge_pull_request", "mode": "ask_always", "write": true, "title": "Fazer merge de pull request" },
+    { "match": "get*", "mode": "allow", "title": "Ler arquivos, commits, releases e detalhes" },
+    { "match": "search*", "mode": "allow", "title": "Pesquisar código, issues, pull requests e repositórios" },
+    { "match": "list*", "mode": "allow", "title": "Listar issues, pull requests, branches e execuções" },
+    { "match": "*_read", "mode": "allow", "title": "Ler issues e pull requests" },
+    { "match": "download*", "mode": "allow", "title": "Baixar artefatos do Actions" },
+    { "match": "issue_write", "mode": "ask", "write": true, "title": "Criar e alterar issues" },
+    { "match": "sub_issue_write", "mode": "ask", "write": true, "title": "Organizar sub-issues" },
+    { "match": "add*comment*", "mode": "ask", "write": true, "title": "Comentar" },
+    { "match": "*pull_request*", "mode": "ask", "write": true, "title": "Abrir, alterar e revisar pull requests" },
+    { "match": "create_branch", "mode": "ask", "write": true, "title": "Criar branch" },
+    { "match": "create_or_update_file", "mode": "ask", "write": true, "title": "Alterar um arquivo" },
+    { "match": "push_files", "mode": "ask", "write": true, "title": "Enviar arquivos num commit" },
+    { "match": "fork_repository", "mode": "ask", "write": true, "title": "Fazer fork" },
+    { "match": "create_repository", "mode": "ask_always", "write": true, "title": "Criar repositório" },
+    { "match": "*workflow*", "mode": "ask", "write": true, "title": "Rodar e cancelar workflows" },
+    { "match": "request_copilot_review", "mode": "ask", "write": true, "title": "Pedir revisão do Copilot" },
+    { "match": "assign_copilot*", "mode": "ask", "write": true, "title": "Atribuir issue ao Copilot" },
+    { "match": "mark*", "mode": "ask", "write": true, "title": "Marcar notificações" },
+    { "match": "*", "mode": "ask", "write": true, "title": "Outras ações" }
+  ],
+  "prompts": [
+    "Revise o pull request aberto mais recente do repositório e aponte riscos antes do merge.",
+    "Liste as issues abertas com a etiqueta bug e agrupe por área.",
+    "Por que a última execução do CI falhou? Leia os logs e sugira a correção."
+  ],
+  "notes": [
+    "O servidor é o do próprio GitHub (api.githubcopilot.com): nada é instalado no seu computador.",
+    "O token fica no chaveiro do sistema e vai só no cabeçalho de cada requisição ao GitHub; os agentes nunca o veem.",
+    "Com o GitHub CLI (gh), o zabot usa o mesmo login do gh, com os acessos da sua conta; se você sair do gh (gh auth logout), conecte de novo.",
+    "Com acesso só de leitura, o zabot usa o endereço só de leitura do GitHub: a garantia é também do serviço.",
+    "Merge e criar repositório pedem confirmação toda vez; apagar fica bloqueado.",
+    "Token fine-grained é o recomendado: limite aos repositórios que os agentes precisam."
+  ]
+}

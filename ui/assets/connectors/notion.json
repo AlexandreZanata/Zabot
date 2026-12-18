@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "id": "notion",
+  "version": 2,
+  "name": "Notion",
+  "tagline": "Documentos e base de conhecimento",
+  "description": "Seus agentes pesquisam o espaço de trabalho, leem páginas e bases de dados e, se você liberar a escrita, criam e atualizam páginas e comentam. Você entra com a sua conta do Notion pelo navegador e escolhe o espaço; o zabot nunca vê a sua senha, e toda escrita passa pela sua confirmação.",
+  "icon": "notion",
+  "category": "Documentos",
+  "publisher": "Notion",
+  "homepage": "https://www.notion.com",
+  "links": {
+    "privacy": "https://www.notion.com/privacy",
+    "terms": "https://www.notion.com/terms"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://mcp.notion.com/mcp",
+    "package": "Notion MCP (servidor remoto do Notion)"
+  },
+  "tools": [
+    { "match": "*search", "mode": "allow", "title": "Pesquisar no espaço de trabalho" },
+    { "match": "*fetch", "mode": "allow", "title": "Ler páginas e bases de dados" },
+    { "match": "*get-comments", "mode": "allow", "title": "Ler comentários" },
+    { "match": "*get-users", "mode": "allow", "title": "Listar pessoas do espaço" },
+    { "match": "*query-data-sources", "mode": "allow", "title": "Consultar bases de dados" },
+    { "match": "*query-multiple-data-sources", "mode": "allow", "title": "Consultar várias bases de dados" },
+    { "match": "*query-meeting-notes", "mode": "allow", "title": "Consultar notas de reunião" },
+    { "match": "*create-pages", "mode": "ask_always", "write": true, "title": "Criar páginas" },
+    { "match": "*update-page", "mode": "ask_always", "write": true, "title": "Alterar uma página" },
+    { "match": "*create-comment", "mode": "ask_always", "write": true, "title": "Comentar" },
+    { "match": "*create-database", "mode": "ask_always", "write": true, "title": "Criar base de dados" },
+    { "match": "*update-data*", "mode": "ask_always", "write": true, "title": "Alterar base de dados" },
+    { "match": "*move-pages", "mode": "deny", "write": true, "title": "Mover páginas" },
+    { "match": "*duplicate-page", "mode": "deny", "write": true, "title": "Duplicar páginas" }
+  ],
+  "prompts": [
+    "Encontre no Notion a especificação atual do lançamento e resuma as questões em aberto.",
+    "Transforme estes tópicos numa nota de reunião organizada no espaço da minha equipe.",
+    "Atualize a página de integração de novos colegas com a lista de verificação do próximo release."
+  ],
+  "notes": [
+    "O servidor é o do próprio Notion (mcp.notion.com): nada é instalado no seu computador.",
+    "Os tokens do login ficam no chaveiro do sistema e nunca são mostrados aos agentes nem gravados em arquivo.",
+    "Mover e duplicar páginas ficam bloqueados neste conector."
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "id": "cloudflare",
+  "version": 1,
+  "name": "Cloudflare",
+  "tagline": "Workers, DNS, R2, D1 e a conta toda",
+  "description": "Seus agentes consultam a documentação e a API da Cloudflare (Workers, Pages, DNS, R2, D1, KV, zonas e analytics) e, se você liberar a escrita, executam chamadas na sua conta, como publicar um Worker ou mudar um registro de DNS. Você entra com a sua conta da Cloudflare pelo navegador e escolhe o que liberar; toda chamada à API passa pela sua confirmação.",
+  "icon": "cloudflare",
+  "category": "Infraestrutura",
+  "publisher": "Cloudflare",
+  "homepage": "https://www.cloudflare.com",
+  "links": {
+    "privacy": "https://www.cloudflare.com/privacypolicy/",
+    "terms": "https://www.cloudflare.com/website-terms/"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://mcp.cloudflare.com/mcp",
+    "package": "Cloudflare MCP (servidor remoto da Cloudflare, modo código)"
+  },
+  "tools": [
+    {
+      "match": "search",
+      "mode": "allow",
+      "title": "Achar o endpoint certo da API"
+    },
+    {
+      "match": "docs",
+      "mode": "allow",
+      "title": "Ler a documentação"
+    },
+    {
+      "match": "whoami",
+      "mode": "allow",
+      "title": "Ver a conta conectada"
+    },
+    {
+      "match": "execute",
+      "mode": "ask",
+      "write": true,
+      "title": "Chamar a API da Cloudflare (lê ou altera a conta)"
+    },
+    {
+      "match": "submit_feedback",
+      "mode": "deny",
+      "write": true,
+      "title": "Enviar feedback (bloqueado)"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Outras ações"
+    }
+  ],
+  "prompts": [
+    "Liste meus Workers e diga quais tiveram erro nas últimas 24 horas.",
+    "Quais registros DNS do meu domínio apontam para fora da Cloudflare?",
+    "Como configuro um bucket R2 com acesso público só de leitura?"
+  ],
+  "notes": [
+    "O servidor é o da própria Cloudflare (mcp.cloudflare.com), no modo código: o agente acha o endpoint com search e chama com execute.",
+    "Toda chamada pelo execute pede confirmação, porque a mesma ferramenta lê e altera; com acesso só de leitura, os agentes ficam com a documentação e a busca de endpoints.",
+    "No login, a Cloudflare mostra as permissões pedidas; dê só as que os agentes precisam."
+  ]
+}

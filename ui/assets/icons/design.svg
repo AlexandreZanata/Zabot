@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-labelledby="design-title">
+  <title id="design-title">Design</title>
+  <g id="design-ring-back" transform="rotate(-26.5 32 31.3)" fill="#531871">
+    <path fill-rule="evenodd" d="M-1.4 31.3a33.4 9.2 0 1 0 66.8 0a33.4 9.2 0 1 0 -66.8 0ZM6.2 30.65a25.8 5.8 0 1 1 51.6 0a25.8 5.8 0 1 1 -51.6 0Z"/>
+  </g>
+  <g id="design-body">
+    <circle cx="32" cy="32" r="23" fill="#D57DFC"/>
+  </g>
+  <g id="design-ring-front" transform="rotate(-26.5 32 31.3)" fill="#531871">
+    <path d="M-1.4 31.3A33.4 9.2 0 0 0 65.4 31.3H57.64A25.8 5.8 0 0 1 6.36 31.3Z"/>
+  </g>
+  <g id="design-eyes" class="design-gaze" fill="#FFF7EE">
+    <g id="design-eye-left" class="design-eye design-eye-crescent">
+      <path d="M27.35 16.48A4.05 4.65 0 1 0 27.35 24.82A5 5 0 0 1 27.35 16.48Z"/>
+    </g>
+    <g id="design-eye-right" class="design-eye design-eye-round">
+      <ellipse cx="36.05" cy="20.65" rx="4.05" ry="4.65"/>
+    </g>
+  </g>
+</svg>

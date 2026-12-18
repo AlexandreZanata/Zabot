@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "id": "gitlab",
+  "version": 1,
+  "name": "GitLab",
+  "tagline": "Projetos, issues, merge requests e pipelines",
+  "description": "Seus agentes leem projetos, issues, work items, merge requests, commits e pipelines do GitLab e, se você liberar a escrita, abrem issues e merge requests, comentam e criam branches. Você entra com a sua conta do GitLab pelo navegador; o zabot nunca vê a sua senha, e toda escrita passa pela sua confirmação.",
+  "icon": "gitlab",
+  "category": "Código",
+  "publisher": "GitLab",
+  "homepage": "https://gitlab.com",
+  "links": {
+    "privacy": "https://about.gitlab.com/privacy/",
+    "terms": "https://about.gitlab.com/terms/"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://gitlab.com/api/v4/mcp",
+    "package": "GitLab MCP (servidor remoto do GitLab.com)"
+  },
+  "tools": [
+    {
+      "match": "delete*",
+      "mode": "deny",
+      "write": true,
+      "title": "Apagar (bloqueado)"
+    },
+    {
+      "match": "manage_pipeline",
+      "mode": "deny",
+      "write": true,
+      "title": "Gerenciar pipelines (bloqueado)"
+    },
+    {
+      "match": "accept_merge_request",
+      "mode": "ask_always",
+      "write": true,
+      "title": "Fazer merge de merge request"
+    },
+    {
+      "match": "get*",
+      "mode": "allow",
+      "title": "Ler issues, merge requests, commits e pipelines"
+    },
+    {
+      "match": "list*",
+      "mode": "allow",
+      "title": "Listar"
+    },
+    {
+      "match": "*search*",
+      "mode": "allow",
+      "title": "Pesquisar código, issues e projetos"
+    },
+    {
+      "match": "validate_ci_file",
+      "mode": "allow",
+      "title": "Validar o .gitlab-ci.yml"
+    },
+    {
+      "match": "save_*",
+      "mode": "ask",
+      "write": true,
+      "title": "Criar e alterar issues, merge requests e comentários"
+    },
+    {
+      "match": "create*",
+      "mode": "ask",
+      "write": true,
+      "title": "Criar issues, merge requests e notas"
+    },
+    {
+      "match": "add_branch",
+      "mode": "ask",
+      "write": true,
+      "title": "Criar branch"
+    },
+    {
+      "match": "add_commit",
+      "mode": "ask",
+      "write": true,
+      "title": "Fazer commit"
+    },
+    {
+      "match": "apply_suggestion",
+      "mode": "ask",
+      "write": true,
+      "title": "Aplicar sugestão"
+    },
+    {
+      "match": "link_work_items",
+      "mode": "ask",
+      "write": true,
+      "title": "Ligar work items"
+    },
+    {
+      "match": "fork_repository",
+      "mode": "ask",
+      "write": true,
+      "title": "Fazer fork"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Outras ações"
+    }
+  ],
+  "prompts": [
+    "Resuma os merge requests abertos do projeto e diga quais estão prontos para revisar.",
+    "Por que o último pipeline do main falhou? Leia os jobs e sugira a correção.",
+    "Liste as issues abertas com a etiqueta bug e agrupe por área."
+  ],
+  "notes": [
+    "O servidor é o do próprio GitLab.com (gitlab.com/api/v4/mcp): nada é instalado no seu computador.",
+    "Merge pede confirmação toda vez; apagar e gerenciar pipelines ficam bloqueados.",
+    "GitLab autogerenciado: adicione como conector personalizado com o endereço https://<seu-gitlab>/api/v4/mcp."
+  ]
+}

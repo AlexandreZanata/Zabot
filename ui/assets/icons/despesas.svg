@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-labelledby="despesas-title">
+  <title id="despesas-title">Despesas</title>
+  <defs>
+    <clipPath id="despesas-clip"><circle cx="32" cy="32" r="27"/></clipPath>
+  </defs>
+  <g id="despesas-body">
+    <circle cx="32" cy="32" r="27" fill="#9A9A1F"/>
+  </g>
+  <g id="despesas-details" clip-path="url(#despesas-clip)">
+    <circle cx="29.6" cy="-18.9" r="36.8" fill="#515F06"/>
+    <circle cx="32.1" cy="93.3" r="49.5" fill="#F4CE5B"/>
+  </g>
+  <g id="despesas-eyes" fill="#FFF7EE">
+    <g id="despesas-eye-left" class="despesas-eye">
+      <path d="M18.3 31.4A5.7 6.7 0 0 1 29.7 31.4A7.75 7.75 0 0 0 18.3 31.4Z"/>
+    </g>
+    <g id="despesas-eye-right" class="despesas-eye">
+      <path d="M34.95 31.4A5.7 6.7 0 0 1 46.35 31.4A7.75 7.75 0 0 0 34.95 31.4Z"/>
+    </g>
+  </g>
+</svg>

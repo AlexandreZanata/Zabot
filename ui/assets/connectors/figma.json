@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "id": "figma",
+  "version": 2,
+  "name": "Figma",
+  "tagline": "Designs, componentes, variáveis e FigJam",
+  "description": "Seus agentes leem e editam seus arquivos do Figma: estrutura, estilos, variáveis, componentes, capturas e o código de referência de cada quadro, para implementar telas fiéis ao design. Também criam e ajustam designs e diagramas no FigJam. Entra pela sua conta Figma no navegador; não precisa do app instalado.",
+  "icon": "figma",
+  "category": "Design",
+  "publisher": "Figma",
+  "homepage": "https://www.figma.com",
+  "links": {
+    "privacy": "https://www.figma.com/legal/privacy/",
+    "terms": "https://www.figma.com/legal/tos/"
+  },
+  "auth": {
+    "kind": "oauth",
+    "help_url": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation"
+  },
+  "server": {
+    "url": "https://mcp.figma.com/mcp",
+    "package": "Figma MCP (servidor remoto oficial)"
+  },
+  "tools": [
+    {
+      "match": "get*",
+      "mode": "allow",
+      "title": "Ler design, variáveis, metadados e capturas"
+    },
+    {
+      "match": "search*",
+      "mode": "allow",
+      "title": "Buscar nos arquivos e bibliotecas"
+    },
+    {
+      "match": "whoami",
+      "mode": "allow",
+      "title": "Ver a conta conectada"
+    },
+    {
+      "match": "create_design_system_rules",
+      "mode": "allow",
+      "title": "Gerar regras do design system"
+    },
+    {
+      "match": "delete*",
+      "mode": "deny",
+      "write": true,
+      "title": "Apagar"
+    },
+    {
+      "match": "*code_connect*",
+      "mode": "ask",
+      "write": true,
+      "title": "Ligar componentes ao código (Code Connect)"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Criar e editar designs e diagramas"
+    }
+  ],
+  "prompts": [
+    "Implemente o quadro selecionado no Figma como componente, usando os tokens do nosso design system.",
+    "Leia o link do Figma que vou colar e liste as variáveis de cor e espaçamento usadas.",
+    "Crie no FigJam um diagrama do fluxo de login do nosso app."
+  ],
+  "notes": [
+    "Cole o link de um quadro do Figma na conversa para o agente saber o que ler.",
+    "O Figma só libera este login para apps aprovados por ele; enquanto o zabot não estiver na lista, use o conector Figma Desktop (app do Figma aberto, sem login).",
+    "Os limites de uso seguem o seu plano do Figma."
+  ]
+}

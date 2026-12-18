@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-labelledby="dados-title">
+  <title id="dados-title">Dados</title>
+  <defs>
+    <clipPath id="dados-clip"><circle cx="32" cy="32" r="27"/></clipPath>
+  </defs>
+  <g id="dados-body">
+    <circle cx="32" cy="32" r="27" fill="#0241FB"/>
+  </g>
+  <g id="dados-details" clip-path="url(#dados-clip)">
+    <circle cx="31.87" cy="101.22" r="77.98" fill="#22E8FD"/>
+    <circle cx="32.84" cy="98.28" r="64.47" fill="#0167FD"/>
+    <circle cx="32.6" cy="104.26" r="58.74" fill="#0136DD"/>
+  </g>
+  <g id="dados-eyes" fill="#FFF7EE">
+    <g id="dados-eye-left" class="dados-eye">
+      <path d="M21.1 15.3H30.6A4.75 5.8 0 0 1 21.1 15.3Z"/>
+    </g>
+    <g id="dados-eye-right" class="dados-eye">
+      <path d="M33.6 15.3H43.1A4.75 5.8 0 0 1 33.6 15.3Z"/>
+    </g>
+  </g>
+</svg>

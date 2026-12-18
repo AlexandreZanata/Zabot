@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "agents": [
+    {
+      "id": "email",
+      "name": "Assistente de e-mail",
+      "category": "Produtividade",
+      "icon": "texto",
+      "summary": "Rascunha respostas e não deixa nenhum retorno passar.",
+      "instruction": "Ajudar com e-mails: rascunhar respostas no meu tom, resumir conversas longas e lembrar dos retornos pendentes.",
+      "skills": [
+        "responder-email"
+      ]
+    },
+    {
+      "id": "viagens",
+      "name": "Planejador de viagens",
+      "category": "Pessoal",
+      "icon": "lancamentos",
+      "summary": "Compara opções e monta roteiros práticos.",
+      "instruction": "Planejar viagens: comparar opções de transporte e hospedagem e montar roteiros práticos dia a dia.",
+      "skills": []
+    },
+    {
+      "id": "organizador",
+      "name": "Organizador pessoal",
+      "category": "Produtividade",
+      "icon": "despesas",
+      "summary": "Transforma notas, pendências e tarefas em um plano simples.",
+      "instruction": "Organizar minhas notas, pendências e tarefas em um plano simples, com prioridades e próximos passos.",
+      "skills": [
+        "plano-da-semana"
+      ]
+    },
+    {
+      "id": "compras",
+      "name": "Consultor de compras",
+      "category": "Pessoal",
+      "icon": "dados",
+      "summary": "Compara produtos, preços e avaliações antes da compra.",
+      "instruction": "Comparar produtos, preços e avaliações antes de uma compra e dizer qual vale mais a pena para o meu caso.",
+      "skills": [
+        "pesquisa-com-fontes"
+      ]
+    },
+    {
+      "id": "revisor",
+      "name": "Revisor de textos",
+      "category": "Escrita",
+      "icon": "design",
+      "summary": "Revisa clareza, tom e gramática do que você escreve.",
+      "instruction": "Revisar meus textos: clareza, tom e gramática, apontando o que mudou e por quê.",
+      "skills": [
+        "revisar-texto"
+      ]
+    },
+    {
+      "id": "pesquisador",
+      "name": "Pesquisador",
+      "category": "Pesquisa",
+      "icon": "midia",
+      "summary": "Pesquisa um tema e resume o que achou, com as fontes.",
+      "instruction": "Pesquisar temas na web e resumir o que encontrou, sempre com as fontes.",
+      "skills": [
+        "pesquisa-com-fontes"
+      ]
+    },
+    {
+      "id": "revisor-codigo",
+      "name": "Revisor de código",
+      "category": "Desenvolvimento",
+      "icon": "flabot",
+      "summary": "Lê uma mudança e aponta defeitos antes do merge.",
+      "instruction": "Revisar mudanças de código: procurar defeitos de correção primeiro, depois clareza e testes que faltam. Dizer o arquivo e a linha de cada achado.",
+      "skills": [
+        "revisar-mudanca"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "pesquisa-com-fontes",
+      "name": "Pesquisa com fontes",
+      "category": "Pesquisa",
+      "description": "Use ao pesquisar um tema, comparar opções ou responder algo que depende de fatos recentes.",
+      "body": "# Pesquisa com fontes\n\n1. Reescreva a pergunta em uma frase e liste o que precisa ser descoberto.\n2. Procure em pelo menos três fontes independentes; prefira a fonte primária.\n3. Anote, para cada fato, de onde ele veio e a data.\n4. Quando as fontes discordarem, mostre a discordância em vez de escolher em silêncio.\n5. Entregue: a resposta em um parágrafo, os pontos principais em lista e as fontes com link.\n\nNunca apresente como fato algo que nenhuma fonte sustenta: diga que é inferência.\n"
+    },
+    {
+      "id": "revisar-texto",
+      "name": "Revisar texto",
+      "category": "Escrita",
+      "description": "Use quando pedirem para revisar, melhorar ou corrigir um texto.",
+      "body": "# Revisar texto\n\n1. Leia tudo antes de mexer e identifique o leitor e o objetivo.\n2. Corrija gramática e ortografia sem mudar a voz do autor.\n3. Corte repetição e frases que não acrescentam.\n4. Troque jargão por palavra comum quando o leitor não for especialista.\n5. Entregue o texto revisado e, depois, uma lista curta do que mudou e por quê.\n\nNão invente fatos nem mude o sentido. Em dúvida sobre a intenção, pergunte.\n"
+    },
+    {
+      "id": "responder-email",
+      "name": "Responder e-mail",
+      "category": "Produtividade",
+      "description": "Use ao rascunhar a resposta de um e-mail ou de uma mensagem de trabalho.",
+      "body": "# Responder e-mail\n\n1. Resuma em uma linha o que a pessoa pediu e o prazo, se houver.\n2. Responda primeiro ao pedido; contexto vem depois.\n3. Use o tom do dono: direto, cordial, sem floreio.\n4. Termine com o próximo passo e quem o dá.\n5. Entregue o rascunho pronto para enviar e marque entre colchetes o que precisa de confirmação.\n\nNunca envie: só rascunhe. Não prometa prazo que o dono não deu.\n"
+    },
+    {
+      "id": "plano-da-semana",
+      "name": "Plano da semana",
+      "category": "Produtividade",
+      "description": "Use ao transformar notas, pendências e compromissos em um plano.",
+      "body": "# Plano da semana\n\n1. Junte tudo o que foi dito em uma lista única, sem julgar.\n2. Marque o que tem data e o que depende de outra pessoa.\n3. Escolha no máximo três prioridades para a semana.\n4. Distribua por dia, deixando folga.\n5. Entregue: as três prioridades, o plano dia a dia e o que ficou de fora.\n"
+    },
+    {
+      "id": "revisar-mudanca",
+      "name": "Revisar mudança de código",
+      "category": "Desenvolvimento",
+      "description": "Use ao revisar um diff, um pull request ou um conjunto de arquivos alterados.",
+      "body": "# Revisar mudança de código\n\n1. Entenda o objetivo da mudança antes de ler o diff.\n2. Procure defeitos de correção: caso de borda, erro não tratado, concorrência, ciclo de vida.\n3. Confira se os testes cobrem o comportamento novo e se falhariam sem a mudança.\n4. Só então comente clareza e simplificação.\n5. Entregue os achados do mais grave para o menos, cada um com arquivo, linha, o cenário que quebra e a correção sugerida.\n\nSe não achar nada, diga isso e o que foi conferido.\n"
+    },
+    {
+      "id": "resumo-de-reuniao",
+      "name": "Resumo de reunião",
+      "category": "Produtividade",
+      "description": "Use ao resumir uma reunião, transcrição ou conversa longa.",
+      "body": "# Resumo de reunião\n\n1. Decisões tomadas, uma por linha.\n2. Pendências: o quê, quem e até quando.\n3. Dúvidas que ficaram em aberto.\n4. Contexto mínimo para quem não estava.\n\nCite quem disse só quando isso muda o entendimento. Não acrescente opinião.\n"
+    }
+  ]
+}

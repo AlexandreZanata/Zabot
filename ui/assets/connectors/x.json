@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "id": "x",
+  "version": 1,
+  "name": "X (Twitter)",
+  "tagline": "Publicar e pesquisar posts",
+  "description": "Seus agentes pesquisam posts no X e, com a sua confirmação a cada vez, publicam posts e respostas na sua conta (com até 4 imagens). O acesso é o de um app que você cria no portal de desenvolvedores do X; as chaves ficam no chaveiro do sistema.",
+  "icon": "x",
+  "category": "Comunicação",
+  "publisher": "Comunidade (twitter-mcp)",
+  "homepage": "https://x.com",
+  "links": {
+    "privacy": "https://x.com/privacy",
+    "terms": "https://x.com/tos"
+  },
+  "auth": {
+    "kind": "token",
+    "help_url": "https://developer.x.com/en/portal/dashboard",
+    "steps": [
+      "Abra o portal de desenvolvedores do X e crie um projeto e um app.",
+      "Em User authentication settings, escolha Read and write.",
+      "Em Keys and tokens, gere a API Key e o Secret e o Access Token e o Secret (da sua conta).",
+      "Cole as quatro chaves aqui."
+    ],
+    "fields": [
+      { "secret": "API_KEY", "label": "API Key", "placeholder": "" },
+      { "secret": "API_SECRET_KEY", "label": "API Key Secret", "placeholder": "" },
+      { "secret": "ACCESS_TOKEN", "label": "Access Token", "placeholder": "123456-…" },
+      { "secret": "ACCESS_TOKEN_SECRET", "label": "Access Token Secret", "placeholder": "" }
+    ]
+  },
+  "server": {
+    "command": "npx",
+    "args": ["-y", "@enescinar/twitter-mcp@0.3.0"],
+    "package": "twitter-mcp 0.3.0 (npm, servidor local)"
+  },
+  "tools": [
+    { "match": "search_tweets", "mode": "allow", "title": "Pesquisar posts" },
+    { "match": "post_tweet", "mode": "ask_always", "write": true, "title": "Publicar um post ou resposta" },
+    { "match": "*", "mode": "ask", "write": true, "title": "Outras ações" }
+  ],
+  "prompts": [
+    "O que estão falando sobre o lançamento do zabot no X hoje?",
+    "Escreva um post anunciando a versão nova e me mostre antes de publicar."
+  ],
+  "notes": [
+    "A pesquisa exige um plano pago da API do X (Basic ou acima); no plano gratuito, só publicar funciona.",
+    "Cada publicação pede a sua confirmação, sempre.",
+    "O X não tem servidor MCP oficial com login pelo navegador: o zabot roda o twitter-mcp (npm, comunidade) com o Node.js."
+  ]
+}

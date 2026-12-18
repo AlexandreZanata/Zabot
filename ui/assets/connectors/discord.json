@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "id": "discord",
+  "version": 1,
+  "name": "Discord",
+  "tagline": "Servidores, canais e mensagens",
+  "description": "Seus agentes leem canais, mensagens e fóruns dos servidores onde o seu bot do Discord está e, se você liberar a escrita, enviam e editam mensagens, reagem e criam tópicos. O acesso é o do bot que você cria no portal do Discord e convida aos servidores; toda escrita passa pela sua confirmação.",
+  "icon": "discord",
+  "category": "Comunicação",
+  "publisher": "Comunidade (mcp-discord)",
+  "homepage": "https://discord.com",
+  "links": {
+    "privacy": "https://discord.com/privacy",
+    "terms": "https://discord.com/terms"
+  },
+  "auth": {
+    "kind": "token",
+    "help_url": "https://discord.com/developers/applications",
+    "steps": [
+      "Abra o Discord Developer Portal, clique em New Application e dê um nome (por exemplo, zabot).",
+      "Em Bot, ligue Message Content Intent e clique em Reset Token; copie o token.",
+      "Em OAuth2 › URL Generator, marque bot, escolha as permissões de ler e enviar mensagens e abra o link para convidar o bot ao seu servidor.",
+      "Cole o token aqui."
+    ],
+    "fields": [
+      {
+        "secret": "DISCORD_TOKEN",
+        "label": "Token do bot",
+        "placeholder": "MTI…"
+      }
+    ]
+  },
+  "server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "mcp-discord"
+    ],
+    "package": "mcp-discord (npm, servidor local)"
+  },
+  "tools": [
+    {
+      "match": "*delete*",
+      "mode": "deny",
+      "write": true,
+      "title": "Apagar (bloqueado)"
+    },
+    {
+      "match": "*remove*",
+      "mode": "deny",
+      "write": true,
+      "title": "Remover (bloqueado)"
+    },
+    {
+      "match": "*login*",
+      "mode": "deny",
+      "write": true,
+      "title": "Trocar o login do bot (bloqueado)"
+    },
+    {
+      "match": "*list*",
+      "mode": "allow",
+      "title": "Listar servidores e canais"
+    },
+    {
+      "match": "*get*",
+      "mode": "allow",
+      "title": "Ler informações de servidor, canal e fórum"
+    },
+    {
+      "match": "*read*",
+      "mode": "allow",
+      "title": "Ler mensagens"
+    },
+    {
+      "match": "*search*",
+      "mode": "allow",
+      "title": "Pesquisar mensagens"
+    },
+    {
+      "match": "*send*",
+      "mode": "ask",
+      "write": true,
+      "title": "Enviar mensagens"
+    },
+    {
+      "match": "*reply*",
+      "mode": "ask",
+      "write": true,
+      "title": "Responder no fórum"
+    },
+    {
+      "match": "*react*",
+      "mode": "ask",
+      "write": true,
+      "title": "Reagir"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Outras ações"
+    }
+  ],
+  "prompts": [
+    "Resuma o que foi falado hoje no canal #geral.",
+    "Quais perguntas no fórum de suporte estão sem resposta?",
+    "Avise no canal #deploys que a versão nova saiu."
+  ],
+  "notes": [
+    "O Discord não tem servidor MCP oficial: o zabot roda o mcp-discord (npm) no seu computador, com o Node.js.",
+    "O token fica no chaveiro do sistema e só o processo do mcp-discord o recebe; os agentes nunca o veem."
+  ]
+}

@@ -1,0 +1,113 @@
+{
+  "fallback": "agent",
+  "rules": [
+    {
+      "match": [
+        "claude",
+        "anthropic"
+      ],
+      "logo": "claude",
+      "color": "#d97757"
+    },
+    {
+      "match": [
+        "codex",
+        "openai",
+        "gpt"
+      ],
+      "logo": "openai",
+      "color": ""
+    },
+    {
+      "match": [
+        "gemini",
+        "antigravity",
+        "google"
+      ],
+      "logo": "gemini",
+      "color": "#4d8df7"
+    },
+    {
+      "match": [
+        "opencode"
+      ],
+      "logo": "opencode",
+      "color": ""
+    },
+    {
+      "match": [
+        "cursor"
+      ],
+      "logo": "cursor",
+      "color": ""
+    },
+    {
+      "match": [
+        "copilot",
+        "github"
+      ],
+      "logo": "copilot",
+      "color": ""
+    },
+    {
+      "match": [
+        "grok",
+        "xai"
+      ],
+      "logo": "grok",
+      "color": ""
+    },
+    {
+      "match": [
+        "mistral",
+        "vibe"
+      ],
+      "logo": "mistral",
+      "color": "#fa520f"
+    },
+    {
+      "match": [
+        "kimi",
+        "moonshot"
+      ],
+      "logo": "kimi",
+      "color": ""
+    },
+    {
+      "match": [
+        "deepseek"
+      ],
+      "logo": "deepseek",
+      "color": "#4d6bfe"
+    },
+    {
+      "match": [
+        "cline"
+      ],
+      "logo": "cline",
+      "color": ""
+    },
+    {
+      "match": [
+        "openrouter"
+      ],
+      "logo": "openrouter",
+      "color": ""
+    },
+    {
+      "match": [
+        "devin"
+      ],
+      "logo": "devin",
+      "color": ""
+    },
+    {
+      "match": [
+        "hermes",
+        "nous"
+      ],
+      "logo": "hermes",
+      "color": ""
+    }
+  ]
+}

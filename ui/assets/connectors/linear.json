@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "id": "linear",
+  "version": 1,
+  "name": "Linear",
+  "tagline": "Issues, projetos e ciclos",
+  "description": "Seus agentes consultam issues, projetos, ciclos, documentos e comentários do seu espaço no Linear e, se você liberar a escrita, criam e atualizam issues, comentam e organizam projetos. Você entra com a sua conta do Linear pelo navegador; o zabot nunca vê a sua senha, e toda escrita passa pela sua confirmação.",
+  "icon": "linear",
+  "category": "Projetos",
+  "publisher": "Linear",
+  "homepage": "https://linear.app",
+  "links": {
+    "privacy": "https://linear.app/privacy",
+    "terms": "https://linear.app/terms"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://mcp.linear.app/mcp",
+    "read_url": "https://mcp.linear.app/mcp/readonly",
+    "package": "Linear MCP (servidor remoto do Linear)"
+  },
+  "tools": [
+    { "match": "delete*", "mode": "deny", "write": true, "title": "Apagar (bloqueado)" },
+    { "match": "list*", "mode": "allow", "title": "Listar issues, projetos, ciclos, equipes e pessoas" },
+    { "match": "get*", "mode": "allow", "title": "Ler uma issue, projeto, documento ou anexo" },
+    { "match": "search*", "mode": "allow", "title": "Pesquisar" },
+    { "match": "extract*", "mode": "allow", "title": "Ver imagens das issues" },
+    { "match": "*save*issue", "mode": "ask", "write": true, "title": "Criar e alterar issues" },
+    { "match": "*save*comment", "mode": "ask", "write": true, "title": "Comentar" },
+    { "match": "*save*project", "mode": "ask", "write": true, "title": "Criar e alterar projetos" },
+    { "match": "*save*document", "mode": "ask", "write": true, "title": "Criar e alterar documentos" },
+    { "match": "*save*milestone", "mode": "ask", "write": true, "title": "Criar e alterar marcos" },
+    { "match": "create*", "mode": "ask", "write": true, "title": "Criar etiquetas e anexos" },
+    { "match": "save*", "mode": "ask", "write": true, "title": "Outras alterações" },
+    { "match": "update*", "mode": "ask", "write": true, "title": "Outras alterações" }
+  ],
+  "prompts": [
+    "Liste as issues abertas atribuídas a mim no Linear, por prioridade, e diga o que está travado.",
+    "Crie no Linear uma issue para o bug que acabamos de achar, com passos para reproduzir.",
+    "Resuma o andamento do ciclo atual da minha equipe e o que corre risco de atrasar."
+  ],
+  "notes": [
+    "O servidor é o do próprio Linear (mcp.linear.app): nada é instalado no seu computador.",
+    "Com acesso só de leitura, o zabot usa o endereço só de leitura do Linear: a garantia é também do serviço.",
+    "Apagar fica bloqueado neste conector.",
+    "Os tokens do login ficam no chaveiro do sistema e nunca são mostrados aos agentes nem gravados em arquivo."
+  ]
+}

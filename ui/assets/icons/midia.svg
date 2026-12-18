@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-labelledby="midia-title">
+  <title id="midia-title">Mídia</title>
+  <defs>
+    <clipPath id="midia-clip"><circle cx="32" cy="32" r="27"/></clipPath>
+  </defs>
+  <g id="midia-body">
+    <circle cx="32" cy="32" r="27" fill="#D91551"/>
+  </g>
+  <g id="midia-details" clip-path="url(#midia-clip)">
+    <circle cx="39.1" cy="80.5" r="57.1" fill="#FD759D"/>
+    <circle cx="38.1" cy="80" r="45.6" fill="#F02E66"/>
+    <ellipse id="midia-crater" cx="38.7" cy="47" rx="12.3" ry="5.8" fill="#9B0149" transform="rotate(-12.7 38.7 47)"/>
+  </g>
+  <g id="midia-eyes" fill="#FFF7EE">
+    <g id="midia-eye-left" class="midia-eye midia-eye-left">
+      <path d="M21.05 19.2A4.95 6.4 0 0 1 30.95 19.2A6.2 6.2 0 0 0 21.05 19.2Z"/>
+    </g>
+    <g id="midia-eye-right" class="midia-eye midia-eye-right">
+      <path d="M34.05 19.2A4.95 6.4 0 0 1 43.95 19.2A6.2 6.2 0 0 0 34.05 19.2Z"/>
+    </g>
+  </g>
+</svg>

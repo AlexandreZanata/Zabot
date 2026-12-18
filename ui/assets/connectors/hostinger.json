@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "id": "hostinger",
+  "version": 1,
+  "name": "Hostinger",
+  "tagline": "Sites, domínios, DNS e VPS",
+  "description": "Seus agentes consultam os seus sites, domínios, registros DNS, servidores VPS e faturas na Hostinger e, se você liberar a escrita, alteram DNS, configuram sites e gerenciam VPS. Você entra com a sua conta da Hostinger pelo navegador; o zabot nunca vê a sua senha, e toda escrita passa pela sua confirmação.",
+  "icon": "hostinger",
+  "category": "Infraestrutura",
+  "publisher": "Hostinger",
+  "homepage": "https://www.hostinger.com",
+  "links": {
+    "privacy": "https://www.hostinger.com/legal/privacy-policy",
+    "terms": "https://www.hostinger.com/legal/universal-terms-of-service-agreement"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://mcp.hostinger.com",
+    "package": "Hostinger MCP (servidor remoto da Hostinger)"
+  },
+  "tools": [
+    { "match": "*delete*", "mode": "deny", "write": true, "title": "Apagar (bloqueado)" },
+    { "match": "*Delete*", "mode": "deny", "write": true, "title": "Apagar (bloqueado)" },
+    { "match": "*purchase*", "mode": "deny", "write": true, "title": "Comprar (bloqueado)" },
+    { "match": "*Purchase*", "mode": "deny", "write": true, "title": "Comprar (bloqueado)" },
+    { "match": "*recreate*", "mode": "deny", "write": true, "title": "Reinstalar VPS (bloqueado)" },
+    { "match": "*Recreate*", "mode": "deny", "write": true, "title": "Reinstalar VPS (bloqueado)" },
+    { "match": "*get*", "mode": "allow", "title": "Ler sites, domínios, DNS e VPS" },
+    { "match": "*list*", "mode": "allow", "title": "Listar recursos da conta" },
+    { "match": "*List*", "mode": "allow", "title": "Listar recursos da conta" },
+    { "match": "*check*", "mode": "allow", "title": "Conferir disponibilidade de domínio" },
+    { "match": "*", "mode": "ask", "write": true, "title": "Outras ações" }
+  ],
+  "prompts": [
+    "Quais domínios meus vencem nos próximos 60 dias?",
+    "Mostre os registros DNS do meu domínio principal.",
+    "Como estão o uso de CPU e o espaço em disco do meu VPS?"
+  ],
+  "notes": [
+    "Apagar, comprar e reinstalar VPS ficam bloqueados: faça pelo painel da Hostinger.",
+    "Mudanças de DNS levam um tempo para valer na internet."
+  ]
+}

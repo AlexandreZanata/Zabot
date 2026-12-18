@@ -1,0 +1,120 @@
+{
+  "format": 1,
+  "id": "vercel",
+  "version": 1,
+  "name": "Vercel",
+  "tagline": "Projetos, deploys e logs",
+  "description": "Seus agentes consultam projetos, deploys, logs de build e de execução, domínios e a documentação da Vercel e, se você liberar a escrita, fazem deploy e alteram configurações. Você entra com a sua conta da Vercel pelo navegador; toda escrita passa pela sua confirmação.",
+  "icon": "vercel",
+  "category": "Infraestrutura",
+  "publisher": "Vercel",
+  "homepage": "https://vercel.com",
+  "links": {
+    "privacy": "https://vercel.com/legal/privacy-policy",
+    "terms": "https://vercel.com/legal/terms"
+  },
+  "auth": {
+    "kind": "oauth"
+  },
+  "server": {
+    "url": "https://mcp.vercel.com",
+    "package": "Vercel MCP (servidor remoto da Vercel)"
+  },
+  "tools": [
+    {
+      "match": "delete*",
+      "mode": "deny",
+      "write": true,
+      "title": "Apagar (bloqueado)"
+    },
+    {
+      "match": "buy*",
+      "mode": "deny",
+      "write": true,
+      "title": "Comprar domínios (bloqueado)"
+    },
+    {
+      "match": "revoke*",
+      "mode": "deny",
+      "write": true,
+      "title": "Revogar (bloqueado)"
+    },
+    {
+      "match": "replace_domain_dns_records",
+      "mode": "ask_always",
+      "write": true,
+      "title": "Trocar os registros DNS de um domínio"
+    },
+    {
+      "match": "cancel_deployment",
+      "mode": "ask_always",
+      "write": true,
+      "title": "Cancelar um deploy"
+    },
+    {
+      "match": "deploy_to_vercel",
+      "mode": "ask_always",
+      "write": true,
+      "title": "Fazer deploy"
+    },
+    {
+      "match": "list*",
+      "mode": "allow",
+      "title": "Listar projetos, deploys, equipes e domínios"
+    },
+    {
+      "match": "get*",
+      "mode": "allow",
+      "title": "Ler projetos, deploys e logs"
+    },
+    {
+      "match": "search*",
+      "mode": "allow",
+      "title": "Pesquisar a documentação"
+    },
+    {
+      "match": "web_fetch_vercel_url",
+      "mode": "allow",
+      "title": "Abrir uma página publicada na Vercel"
+    },
+    {
+      "match": "check*",
+      "mode": "allow",
+      "title": "Conferir disponibilidade de domínio"
+    },
+    {
+      "match": "create*",
+      "mode": "ask",
+      "write": true,
+      "title": "Criar projetos e variáveis"
+    },
+    {
+      "match": "update*",
+      "mode": "ask",
+      "write": true,
+      "title": "Alterar configurações"
+    },
+    {
+      "match": "edit*",
+      "mode": "ask",
+      "write": true,
+      "title": "Alterar configurações"
+    },
+    {
+      "match": "*",
+      "mode": "ask",
+      "write": true,
+      "title": "Outras ações"
+    }
+  ],
+  "prompts": [
+    "Por que o último deploy de produção falhou? Leia o log de build.",
+    "Liste os erros de execução das últimas horas no meu projeto principal.",
+    "Quais projetos estão com deploy de produção mais antigo que um mês?"
+  ],
+  "notes": [
+    "O servidor é o da própria Vercel (mcp.vercel.com).",
+    "A Vercel só aceita no login clientes aprovados por ela: se ela recusar o zabot, a tela mostra a resposta dela e nada é gravado.",
+    "Deploy, cancelar deploy e trocar DNS pedem confirmação toda vez; apagar, comprar e revogar ficam bloqueados."
+  ]
+}
