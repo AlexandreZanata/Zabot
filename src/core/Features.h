@@ -178,6 +178,7 @@ public:
     Q_INVOKABLE void cancel(const QString &botId, const QString &id);
     Q_INVOKABLE void remove(const QString &botId, const QString &id);
     Q_INVOKABLE void copyRunCommand(const QString &botId, const QString &id);
+    void fireEvent(const QString &source, const QString &kind, const QVariantMap &data);
 signals:
     void revisionChanged();
     void changed();
@@ -290,6 +291,7 @@ private:
     void fetchProvider(const QString &agent);
     void applyAccountUsage(const QString &agent, const QString &accountId, const QJsonObject &usage, const QJsonObject &creds);
     void applyCodexUsage(const QString &agent, const QString &accountId, const QJsonObject &usage);
+    void applyCopilotUsage(const QString &agent, const QString &accountId, const QJsonObject &usage);
     void finishIfIdle();
     QVariantList m_providers;
     QString m_sort = QStringLiteral("used");
@@ -350,7 +352,7 @@ public:
     Q_INVOKABLE QString create(const QString &title, const QVariantList &members, const QString &taskOwner);
     Q_INVOKABLE void archive(const QString &id);
     Q_INVOKABLE void reassign(const QString &id, const QString &bot);
-    Q_INVOKABLE void folder(const QString &id);
+    Q_INVOKABLE QString folder(const QString &id);
     Q_INVOKABLE void stop(const QString &id);
     Q_INVOKABLE void resume(const QString &id);
     Q_INVOKABLE void reply(const QString &id, int seq, const QString &text);
@@ -364,13 +366,21 @@ signals:
 private:
     void load();
     void save();
-    void startRoomReply(const QString &roomId, const QString &text);
+    void startRoomReply(const QString &roomId, const QString &botId, const QString &promptText);
+    void finishRoomReply(const QString &roomId, const QString &botId, const QString &text, const QString &failure);
+    void appendEntry(const QString &roomId, const QJsonObject &entry);
+    void updateRoom(const QString &roomId, const std::function<void(QJsonObject &)> &fn);
+    void setMemberState(const QString &roomId, const QString &botId, const QString &state, const QString &detail = QString());
+    QJsonObject roomObject(const QString &roomId) const;
+    QHash<QString, QString> memberNames(const QJsonObject &roomObj) const;
     BotsViewModel *m_bots = nullptr;
     QJsonArray m_rooms;
     QJsonObject m_history;
     int m_revision = 0;
     QHash<QString, AcpClient *> m_clients;
     QHash<QString, QString> m_chunks;
+    QHash<QString, QString> m_roomBots;
+    QHash<QString, QHash<QString, QPair<QString, QString>>> m_memberStates;
 };
 
 // ---------------------------------------------------------------------------
@@ -650,6 +660,8 @@ class ChannelViewModel : public QObject
     Q_PROPERTY(QString name READ name CONSTANT)
 public:
     explicit ChannelViewModel(const QString &platform, const QString &name, QObject *parent = nullptr);
+    ~ChannelViewModel() override;
+    void setBots(BotsViewModel *bots);
     int revision() const { return m_revision; }
     bool present() const { return m_present; }
     bool available() const { return m_present; }
@@ -658,29 +670,28 @@ public:
     QString name() const { return m_name; }
     Q_INVOKABLE QVariantList numbers() const;
     Q_INVOKABLE QVariantMap linkStatus() const;
-    Q_INVOKABLE QString orchestrator() const { return QString(); }
-    Q_INVOKABLE QString installUrl(const QString &phone) const { Q_UNUSED(phone); return QString(); }
-    Q_INVOKABLE QString chatLinkUrl(const QString &number) const { Q_UNUSED(number); return QString(); }
-    Q_INVOKABLE void link(const QString &mode, const QString &value) { Q_UNUSED(mode); Q_UNUSED(value); emit failed(QStringLiteral("Canal não disponível neste build.")); }
-    Q_INVOKABLE void cancelLink() {}
-    Q_INVOKABLE void setSetting(const QString &id, const QString &key, const QVariant &value) { Q_UNUSED(id); Q_UNUSED(key); Q_UNUSED(value); }
-    Q_INVOKABLE void setOrchestrator(const QString &agent, const QString &model, const QString &effort, const QString &extra)
-    { Q_UNUSED(agent); Q_UNUSED(model); Q_UNUSED(effort); Q_UNUSED(extra); emit failed(QStringLiteral("Canal não disponível neste build.")); }
-    Q_INVOKABLE QVariantList groups(const QString &number) const { Q_UNUSED(number); return {}; }
-    Q_INVOKABLE void loadGroups(const QString &number) { Q_UNUSED(number); }
-    Q_INVOKABLE void addGroup(const QString &number, const QString &jid, const QString &name) { Q_UNUSED(number); Q_UNUSED(jid); Q_UNUSED(name); }
-    Q_INVOKABLE void addContact(const QString &number, const QString &phone, const QString &name, bool readOnly) { Q_UNUSED(number); Q_UNUSED(phone); Q_UNUSED(name); Q_UNUSED(readOnly); }
-    Q_INVOKABLE void setReadOnly(const QString &number, const QString &jid, bool readOnly) { Q_UNUSED(number); Q_UNUSED(jid); Q_UNUSED(readOnly); }
-    Q_INVOKABLE void removeAllowed(const QString &number, const QString &jid) { Q_UNUSED(number); Q_UNUSED(jid); }
-    Q_INVOKABLE void approve(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
-    Q_INVOKABLE void decline(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
-    Q_INVOKABLE void pause(const QString &id, bool paused) { Q_UNUSED(id); Q_UNUSED(paused); }
-    Q_INVOKABLE void reconnect(const QString &id) { Q_UNUSED(id); }
-    Q_INVOKABLE void disconnect(const QString &id) { Q_UNUSED(id); }
+    Q_INVOKABLE QString orchestrator() const;
+    Q_INVOKABLE QString installUrl(const QString &phone) const;
+    Q_INVOKABLE QString chatLinkUrl(const QString &number, bool group = false);
+    Q_INVOKABLE void link(const QString &mode, const QString &value);
+    Q_INVOKABLE void cancelLink();
+    Q_INVOKABLE void setSetting(const QString &id, const QString &key, const QVariant &value);
+    Q_INVOKABLE void setOrchestrator(const QString &agent, const QString &model, const QString &effort, const QString &extra);
+    Q_INVOKABLE QVariantList groups(const QString &number) const;
+    Q_INVOKABLE void loadGroups(const QString &number);
+    Q_INVOKABLE void addGroup(const QString &number, const QString &jid, const QString &name);
+    Q_INVOKABLE void addContact(const QString &number, const QString &phone, const QString &name, bool readOnly);
+    Q_INVOKABLE void setReadOnly(const QString &number, const QString &jid, bool readOnly);
+    Q_INVOKABLE void removeAllowed(const QString &number, const QString &jid);
+    Q_INVOKABLE void approve(const QString &number, const QString &code);
+    Q_INVOKABLE void decline(const QString &number, const QString &code);
+    Q_INVOKABLE void pause(const QString &id, bool paused);
+    Q_INVOKABLE void reconnect(const QString &id);
+    Q_INVOKABLE void disconnect(const QString &id);
     Q_INVOKABLE void copy(const QString &text);
     Q_INVOKABLE void pair(const QString &number, const QString &code) { Q_UNUSED(number); Q_UNUSED(code); }
-    Q_INVOKABLE void logout(const QString &number) { Q_UNUSED(number); }
-    Q_INVOKABLE void removeNumber(const QString &number) { Q_UNUSED(number); }
+    Q_INVOKABLE void logout(const QString &number) { disconnect(number); }
+    Q_INVOKABLE void removeNumber(const QString &number) { disconnect(number); }
 signals:
     void changed();
     void revisionChanged();
@@ -689,12 +700,56 @@ signals:
     void groupsLoaded(const QString &number, const QVariantList &list);
     void chatLinked(const QString &number, const QString &name, const QString &group);
     void orchestratorReady(const QString &id);
+    void messageReceived(const QString &platform, const QString &number, const QJsonObject &event);
 private:
+    struct Proc;
+    struct PendingContact { QString number, name, phone; bool readOnly = false; };
+    bool sidecarsAllowed() const;
+    void ensureStarted();
+    void ensureSidecar(const QString &numberId);
+    void stopSidecar(const QString &numberId);
+    void sendOp(const QString &numberId, const QString &op, const QJsonObject &args,
+                std::function<void(const QJsonObject &)> callback = {});
+    void handleLine(const QString &numberId, const QByteArray &line);
+    void handleEvent(const QString &numberId, const QJsonObject &ev);
+    void handleReply(const QString &numberId, int reqId, const QJsonObject &msg);
+    void handleIncoming(const QString &numberId, const QJsonObject &ev);
+    void routeToBot(const QString &numberId, const QJsonObject &ev, const QString &text);
+    void sendChannelMessage(const QString &numberId, const QString &chat, const QString &text,
+                            const QString &quote = QString(), const QString &quoteSender = QString(),
+                            const QString &file = QString());
+    void saveConfig();
+    int numberIndex(const QString &id) const;
+    bool updateNumber(const QString &id, const std::function<void(QJsonObject &)> &fn);
+    void setProcState(const QString &id, const QString &state);
+    void emitRevision();
+    void finishNewNumber(const QString &numberId, const QJsonObject &ev);
+    QString normalizePhone(const QString &raw) const;
+    static QString maskPhone(const QString &phone);
+
     QString m_platform;
     QString m_name;
-    int m_revision = 0;
     bool m_present = false;
+    int m_revision = 0;
     QJsonObject m_config;
+    QString m_configPath;
+    BotsViewModel *m_bots = nullptr;
+    QHash<QString, Proc *> m_procs;
+    QHash<QString, QString> m_procStates;
+    QHash<QString, int> m_nextIds;
+    QHash<QString, QHash<int, std::function<void(const QJsonObject &)>>> m_callbacks;
+    QHash<QString, QByteArray> m_bufs;
+    QVariantMap m_link;
+    QString m_linkNumberId;
+    bool m_linkNew = false;
+    QHash<QString, QVariantMap> m_chatLinks;
+    QHash<QString, AcpClient *> m_chatAgents;
+    QHash<QString, QString> m_chatChunks;
+    QHash<QString, QString> m_chatBotId;
+    PendingContact m_pendingContact;
+    int m_orchTicket = -1;
+    QString m_orchAgent, m_orchModel, m_orchEffort;
+    bool m_started = false;
 };
 
 } // namespace zabot

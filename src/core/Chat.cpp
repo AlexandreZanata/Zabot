@@ -694,17 +694,10 @@ void ChatViewModel::recomputePinned()
 
 void ChatViewModel::openBot(const QString &botId)
 {
-    teardownClient();
     m_botId = botId;
     m_topicId.clear();
     m_newFrom.clear();
     m_openTabs.clear();
-    m_busy = false;
-    m_activity.clear();
-    m_activityText.clear();
-    m_failure.clear();
-    m_partial.clear();
-    m_partialBlocks.clear();
     loadLocal();
     loadTopicsFromDb();
     if (!m_allTopics.isEmpty()) {
@@ -712,27 +705,30 @@ void ChatViewModel::openBot(const QString &botId)
         m_openTabs << m_topicId;
     }
     loadMessagesForTopic();
+    syncFromSession();
     emit topicChanged();
     emit topicsChanged();
     emit tabsChanged();
     emit newFromChanged();
-    emit statusChanged();
     emit partialChanged();
+    emit statusChanged();
 }
 
 void ChatViewModel::closeBot()
 {
-    teardownClient();
     m_botId.clear();
     m_topicId.clear();
     m_allTopics.clear();
     m_openTabs.clear();
     m_messages->setRows({});
     m_pinned.clear();
+    syncFromSession();
     emit topicChanged();
     emit topicsChanged();
     emit tabsChanged();
     emit pinnedChanged();
+    emit partialChanged();
+    emit statusChanged();
 }
 
 void ChatViewModel::newTopic()
@@ -763,10 +759,12 @@ void ChatViewModel::newTopic()
     dbEnsureTopic(id, m_botId, QStringLiteral("Nova conversa"), ms);
     m_newFrom.clear();
     loadMessagesForTopic();
+    syncFromSession();
     emit topicChanged();
     emit topicsChanged();
     emit tabsChanged();
     emit newFromChanged();
+    emit partialChanged();
     emit statusChanged();
 }
 
@@ -784,15 +782,15 @@ void ChatViewModel::selectTopic(const QString &id)
         if (t.value("id").toString() == id) { found = true; break; }
     if (!found)
         return;
-    if (m_acp && m_acpPromptActive)
-        teardownClient();
     m_topicId = id;
     if (!m_openTabs.contains(id))
         m_openTabs << id;
     loadMessagesForTopic();
+    syncFromSession();
     emit topicChanged();
     emit tabsChanged();
     emit pinnedChanged();
+    emit partialChanged();
     emit statusChanged();
 }
 
@@ -805,6 +803,37 @@ void ChatViewModel::closeTab(const QString &id)
     if (m_topicId == id && !m_openTabs.isEmpty())
         selectTopic(m_openTabs.first());
     emit tabsChanged();
+}
+
+void ChatViewModel::syncFromSession()
+{
+    const QString key = m_botId + "|" + m_topicId;
+    ChatSession *s = m_sessions.value(key);
+    if (s) {
+        m_acpPromptActive = s->promptActive;
+        m_busy = s->busy;
+        m_partial = s->partial;
+        m_partialBlocks = m_markdown->blocks(m_partial);
+        m_tools = s->tools;
+        m_activity = s->activity;
+        m_activityText = s->activityText;
+        m_failure = s->failure;
+        m_currentTool = s->currentTool;
+        m_turnStarted = s->turnStarted;
+        m_cardOpen = s->cardOpen;
+    } else {
+        m_acpPromptActive = false;
+        m_busy = false;
+        m_partial.clear();
+        m_partialBlocks.clear();
+        m_tools.clear();
+        m_activity.clear();
+        m_activityText.clear();
+        m_failure.clear();
+        m_currentTool.clear();
+        m_turnStarted = 0;
+        m_cardOpen = false;
+    }
 }
 
 void ChatViewModel::setShown(bool shown)
@@ -882,6 +911,18 @@ void ChatViewModel::sendWithFiles(const QString &text, const QVariantList &files
     startAgentTurn(text, mentions, files);
 }
 
+void ChatViewModel::persistMessageRow(const QVariantMap &row, const QString &botId, const QString &topicId)
+{
+    Q_UNUSED(botId);
+    QJsonObject messagesObj = m_local.value("messages").toObject();
+    QJsonArray arr = messagesObj.value(topicId).toArray();
+    arr.append(rowToLocalJson(row));
+    messagesObj.insert(topicId, arr);
+    m_local.insert("messages", messagesObj);
+    saveLocal();
+    dbSaveMessage(row, topicId);
+}
+
 void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &mentions, const QVariantList &files)
 {
     if (text.trimmed().isEmpty() || m_botId.isEmpty())
@@ -893,6 +934,9 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
     }
     const qint64 ms = nowMs();
     const QString id = newMessageId();
+    const QString botId = m_botId;
+    const QString topicId = m_topicId;
+    const QString key = botId + "|" + topicId;
 
     // Rename a brand-new topic after its first message.
     for (QVariantMap &t : m_allTopics) {
@@ -945,41 +989,44 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
         QString topicTitle = QStringLiteral("Nova conversa");
         for (const QVariantMap &t : m_allTopics)
             if (t.value("id").toString() == m_topicId) { topicTitle = t.value("title").toString(); break; }
-        dbEnsureTopic(m_topicId, m_botId, topicTitle, ms);
-        dbUpdateTopicTitle(m_topicId, topicTitle, ms);
-        dbSaveMessage(row, m_topicId);
+        dbEnsureTopic(topicId, botId, topicTitle, ms);
+        dbUpdateTopicTitle(topicId, topicTitle, ms);
+        dbSaveMessage(row, topicId);
     }
     if (m_bots)
-        m_bots->noteLocalMessage(m_botId, text, ms, false);
+        m_bots->noteLocalMessage(botId, text, ms, false);
 
     QJsonObject messagesObj = m_local.value("messages").toObject();
-    QJsonArray arr = messagesObj.value(m_topicId).toArray();
+    QJsonArray arr = messagesObj.value(topicId).toArray();
     arr.append(rowToLocalJson(row));
-    messagesObj.insert(m_topicId, arr);
+    messagesObj.insert(topicId, arr);
     m_local.insert("messages", messagesObj);
     saveLocal();
 
-    const bool sameSession = m_acp && m_acpBot == m_botId && m_acpTopic == m_topicId && m_acp->isRunning();
-    if (!sameSession) {
-        if (m_acp) {
-            m_acp->disconnect(this);
-            if (m_acp->isPromptActive())
-                m_acp->cancel();
-            m_acp->stopProcess();
-            m_acp->deleteLater();
-            m_acp = nullptr;
+    ChatSession *s = m_sessions.value(key);
+    if (!s) {
+        s = new ChatSession;
+        s->botId = botId;
+        s->topicId = topicId;
+        m_sessions.insert(key, s);
+    }
+    const bool needClient = !s->client || !s->client->isRunning();
+    if (needClient) {
+        if (s->client) {
+            s->client->disconnect(this);
+            if (s->client->isPromptActive())
+                s->client->cancel();
+            s->client->stopProcess();
+            s->client->deleteLater();
+            s->client = nullptr;
         }
-        m_permissions.clear();
-        m_acpBot = m_botId;
-        m_acpTopic = m_topicId;
-
-        const QVariantMap bot = m_bots ? m_bots->bot(m_botId) : QVariantMap();
+        const QVariantMap bot = m_bots ? m_bots->bot(botId) : QVariantMap();
         const QString agent = bot.value("agent").toString();
-        const QVariantMap launch = m_bots ? m_bots->launchFor(agent, m_botId) : QVariantMap();
+        const QVariantMap launch = m_bots ? m_bots->launchFor(agent, botId) : QVariantMap();
         const QString program = launch.value("program").toString();
         if (program.isEmpty()) {
-            finalizeAgentTurn(QStringLiteral("error"),
-                              QStringLiteral("O agente %1 não está instalado neste computador.").arg(agent));
+            finalizeSessionTurn(key, QStringLiteral("error"),
+                                QStringLiteral("O agente %1 não está instalado neste computador.").arg(agent));
             return;
         }
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -994,37 +1041,47 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
         QDir().mkpath(cwd);
         const QString logDir = dataDir() + "/logs";
         QDir().mkpath(logDir);
-        const QString logPath = logDir + "/clone-acp-" + m_botId + ".log";
+        const QString logPath = logDir + "/clone-acp-" + botId + ".log";
 
         AcpClient *client = new AcpClient(this);
-        m_acp = client;
-        connect(client, &AcpClient::chunk, this, &ChatViewModel::onAcpChunk);
-        connect(client, &AcpClient::thought, this, &ChatViewModel::onAcpThought);
-        connect(client, &AcpClient::toolCall, this, &ChatViewModel::onAcpToolCall);
-        connect(client, &AcpClient::toolUpdate, this, &ChatViewModel::onAcpToolUpdate);
-        connect(client, &AcpClient::permissionRequested, this, &ChatViewModel::onAcpPermission);
-        connect(client, &AcpClient::promptFinished, this, &ChatViewModel::onAcpFinished);
-        connect(client, &AcpClient::failed, this, &ChatViewModel::onAcpFailed);
-        connect(client, &AcpClient::sessionReady, this, [this, agent](const QString &sid) {
+        s->client = client;
+        connect(client, &AcpClient::chunk, this, [this, key](const QString &chunk) { onSessionChunk(key, chunk); });
+        connect(client, &AcpClient::thought, this, [this, key](const QString &thought) { onSessionThought(key, thought); });
+        connect(client, &AcpClient::toolCall, this, [this, key](const QVariantMap &tool) { onSessionToolCall(key, tool); });
+        connect(client, &AcpClient::toolUpdate, this, [this, key](const QVariantMap &tool) { onSessionToolUpdate(key, tool); });
+        connect(client, &AcpClient::permissionRequested, this, [this, key](qint64 requestId, const QVariantMap &request) {
+            onSessionPermission(key, requestId, request);
+        });
+        connect(client, &AcpClient::promptFinished, this, [this, key](const QString &stopReason) {
+            finalizeSessionTurn(key, stopReason);
+        });
+        connect(client, &AcpClient::failed, this, [this, key](const QString &message) {
+            finalizeSessionTurn(key, QStringLiteral("error"), message);
+        });
+        connect(client, &AcpClient::sessionReady, this, [this, key, agent](const QString &sid) {
+            ChatSession *cs = m_sessions.value(key);
+            if (!cs)
+                return;
             QJsonObject sessions = m_local.value("sessions").toObject();
             QJsonObject so;
             so.insert("agent", agent);
             so.insert("sessionId", sid);
-            sessions.insert(m_topicId, so);
+            sessions.insert(cs->topicId, so);
             m_local.insert("sessions", sessions);
             saveLocal();
         });
 
         QString mode = QStringLiteral("default");
-        QString approvalsMode = bot.value("approvalsMode").toString(); if (approvalsMode.isEmpty()) approvalsMode = QStringLiteral("ask");
+        QString approvalsMode = bot.value("approvalsMode").toString();
+        if (approvalsMode.isEmpty()) approvalsMode = QStringLiteral("ask");
         if (approvalsMode == QLatin1String("auto") || approvalsMode == QLatin1String("allow"))
             mode = QStringLiteral("auto");
         QJsonArray mcpServers;
         if (m_connectors)
-            mcpServers = QJsonArray::fromVariantList(m_connectors->mcpServersFor(m_botId));
+            mcpServers = QJsonArray::fromVariantList(m_connectors->mcpServersFor(botId));
         QString systemPrompt;
         {
-            QString bname = bot.value("name").toString(); if (bname.isEmpty()) bname = m_botId;
+            QString bname = bot.value("name").toString(); if (bname.isEmpty()) bname = botId;
             const QString btitle = bot.value("title").toString();
             const QString binstruction = bot.value("instruction").toString();
             systemPrompt = QStringLiteral("Você é o bot \"%1\"%2.\n\n## Função\n%3\n\n## O que você sabe\n")
@@ -1035,12 +1092,12 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
                 systemPrompt += QStringLiteral("- Apresentação: %1\n").arg(btitle);
             QString ins;
             if (m_knowledge)
-                ins = m_knowledge->instructions(m_botId);
+                ins = m_knowledge->instructions(botId);
             if (!ins.trimmed().isEmpty())
                 systemPrompt += QStringLiteral("- Instruções:\n%1\n").arg(ins);
             QStringList routineNames;
             if (m_routines) {
-                for (const QVariant &rv : m_routines->forBot(m_botId))
+                for (const QVariant &rv : m_routines->forBot(botId))
                     routineNames << rv.toMap().value("title").toString();
             }
             systemPrompt += QStringLiteral("- Rotinas: %1\n").arg(routineNames.isEmpty() ? QStringLiteral("nenhuma") : routineNames.join(", "));
@@ -1059,7 +1116,7 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
                          bot.value("timezone").toString().isEmpty() ? QStringLiteral("UTC") : bot.value("timezone").toString());
         }
         QString resumeId;
-        const QJsonObject savedSession = m_local.value("sessions").toObject().value(m_topicId).toObject();
+        const QJsonObject savedSession = m_local.value("sessions").toObject().value(topicId).toObject();
         if (savedSession.value("agent").toString() == agent)
             resumeId = savedSession.value("sessionId").toString();
         client->connectSession(cwd, bot.value("model").toString(), bot.value("effort").toString(), mode,
@@ -1067,20 +1124,22 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
         client->start(program, launch.value("args").toStringList(), cwd, env, logPath);
     }
 
-    m_busy = true;
-    m_activity = QStringLiteral("thinking");
-    m_activityText = QStringLiteral("Pensando no assunto…");
-    m_turnStarted = double(nowMs());
-    m_failure.clear();
-    m_partial.clear();
-    m_partialBlocks.clear();
-    m_tools.clear();
-    m_currentTool.clear();
-    m_cardOpen = m_approvals && !m_approvals->pending().isEmpty();
-    m_acpPromptActive = true;
-    emit statusChanged();
-    emit partialChanged();
-    updateContextMetrics();
+    s = m_sessions.value(key);
+    if (!s)
+        return;
+    s->busy = true;
+    s->promptActive = true;
+    s->partial.clear();
+    s->tools.clear();
+    s->activity = QStringLiteral("thinking");
+    s->activityText = QStringLiteral("Pensando no assunto…");
+    s->turnStarted = double(nowMs());
+    s->failure.clear();
+    s->currentTool.clear();
+    bool pendingHere = false;
+    for (const PendingPermission &pp : m_permissions)
+        if (pp.key == key) { pendingHere = true; break; }
+    s->cardOpen = pendingHere;
 
     QJsonArray blocks;
     QJsonObject tb;
@@ -1096,10 +1155,6 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
             continue;
         if (!path.startsWith('/'))
             path = cwdPath() + "/" + path;
-        QJsonObject rl;
-        rl.insert("type", "resource_link");
-        rl.insert("uri", QUrl::fromLocalFile(path).toString());
-        rl.insert("name", fm.value("name", QFileInfo(path).fileName()).toString());
         if (fm.value("image").toBool()) {
             QFile f(path);
             if (f.open(QIODevice::ReadOnly)) {
@@ -1115,27 +1170,77 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
                 blocks.append(ib);
             }
         } else {
+            QJsonObject rl;
+            rl.insert("type", "resource_link");
+            rl.insert("uri", QUrl::fromLocalFile(path).toString());
+            rl.insert("name", fm.value("name", QFileInfo(path).fileName()).toString());
             blocks.append(rl);
         }
     }
-    if (m_acp)
-        m_acp->prompt(blocks);
+    if (s->client)
+        s->client->prompt(blocks);
     else
-        finalizeAgentTurn(QStringLiteral("error"), QStringLiteral("Falha ao iniciar o agente."));
+        finalizeSessionTurn(key, QStringLiteral("error"), QStringLiteral("Falha ao iniciar o agente."));
+    if (key == m_botId + "|" + m_topicId) {
+        syncFromSession();
+        emit statusChanged();
+        emit partialChanged();
+        updateContextMetrics();
+    }
 }
 
 void ChatViewModel::stop()
 {
-    if (!m_acp || !m_acpPromptActive) {
-        if (m_busy) {
-            m_busy = false;
-            m_activity.clear();
-            m_activityText.clear();
-            emit statusChanged();
-        }
+    ChatSession *s = m_sessions.value(m_botId + "|" + m_topicId);
+    if (!s)
+        return;
+    if (s->client && s->promptActive) {
+        s->client->cancel();
         return;
     }
-    m_acp->cancel();
+    if (s->busy) {
+        s->busy = false;
+        s->activity.clear();
+        s->activityText.clear();
+        if (s == m_sessions.value(m_botId + "|" + m_topicId)) {
+            syncFromSession();
+            emit statusChanged();
+        }
+    }
+}
+
+void ChatViewModel::stopTopic(const QString &topicId)
+{
+    for (ChatSession *s : m_sessions) {
+        if (s->topicId == topicId && s->client && s->promptActive) {
+            s->client->cancel();
+        }
+    }
+}
+
+QVariantList ChatViewModel::activeSessions() const
+{
+    QVariantList out;
+    for (ChatSession *s : m_sessions) {
+        if (!s || !s->busy)
+            continue;
+        QVariantMap m;
+        m.insert("botId", s->botId);
+        m.insert("topicId", s->topicId);
+        m.insert("title", s->botId);
+        for (const QVariantMap &t : m_allTopics) {
+            if (t.value("id").toString() == s->topicId) {
+                m.insert("title", t.value("title").toString());
+                break;
+            }
+        }
+        m.insert("activity", s->activity);
+        m.insert("waiting", s->cardOpen || s->activity == QLatin1String("awaiting_approval"));
+        m.insert("since", s->turnStarted);
+        m.insert("tool", s->currentTool);
+        out << m;
+    }
+    return out;
 }
 
 void ChatViewModel::answer(const QString &messageId, int index)
@@ -1326,14 +1431,14 @@ QString ChatViewModel::draft() const
 
 void ChatViewModel::compactNow()
 {
-    if (m_busy)
+    ChatSession *s = m_sessions.value(m_botId + "|" + m_topicId);
+    if (s && (s->busy || s->promptActive))
         return;
-    // Start a fresh agent session for this topic, dropping the stored resume id.
-    if (m_acp) {
-        m_acp->disconnect(this);
-        m_acp->stopProcess();
-        m_acp->deleteLater();
-        m_acp = nullptr;
+    if (s && s->client) {
+        s->client->disconnect(this);
+        s->client->stopProcess();
+        s->client->deleteLater();
+        s->client = nullptr;
     }
     QJsonObject sessions = m_local.value("sessions").toObject();
     sessions.remove(m_topicId);
@@ -1344,103 +1449,113 @@ void ChatViewModel::compactNow()
     emit statusChanged();
 }
 
+ChatViewModel::~ChatViewModel()
+{
+    const auto sessions = m_sessions;
+    for (ChatSession *s : sessions) {
+        if (!s)
+            continue;
+        if (s->client) {
+            s->client->disconnect(this);
+            if (s->client->isPromptActive())
+                s->client->cancel();
+            s->client->stopProcess();
+        }
+        delete s;
+    }
+    m_sessions.clear();
+}
+
 QString ChatViewModel::cwdPath() const
 {
     return m_bots ? m_bots->workdirPath(m_botId) : QString();
 }
 
-void ChatViewModel::teardownClient()
+void ChatViewModel::onSessionChunk(const QString &key, const QString &text)
 {
-    if (m_acp) {
-        m_acp->disconnect(this);
-        if (m_acp->isPromptActive())
-            m_acp->cancel();
-        m_acp->stopProcess();
-        m_acp->deleteLater();
-        m_acp = nullptr;
-    }
-    m_acpBot.clear();
-    m_acpTopic.clear();
-    m_acpPromptActive = false;
-    m_permissions.clear();
-    m_partial.clear();
-    m_partialBlocks.clear();
-    m_tools.clear();
-    m_busy = false;
-    m_activity.clear();
-    m_activityText.clear();
-    m_failure.clear();
-    m_currentTool.clear();
-    m_turnStarted = 0;
-    m_cardOpen = false;
-}
-
-void ChatViewModel::onAcpChunk(const QString &text)
-{
-    if (!m_acpPromptActive)
+    ChatSession *s = m_sessions.value(key);
+    if (!s || !s->promptActive)
         return;
-    m_partial += text;
-    m_partialBlocks = m_markdown->blocks(m_partial);
-    emit partialChanged();
+    s->partial += text;
+    if (key == m_botId + "|" + m_topicId) {
+        m_partial = s->partial;
+        m_partialBlocks = m_markdown->blocks(m_partial);
+        emit partialChanged();
+    }
 }
 
-void ChatViewModel::onAcpThought(const QString &text)
+void ChatViewModel::onSessionThought(const QString &key, const QString &text)
 {
     Q_UNUSED(text);
-    if (!m_acpPromptActive)
+    ChatSession *s = m_sessions.value(key);
+    if (!s || !s->promptActive)
         return;
-    if (m_activity != QLatin1String("awaiting_approval")) {
-        m_activityText = QStringLiteral("Pensando no assunto…");
-        emit statusChanged();
+    if (s->activity != QLatin1String("awaiting_approval")) {
+        s->activityText = QStringLiteral("Pensando no assunto…");
+        if (key == m_botId + "|" + m_topicId) {
+            m_activityText = s->activityText;
+            emit statusChanged();
+        }
     }
 }
 
-void ChatViewModel::onAcpToolCall(const QVariantMap &tool)
+void ChatViewModel::onSessionToolCall(const QString &key, const QVariantMap &tool)
 {
-    if (!m_acpPromptActive)
+    ChatSession *s = m_sessions.value(key);
+    if (!s || !s->promptActive)
         return;
     const QString id = tool.value("id").toString();
     bool found = false;
-    for (int i = 0; i < m_tools.size(); ++i) {
-        if (m_tools.at(i).toMap().value("id").toString() == id) {
-            QVariantMap merged = m_tools.at(i).toMap();
+    for (int i = 0; i < s->tools.size(); ++i) {
+        if (s->tools.at(i).toMap().value("id").toString() == id) {
+            QVariantMap merged = s->tools.at(i).toMap();
             for (auto it = tool.begin(); it != tool.end(); ++it)
                 if (it.value().isValid() && !it.value().isNull())
                     merged.insert(it.key(), it.value());
-            m_tools[i] = merged;
+            s->tools[i] = merged;
             found = true;
             break;
         }
     }
     if (!found)
-        m_tools.append(tool);
-    m_currentTool = tool.value("title").toString();
-    if (m_activity != QLatin1String("awaiting_approval"))
-        m_activityText = QStringLiteral("Usando ferramentas…");
-    emit statusChanged();
+        s->tools.append(tool);
+    s->currentTool = tool.value("title").toString();
+    if (s->activity != QLatin1String("awaiting_approval"))
+        s->activityText = QStringLiteral("Usando ferramentas…");
+    if (key == m_botId + "|" + m_topicId) {
+        m_tools = s->tools;
+        m_currentTool = s->currentTool;
+        m_activityText = s->activityText;
+        emit statusChanged();
+    }
 }
 
-void ChatViewModel::onAcpToolUpdate(const QVariantMap &tool)
+void ChatViewModel::onSessionToolUpdate(const QString &key, const QVariantMap &tool)
 {
-    if (!m_acpPromptActive)
+    ChatSession *s = m_sessions.value(key);
+    if (!s || !s->promptActive)
         return;
     const QString id = tool.value("id").toString();
-    for (int i = 0; i < m_tools.size(); ++i) {
-        if (m_tools.at(i).toMap().value("id").toString() == id) {
-            QVariantMap merged = m_tools.at(i).toMap();
+    for (int i = 0; i < s->tools.size(); ++i) {
+        if (s->tools.at(i).toMap().value("id").toString() == id) {
+            QVariantMap merged = s->tools.at(i).toMap();
             for (auto it = tool.begin(); it != tool.end(); ++it)
                 if (it.value().isValid() && !it.value().isNull())
                     merged.insert(it.key(), it.value());
-            m_tools[i] = merged;
+            s->tools[i] = merged;
             break;
         }
     }
-    emit statusChanged();
+    if (key == m_botId + "|" + m_topicId) {
+        m_tools = s->tools;
+        emit statusChanged();
+    }
 }
 
-void ChatViewModel::onAcpPermission(qint64 requestId, const QVariantMap &request)
+void ChatViewModel::onSessionPermission(const QString &key, qint64 requestId, const QVariantMap &request)
 {
-    if (!m_approvals || !m_acp)
+    ChatSession *s = m_sessions.value(key);
+    if (!m_approvals || !s || !s->client)
         return;
     const QVariantMap toolCall = request.value("toolCall").toMap();
     const QVariantList options = request.value("options").toList();
@@ -1464,7 +1579,7 @@ void ChatViewModel::onAcpPermission(qint64 requestId, const QVariantMap &request
     }
     QString topicTitle;
     for (const QVariantMap &t : m_allTopics) {
-        if (t.value("id").toString() == m_topicId) {
+        if (t.value("id").toString() == s->topicId) {
             topicTitle = t.value("title").toString();
             break;
         }
@@ -1472,8 +1587,8 @@ void ChatViewModel::onAcpPermission(qint64 requestId, const QVariantMap &request
     QVariantMap approval;
     approval.insert("id", approvalId);
     approval.insert("approvalId", approvalId);
-    approval.insert("bot", m_botId);
-    approval.insert("topic", m_topicId);
+    approval.insert("bot", s->botId);
+    approval.insert("topic", s->topicId);
     approval.insert("topicTitle", topicTitle);
     approval.insert("title", title);
     approval.insert("target", target);
@@ -1481,15 +1596,19 @@ void ChatViewModel::onAcpPermission(qint64 requestId, const QVariantMap &request
     approval.insert("irreversible", false);
     approval.insert("scopes", QVariantList());
     PendingPermission p;
-    p.client = m_acp;
+    p.client = s->client;
     p.requestId = requestId;
     p.options = options;
+    p.key = key;
     m_permissions.insert(approvalId, p);
     m_approvals->addPending(approval);
-    m_cardOpen = true;
-    m_activity = QStringLiteral("awaiting_approval");
-    m_activityText = QStringLiteral("Aguardando sua aprovação");
-    emit statusChanged();
+    s->cardOpen = true;
+    s->activity = QStringLiteral("awaiting_approval");
+    s->activityText = QStringLiteral("Aguardando sua aprovação");
+    if (key == m_botId + "|" + m_topicId) {
+        syncFromSession();
+        emit statusChanged();
+    }
 }
 
 void ChatViewModel::onApprovalApproved(const QString &id, const QString &scope)
@@ -1519,12 +1638,21 @@ void ChatViewModel::onApprovalApproved(const QString &id, const QString &scope)
         optionId = p.options.first().toMap().value("optionId").toString();
     if (p.client)
         p.client->replyPermission(p.requestId, optionId, false);
-    m_cardOpen = m_approvals && !m_approvals->pending().isEmpty();
-    if (!m_cardOpen && m_acpPromptActive) {
-        m_activity = QStringLiteral("in_turn");
-        m_activityText = QStringLiteral("Pensando no assunto…");
+    ChatSession *s = m_sessions.value(p.key);
+    if (s) {
+        bool pendingHere = false;
+        for (const PendingPermission &pp : m_permissions)
+            if (pp.key == p.key) { pendingHere = true; break; }
+        s->cardOpen = pendingHere;
+        if (!pendingHere && s->promptActive) {
+            s->activity = QStringLiteral("in_turn");
+            s->activityText = QStringLiteral("Pensando no assunto…");
+        }
+        if (p.key == m_botId + "|" + m_topicId) {
+            syncFromSession();
+            emit statusChanged();
+        }
     }
-    emit statusChanged();
 }
 
 void ChatViewModel::onApprovalDenied(const QString &id)
@@ -1555,67 +1683,70 @@ void ChatViewModel::onApprovalDenied(const QString &id)
         else
             p.client->replyPermission(p.requestId, optionId, false);
     }
-    m_cardOpen = m_approvals && !m_approvals->pending().isEmpty();
-    if (!m_cardOpen && m_acpPromptActive) {
-        m_activity = QStringLiteral("in_turn");
-        m_activityText = QStringLiteral("Pensando no assunto…");
+    ChatSession *s = m_sessions.value(p.key);
+    if (s) {
+        bool pendingHere = false;
+        for (const PendingPermission &pp : m_permissions)
+            if (pp.key == p.key) { pendingHere = true; break; }
+        s->cardOpen = pendingHere;
+        if (!pendingHere && s->promptActive) {
+            s->activity = QStringLiteral("in_turn");
+            s->activityText = QStringLiteral("Pensando no assunto…");
+        }
+        if (p.key == m_botId + "|" + m_topicId) {
+            syncFromSession();
+            emit statusChanged();
+        }
     }
-    emit statusChanged();
 }
 
-void ChatViewModel::onAcpFinished(const QString &stopReason)
-{
-    finalizeAgentTurn(stopReason);
-}
-
-void ChatViewModel::onAcpFailed(const QString &message)
-{
-    finalizeAgentTurn(QStringLiteral("error"), message);
-}
-
-void ChatViewModel::finalizeAgentTurn(const QString &stopReason, const QString &failureMessage)
+void ChatViewModel::finalizeSessionTurn(const QString &key, const QString &stopReason, const QString &failureMessage)
 {
     Q_UNUSED(stopReason);
-    m_acpPromptActive = false;
-    m_busy = false;
-    m_turnStarted = 0;
-    m_activityText.clear();
-    m_currentTool.clear();
-    const QString text = m_partial;
-    const QVariantList tools = m_tools;
-    m_partial.clear();
-    m_partialBlocks.clear();
-    m_tools.clear();
+    ChatSession *s = m_sessions.value(key);
+    if (!s)
+        return;
+    s->promptActive = false;
+    s->busy = false;
+    s->turnStarted = 0;
+    s->activityText.clear();
+    s->currentTool.clear();
+    const QString text = s->partial;
+    const QVariantList tools = s->tools;
+    s->partial.clear();
+    s->tools.clear();
     if (!failureMessage.isEmpty()) {
-        m_activity = QStringLiteral("failed");
-        m_failure = failureMessage;
+        s->activity = QStringLiteral("failed");
+        s->failure = failureMessage;
     } else {
-        m_activity = QStringLiteral("idle");
-        m_failure.clear();
+        s->activity = QStringLiteral("idle");
+        s->failure.clear();
         if (!text.trimmed().isEmpty() || !tools.isEmpty()) {
             const qint64 ms = nowMs();
             const QString mid = newMessageId();
             QVariantMap row = makeMessage(mid, QStringLiteral("bot"), text, ms);
             row.insert("tools", tools);
             row.insert("blocks", m_markdown->blocks(text));
-            m_messages->appendRow(row);
-            dbSaveMessage(row, m_topicId);
-            QJsonObject messagesObj = m_local.value("messages").toObject();
-            QJsonArray arr = messagesObj.value(m_topicId).toArray();
-            arr.append(rowToLocalJson(row));
-            messagesObj.insert(m_topicId, arr);
-            m_local.insert("messages", messagesObj);
-            saveLocal();
+            const bool isCurrentTopic = key == m_botId + "|" + m_topicId;
+            if (isCurrentTopic)
+                m_messages->appendRow(row);
+            persistMessageRow(row, s->botId, s->topicId);
             if (m_bots) {
-                const bool isCurrent = m_bots->current() == m_botId;
-                m_bots->noteLocalMessage(m_botId, text, ms, !isCurrent);
+                const bool isCurrent = isCurrentTopic && m_bots->current() == s->botId;
+                m_bots->noteLocalMessage(s->botId, text, ms, !isCurrent);
             }
         }
     }
-    m_cardOpen = m_approvals && !m_approvals->pending().isEmpty();
-    updateContextMetrics();
-    emit partialChanged();
-    emit statusChanged();
+    bool pendingHere = false;
+    for (const PendingPermission &pp : m_permissions)
+        if (pp.key == key) { pendingHere = true; break; }
+    s->cardOpen = pendingHere;
+    if (key == m_botId + "|" + m_topicId) {
+        syncFromSession();
+        updateContextMetrics();
+        emit partialChanged();
+        emit statusChanged();
+    }
 }
 
 // ===========================================================================

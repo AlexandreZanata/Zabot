@@ -98,28 +98,41 @@
   (janelas 5 h/semana/Sonnet/Opus, plano, reset) e contas Codex em
   `chatgpt.com/backend-api/wham/usage` (janela primária/secundária, plano, e-mail);
   faixa "Usado" no rodapé da lista de agentes; demais provedores aparecem com "--".
-- Canais WhatsApp/Telegram/Discord: `present`/`available` refletem os sidecars do pacote e
-  os números existentes em `channels/<canal>.json` são exibidos (estado, nome, telefone);
-  iniciar novos pareamentos/mensagens pelos sidecars ainda não é feito pelo clone.
-- Rotinas com agenda `cron` (5 campos) além dos tipos simples.
+- Canais WhatsApp/Telegram/Discord: protocolo JSON por linha dos sidecars Go do pacote
+  (`{id, op, args}` / eventos / respostas), pareamento por QR ou token/telefone, aprovação e
+  recusa de pareamento, contatos/grupos, envio/edição/reação/digitação/leitura/download,
+  pausar/reconectar/desconectar, orquestrador do canal, link de chat do Telegram e
+  roteamento de mensagens recebidas para o agente ACP com resposta pelo sidecar. Guarda
+  evita subir sidecar junto do app original; números e configurações em
+  `channels/<canal>.json` e `connectors/clone-state.json`.
+- Canais (`Rooms`) avançados: estados `active`/`stopped`/`archived`, turno e dono da tarefa,
+  handoffs com limite (`maxHandoffs`), estados dos membros, resposta citada (`reply`),
+  entradas de mensagem/handoff/mail, lista de arquivos + hash/pasta do canal, menção
+  `@Nome` para escolher o próximo agente, rodízio real entre agentes via ACP e retomada de
+  turno parado.
+- Rotinas com agenda `cron` (5 campos) além dos tipos simples, pré-verificação (`precheck`
+  argv; saída diferente de zero registra `skipped_precheck`) e disparo por evento
+  (`events` = nº de triggers, avaliação de filtros source/kind/equals/contains/match).
+- Turnos em segundo plano: uma sessão ACP por (`botId`, `topicId`) preservando streaming,
+  ferramentas e aprovação ao trocar de tópico/agente; `Activity` lista todos os turnos
+  ativos e permite interromper por tópico; conclusão atualiza mensagens/DB/lista mesmo em
+  tópico não aberto.
+- Uso (`Usage`) do Copilot real via `gh auth token` + `https://api.github.com/copilot_internal/user`
+  (chat, completions, interações premium, plano, reset); Cursor aparece como indisponível
+  porque o token fica criptografado no safe storage do sistema.
+- Atualizador (`Updates.check`): compara a versão instalada com o candidato do APT
+  (`apt-cache policy zabot`, lista oficial `updates.flabot.app/zabot/apt`).
+- `startup.qml` reconstruído (splash com marca e detalhe de carregamento) e exibido por
+  ~120 ms antes da janela principal.
 
 ## Pendências para paridade total
 
-- Sidecars de canais WhatsApp/Telegram/Discord: o clone lê a configuração e mostra os
-  números existentes, mas não fala o protocolo do hub com os binários Go (parear número,
-  receber/enviar mensagens, grupos, canais do Discord/Telegram).
-- `Usage` dos provedores Copilot/Cursor/Gemini/OpenCode aparece como "Uso indisponível"
-  (`--`); Claude e Codex consultam as APIs reais.
-- Execução completa das ferramentas do navegador interno pelo agente (bridge
-  `Browsers` ↔ hub) — o navegador manual funciona; chamadas do agente não são roteadas
-  pelo hub (inexistente no clone).
-- `startup.qml` original (tela de abertura) não estava no bundle extraível.
-- Atualizador APT/rolling back do app (`Updates` apenas informa que o build está em dia).
-- Disparos de rotina por evento (triggers) e pré-verificação (precheck) — a agenda por
-  horário/cron e a execução manual funcionam.
-- Turnos continuam só no tópico aberto: trocar de tópico/agente cancela o turno em
-  andamento (o original mantém o turno rodando em segundo plano).
-- Canais (`Rooms`): mensagens/handoff/mail/arquivos e turnos entre vários agentes são
-  simplificados (dono da tarefa responde; sem rodízio/mail/anexos).
-- Anexos de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
+- Uso (`Usage`) do Cursor: o token em `state.vscdb` usa `cursor-safe-storage:v1:` e exige
+  a chave do keyring do sistema; Gemini/OpenCode não têm fonte de uso no app original.
+- Ferramentas do navegador interno chamadas pelo agente (`browser_navigate`,
+  `browser_snapshot`, `browser_act`, `browser_evaluate`) via hub/MCP-over-ACP — o
+  navegador manual e a ponte `Browsers` funcionam, mas o agente não recebe essas tools.
+- Atualizador APT: o `check` compara com o candidato do APT; baixar/aplicar a atualização
+  com elevação (`pkexec`/`apt-get`) e rolling back ainda não foram exercitados.
+- Canôais de arquivos do agente (`files`/blobs) e pré-visualização de binários grandes
   ficam simplificados.

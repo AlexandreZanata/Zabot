@@ -4,6 +4,7 @@
 #include <QQuickStyle>
 #include <QTimer>
 #include <QUrl>
+#include <QDebug>
 #include <QtWebEngineQuick/QtWebEngineQuick>
 
 #include "core/AppItems.h"
@@ -62,6 +63,15 @@ int main(int argc, char *argv[])
     ChannelViewModel whatsapp("whatsapp", "WhatsApp");
     ChannelViewModel telegram("telegram", "Telegram");
     ChannelViewModel discord("discord", "Discord");
+    whatsapp.setBots(&bots);
+    telegram.setBots(&bots);
+    discord.setBots(&bots);
+    for (ChannelViewModel *ch : { &whatsapp, &telegram, &discord }) {
+        QObject::connect(ch, &ChannelViewModel::messageReceived, &routines,
+                         [&routines](const QString &platform, const QString &, const QJsonObject &ev) {
+            routines.fireEvent(platform, QStringLiteral("message"), ev.toVariantMap());
+        });
+    }
     UpdatesViewModel updates(nullptr, &bots);
 
     QQmlApplicationEngine engine;
@@ -104,9 +114,18 @@ int main(int argc, char *argv[])
     ctx->setContextProperty("Telegram", &telegram);
     ctx->setContextProperty("Discord", &discord);
 
-    engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Zabot/ui/qml/Main.qml")));
-    if (engine.rootObjects().isEmpty())
-        return 1;
+    engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Zabot/ui/qml/startup.qml")));
+    QObject *splash = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
+    bool mainLoaded = false;
+    auto loadMain = [&]() {
+        if (mainLoaded) return;
+        mainLoaded = true;
+        engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Zabot/ui/qml/Main.qml")));
+        if (splash)
+            splash->deleteLater();
+    };
+    QTimer::singleShot(120, &app, loadMain);
+    QTimer::singleShot(400, &app, loadMain); // safety net if the first timer is delayed
 
     // Verification hooks (all optional, environment-driven).
     if (!qEnvironmentVariableIsEmpty("ZABOT_TEST_PROMPT")) {

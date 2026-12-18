@@ -180,7 +180,7 @@ public:
     QString phase() const { return m_phase; }
     bool canApply() const { return false; }
     QString rolledBack() const { return QString(); }
-    bool available() const { return false; }
+    bool available() const { return m_available; }
     QString requirement() const { return QStringLiteral("none"); }
     bool bannerDismissed() const { return m_bannerDismissed; }
     bool restartWhenIdle() const { return false; }
@@ -214,6 +214,7 @@ private:
     QString m_checkedText = QString();
     QString m_notes = QString();
     bool m_bannerDismissed = false;
+    bool m_available = false;
     bool m_autoDownload = true;
     QString m_channel = QStringLiteral("stable");
 };

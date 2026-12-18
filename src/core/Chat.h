@@ -116,6 +116,7 @@ public:
     explicit ChatViewModel(MarkdownSupport *markdown, BotsViewModel *bots, ApprovalsViewModel *approvals,
                            ConnectorsViewModel *connectors, KnowledgeViewModel *knowledge,
                            RoutinesViewModel *routines, QObject *parent = nullptr);
+    ~ChatViewModel() override;
 
     QVariantList topics() const;
     QString topicId() const { return m_topicId; }
@@ -192,6 +193,8 @@ public:
     Q_INVOKABLE QString draft() const;
     Q_INVOKABLE void compactNow();
     Q_INVOKABLE void setCompactAtFromQml(int percent) { setCompactAt(percent); }
+    Q_INVOKABLE QVariantList activeSessions() const;
+    Q_INVOKABLE void stopTopic(const QString &topicId);
 
 signals:
     void failed(const QString &message);
@@ -223,15 +226,14 @@ private:
     void updateContextMetrics();
     QString cwdPath() const;
     void startAgentTurn(const QString &text, const QVariantList &mentions, const QVariantList &files = {});
-    void finalizeAgentTurn(const QString &stopReason, const QString &failureMessage = QString());
-    void teardownClient();
-    void onAcpChunk(const QString &text);
-    void onAcpThought(const QString &text);
-    void onAcpToolCall(const QVariantMap &tool);
-    void onAcpToolUpdate(const QVariantMap &tool);
-    void onAcpFinished(const QString &stopReason);
-    void onAcpFailed(const QString &message);
-    void onAcpPermission(qint64 requestId, const QVariantMap &request);
+    void finalizeSessionTurn(const QString &key, const QString &stopReason, const QString &failureMessage = QString());
+    void syncFromSession();
+    void persistMessageRow(const QVariantMap &row, const QString &botId, const QString &topicId);
+    void onSessionChunk(const QString &key, const QString &text);
+    void onSessionThought(const QString &key, const QString &text);
+    void onSessionToolCall(const QString &key, const QVariantMap &tool);
+    void onSessionToolUpdate(const QString &key, const QVariantMap &tool);
+    void onSessionPermission(const QString &key, qint64 requestId, const QVariantMap &request);
     void onApprovalApproved(const QString &id, const QString &scope);
     void onApprovalDenied(const QString &id);
 
@@ -241,7 +243,22 @@ private:
     ConnectorsViewModel *m_connectors = nullptr;
     KnowledgeViewModel *m_knowledge = nullptr;
     RoutinesViewModel *m_routines = nullptr;
-    AcpClient *m_acp = nullptr;
+    struct ChatSession {
+        QString botId;
+        QString topicId;
+        AcpClient *client = nullptr;
+        bool promptActive = false;
+        bool busy = false;
+        QString partial;
+        QVariantList tools;
+        QString activity;
+        QString activityText;
+        QString failure;
+        QString currentTool;
+        double turnStarted = 0;
+        bool cardOpen = false;
+    };
+    QHash<QString, ChatSession *> m_sessions;
     QString m_acpBot;
     QString m_acpTopic;
     bool m_acpPromptActive = false;
@@ -249,6 +266,7 @@ private:
         AcpClient *client = nullptr;
         qint64 requestId = 0;
         QVariantList options;
+        QString key;
     };
     QHash<QString, PendingPermission> m_permissions;
     MessagesModel *m_messages = nullptr;

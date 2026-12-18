@@ -444,14 +444,65 @@ void UpdatesViewModel::setChannel(const QString &v)
 void UpdatesViewModel::restart(bool) { emit failed(QStringLiteral("Atualização automática não está disponível neste build.")); }
 void UpdatesViewModel::dismissBanner() { if (!m_bannerDismissed) { m_bannerDismissed = true; emit changed(); } }
 void UpdatesViewModel::download() {}
+static QList<int> versionNumbers(const QString &v)
+{
+    QList<int> parts;
+    const QString core = v.section('-', 0, 0);
+    for (const QString &p : core.split('.'))
+        parts << p.toInt();
+    while (parts.size() < 3)
+        parts << 0;
+    return parts;
+}
+
+static bool versionGreater(const QString &a, const QString &b)
+{
+    const QList<int> va = versionNumbers(a);
+    const QList<int> vb = versionNumbers(b);
+    for (int i = 0; i < qMax(va.size(), vb.size()); ++i) {
+        const int x = va.value(i, 0);
+        const int y = vb.value(i, 0);
+        if (x != y)
+            return x > y;
+    }
+    return false;
+}
+
 void UpdatesViewModel::check()
 {
+    if (m_phase == QLatin1String("checking") || m_phase == QLatin1String("downloading") || m_phase == QLatin1String("applying"))
+        return;
     m_phase = QStringLiteral("checking");
+    m_detail = QStringLiteral("Procurando atualizações…");
     emit changed();
-    QTimer::singleShot(300, this, [this]() {
-        m_phase = QStringLiteral("up_to_date");
+    QTimer::singleShot(120, this, [this]() {
+        QString candidate, installed;
+        QProcess proc;
+        proc.start(QStringLiteral("apt-cache"), { QStringLiteral("policy"), QStringLiteral("zabot") });
+        if (proc.waitForFinished(2500) && proc.exitCode() == 0) {
+            const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            for (const QString &line : out.split('\n')) {
+                const QString t = line.trimmed();
+                if (t.startsWith(QLatin1String("Candidate:")))
+                    candidate = t.mid(10).trimmed();
+                else if (t.startsWith(QLatin1String("Installed:")))
+                    installed = t.mid(10).trimmed();
+            }
+        }
         m_checkedText = QStringLiteral("Verificado agora");
-        m_detail = QStringLiteral("Você está na versão mais recente.");
+        if (!candidate.isEmpty() && candidate != QLatin1String("(none)") && versionGreater(candidate, current())) {
+            m_latest = candidate.section('-', 0, 0);
+            m_available = true;
+            m_phase = QStringLiteral("available");
+            m_detail = QStringLiteral("A versão %1 está disponível.").arg(m_latest);
+        } else {
+            m_latest = current();
+            m_available = false;
+            m_phase = QStringLiteral("up_to_date");
+            m_detail = QStringLiteral("Você está na versão mais recente.");
+            if (installed.isEmpty() && candidate.isEmpty())
+                m_detail = QStringLiteral("Este build não atualiza sozinho.");
+        }
         emit changed();
     });
 }

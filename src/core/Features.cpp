@@ -21,6 +21,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QUrl>
+#include <QThread>
 #include <QRegularExpression>
 #include <QQuickItem>
 #include <QTcpServer>
@@ -1614,6 +1615,7 @@ QVariantList RoutinesViewModel::forBot(const QString &botId) const
                  ? m_next.value(key).toString("dd/MM HH:mm") : QString());
         m.insert("last", last.value("when"));
         m.insert("lastState", last.value("state"));
+        m.insert("events", o.value("triggers").toArray().size());
         m.insert("botId", botId);
         out << m;
     }
@@ -1960,6 +1962,45 @@ void RoutinesViewModel::startRun(const QString &botId, const QString &routineId,
     const QString program = launch.value("program").toString();
     const qint64 started = nowMs();
     const QString runId = "run_" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    // Pre-check command: runs before the agent; a non-zero exit skips the run.
+    const QJsonValue precheckVal = ro.value("precheck");
+    if (precheckVal.isObject()) {
+        const QJsonObject pre = precheckVal.toObject();
+        const QJsonArray argv = pre.value("argv").toArray();
+        if (!argv.isEmpty()) {
+            QProcess check;
+            const QString cwd = launch.value("cwd").toString();
+            QDir().mkpath(cwd);
+            check.setWorkingDirectory(cwd);
+            check.setProgram(argv.at(0).toString());
+            QStringList cargs;
+            for (int i = 1; i < argv.size(); ++i)
+                cargs << argv.at(i).toString();
+            check.setArguments(cargs);
+            check.start();
+            const bool finished = check.waitForFinished(10000);
+            const int code = finished ? check.exitCode() : -1;
+            if (!finished || code != 0) {
+                const QString out = QString::fromUtf8(check.readAllStandardOutput() + check.readAllStandardError()).trimmed();
+                QVariantMap run;
+                run.insert("id", runId);
+                run.insert("state", QStringLiteral("skipped_precheck"));
+                run.insert("cause", cause);
+                run.insert("when", QDateTime::currentDateTime().toString("dd/MM HH:mm"));
+                run.insert("startedMs", double(started));
+                run.insert("duration", QStringLiteral("0s"));
+                run.insert("active", false);
+                run.insert("reason", finished ? QStringLiteral("Pré-verificação retornou código %1.").arg(code)
+                                              : QStringLiteral("Pré-verificação expirou."));
+                run.insert("summary", out.left(300));
+                run.insert("tokens", 0);
+                appendRun(botId, routineId, run);
+                ++m_revision;
+                emit revisionChanged();
+                return;
+            }
+        }
+    }
     if (program.isEmpty()) {
         QVariantMap run;
         run.insert("id", runId);
@@ -2076,6 +2117,57 @@ void RoutinesViewModel::copyRunCommand(const QString &botId, const QString &id)
     if (auto *cb = QGuiApplication::clipboard())
         cb->setText(cmd);
     emit copied(cmd);
+}
+
+void RoutinesViewModel::fireEvent(const QString &source, const QString &kind, const QVariantMap &data)
+{
+    if (!m_bots)
+        return;
+    const QStringList botList = [this]() {
+        QStringList out;
+        for (const QVariant &bv : m_bots->everyone())
+            out << bv.toMap().value("botId").toString();
+        return out;
+    }();
+    for (const QString &botId : botList) {
+        if (botId.isEmpty())
+            continue;
+        for (const QJsonValue &rv : routinesOf(botId)) {
+            const QJsonObject ro = rv.toObject();
+            if (!ro.value("enabled").toBool(true))
+                continue;
+            const QJsonArray triggers = ro.value("triggers").toArray();
+            bool matched = false;
+            for (const QJsonValue &tv : triggers) {
+                const QJsonObject t = tv.toObject();
+                if (t.value("source").toString() != source || t.value("kind").toString() != kind)
+                    continue;
+                bool ok = true;
+                auto checkFilter = [&](const QJsonObject &f) {
+                    const QString field = f.value("field").toString();
+                    if (field.isEmpty()) return;
+                    const QString actual = data.value(field).toString();
+                    if (f.contains("equals") && actual != f.value("equals").toString()) ok = false;
+                    if (f.contains("value") && actual != f.value("value").toString()) ok = false;
+                    if (f.contains("contains") && !actual.contains(f.value("contains").toString(), Qt::CaseInsensitive)) ok = false;
+                    if (f.contains("match") && !QRegularExpression(f.value("match").toString()).match(actual).hasMatch()) ok = false;
+                };
+                if (t.value("filter").isObject())
+                    checkFilter(t.value("filter").toObject());
+                for (const QJsonValue &fv : t.value("filters").toArray())
+                    if (fv.isObject()) checkFilter(fv.toObject());
+                if (ok) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched) {
+                const QString id = ro.value("id").toString();
+                if (!m_running.contains(botId + "|" + id))
+                    startRun(botId, id, QStringLiteral("event"));
+            }
+        }
+    }
 }
 
 // ===========================================================================
@@ -2325,8 +2417,12 @@ void UsageViewModel::buildInitial()
         byAgent["codex"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.codex" });
     if (QFileInfo::exists(home + "/.gemini/oauth_creds.json"))
         byAgent["gemini"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.gemini" });
+    if (!QStandardPaths::findExecutable("gh").isEmpty() && QFileInfo::exists(home + "/.config/gh/hosts.yml"))
+        byAgent["copilot"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.config/gh" });
+    if (QFileInfo::exists(home + "/.config/Cursor/User/globalStorage/state.vscdb"))
+        byAgent["cursor"].prepend({ "system", QStringLiteral("Conta do sistema"), true, home + "/.config/Cursor" });
 
-    const QStringList order = { "claude-code", "codex", "copilot", "gemini", "opencode", "cursor" };
+    const QStringList order = { "claude-code", "codex", "copilot", "cursor", "gemini", "opencode" };
     for (const QString &agent : order) {
         const QList<AccInfo> accs = byAgent.value(agent);
         if (accs.isEmpty())
@@ -2469,6 +2565,65 @@ void UsageViewModel::fetchProvider(const QString &agent)
         prov.insert("accounts", accounts);
         m_providers[provIdx] = prov;
         emit changed();
+        return;
+    }
+    if (agent == QLatin1String("copilot")) {
+        // Copilot: read the GitHub CLI token and query the Copilot internal user endpoint.
+        QProcess gh;
+        gh.start(QStringLiteral("gh"), { QStringLiteral("auth"), QStringLiteral("token"), QStringLiteral("--hostname"), QStringLiteral("github.com") });
+        QString token;
+        if (gh.waitForFinished(5000) && gh.exitCode() == 0)
+            token = QString::fromUtf8(gh.readAllStandardOutput()).trimmed();
+        if (token.isEmpty()) {
+            for (int i = 0; i < accounts.size(); ++i) {
+                QVariantMap a = accounts.at(i).toMap();
+                a.insert("state", QStringLiteral("signed_out"));
+                accounts[i] = a;
+            }
+            prov.insert("accounts", accounts);
+            prov.insert("state", QStringLiteral("signed_out"));
+            m_providers[provIdx] = prov;
+            finishIfIdle();
+            return;
+        }
+        ++m_pending;
+        ++m_pendingByAgent[agent];
+        QNetworkRequest req{QUrl(QStringLiteral("https://api.github.com/copilot_internal/user"))};
+        req.setRawHeader("Authorization", ("token " + token).toUtf8());
+        req.setRawHeader("Accept", "application/json");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "GitHubCopilotChat/0.26.7");
+        req.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
+        QNetworkReply *reply = m_nam->get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, agent]() {
+            const QByteArray raw = reply->readAll();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            reply->deleteLater();
+            QJsonObject usage;
+            if (status == 200)
+                usage = QJsonDocument::fromJson(raw).object();
+            applyCopilotUsage(agent, QStringLiteral("system"), usage);
+            if (m_pending > 0) --m_pending;
+            if (m_pendingByAgent.contains(agent)) --m_pendingByAgent[agent];
+            finishIfIdle();
+        });
+        prov.insert("accounts", accounts);
+        m_providers[provIdx] = prov;
+        emit changed();
+        return;
+    }
+    if (agent == QLatin1String("cursor")) {
+        // Cursor keeps its token encrypted with the system safe-storage key; report unavailable.
+        for (int i = 0; i < accounts.size(); ++i) {
+            QVariantMap a = accounts.at(i).toMap();
+            a.insert("state", QStringLiteral("unavailable"));
+            a.insert("percentText", QStringLiteral("--"));
+            accounts[i] = a;
+        }
+        prov.insert("accounts", accounts);
+        prov.insert("state", QStringLiteral("unavailable"));
+        prov.insert("percentText", QStringLiteral("--"));
+        m_providers[provIdx] = prov;
+        finishIfIdle();
         return;
     }
     if (agent != QLatin1String("claude-code")) {
@@ -2717,6 +2872,102 @@ void UsageViewModel::applyCodexUsage(const QString &agent, const QString &accoun
     emit changed();
 }
 
+void UsageViewModel::applyCopilotUsage(const QString &agent, const QString &accountId, const QJsonObject &usage)
+{
+    int provIdx = -1;
+    for (int i = 0; i < m_providers.size(); ++i) {
+        if (m_providers.at(i).toMap().value("agent").toString() == agent) {
+            provIdx = i;
+            break;
+        }
+    }
+    if (provIdx < 0)
+        return;
+    QVariantMap prov = m_providers.at(provIdx).toMap();
+    QVariantList accounts = prov.value("accounts").toList();
+    QVariantList windows;
+    const QJsonObject snaps = usage.value("quota_snapshots").toObject();
+    auto addSnap = [&](const QString &key, const QString &label) {
+        if (!snaps.contains(key) || !snaps.value(key).isObject())
+            return;
+        const QJsonObject s = snaps.value(key).toObject();
+        if (!s.contains("percent_remaining"))
+            return;
+        const double rem = s.value("percent_remaining").toDouble(100.0);
+        const int pct = qBound(0, int(qRound(100.0 - rem)), 100);
+        const bool unlimited = s.value("unlimited").toBool(false);
+        const bool hasQuota = s.value("has_quota").toBool(true);
+        if (!unlimited && !hasQuota && s.value("entitlement").toDouble(0) <= 0)
+            return;
+        QVariantMap win;
+        win.insert("label", label);
+        win.insert("percent", unlimited ? 0 : pct);
+        win.insert("percentText", unlimited ? QStringLiteral("∞") : QStringLiteral("%1%").arg(pct));
+        QString resetIn;
+        const qint64 resetAt = qint64(s.value("quota_reset_at").toDouble(0));
+        if (resetAt > 0) {
+            const qint64 secs = resetAt - QDateTime::currentSecsSinceEpoch();
+            if (secs > 0) {
+                const qint64 days = secs / 86400, hours = (secs % 86400) / 3600, mins = (secs % 3600) / 60;
+                resetIn = days > 0 ? QStringLiteral("%1 d %2 h").arg(days).arg(hours)
+                        : hours > 0 ? QStringLiteral("%1 h %2 min").arg(hours).arg(mins)
+                        : QStringLiteral("%1 min").arg(qMax<qint64>(1, mins));
+            }
+        }
+        win.insert("resetIn", resetIn);
+        windows << win;
+    };
+    addSnap(QStringLiteral("premium_interactions"), QStringLiteral("Interações premium"));
+    addSnap(QStringLiteral("chat"), QStringLiteral("Chat"));
+    addSnap(QStringLiteral("completions"), QStringLiteral("Completions"));
+
+    bool ok = !usage.isEmpty() && (usage.contains("copilot_plan") || !windows.isEmpty());
+    QString plan = usage.value("copilot_plan").toString();
+    if (!plan.isEmpty())
+        plan = plan.left(1).toUpper() + plan.mid(1);
+    const QString login = usage.value("login").toString();
+    for (int i = 0; i < accounts.size(); ++i) {
+        QVariantMap a = accounts.at(i).toMap();
+        if (a.value("id").toString() != accountId && a.value("id").toString() != QLatin1String("system"))
+            continue;
+        a.insert("plan", plan);
+        if (!login.isEmpty()) a.insert("email", login);
+        a.insert("windows", windows);
+        a.insert("state", ok ? QStringLiteral("ok") : QStringLiteral("unavailable"));
+        if (ok && !windows.isEmpty()) {
+            const QVariantMap first = windows.first().toMap();
+            a.insert("percent", first.value("percent"));
+            a.insert("percentText", first.value("percentText"));
+            a.insert("resetIn", first.value("resetIn"));
+            a.insert("verified", true);
+        } else {
+            a.insert("percent", -1);
+            a.insert("percentText", QStringLiteral("--"));
+        }
+        accounts[i] = a;
+    }
+    prov.insert("accounts", accounts);
+    if (ok) {
+        QVariantMap chosen;
+        for (const QVariant &av : accounts) {
+            const QVariantMap a = av.toMap();
+            if (a.value("active").toBool()) { chosen = a; break; }
+        }
+        if (chosen.isEmpty() && !accounts.isEmpty()) chosen = accounts.first().toMap();
+        prov.insert("percent", chosen.value("percent", -1));
+        prov.insert("percentText", chosen.value("percentText", QStringLiteral("--")));
+        prov.insert("resetIn", chosen.value("resetIn"));
+        prov.insert("plan", chosen.value("plan"));
+        prov.insert("state", QStringLiteral("ok"));
+    } else {
+        prov.insert("state", QStringLiteral("unavailable"));
+        prov.insert("percent", -1);
+        prov.insert("percentText", QStringLiteral("--"));
+    }
+    m_providers[provIdx] = prov;
+    emit changed();
+}
+
 void UsageViewModel::finishIfIdle()
 {
     if (m_pending <= 0) {
@@ -2835,6 +3086,16 @@ void RoomsViewModel::load()
         m_rooms = doc.object().value("rooms").toArray();
         m_history = doc.object().value("history").toObject();
     }
+    // Migrate legacy state name ("open" -> "active").
+    for (int i = 0; i < m_rooms.size(); ++i) {
+        QJsonObject o = m_rooms.at(i).toObject();
+        if (o.value("state").toString() == QLatin1String("open"))
+            o.insert("state", QStringLiteral("active"));
+        if (!o.contains("turn")) o.insert("turn", QString());
+        if (!o.contains("handoffs")) o.insert("handoffs", 0);
+        if (!o.contains("maxHandoffs")) o.insert("maxHandoffs", 8);
+        m_rooms[i] = o;
+    }
 }
 
 void RoomsViewModel::save()
@@ -2845,20 +3106,69 @@ void RoomsViewModel::save()
     writeJsonFile(dataDir() + "/rooms.json", o);
 }
 
+QJsonObject RoomsViewModel::roomObject(const QString &roomId) const
+{
+    for (const QJsonValue &v : m_rooms)
+        if (v.toObject().value("id").toString() == roomId)
+            return v.toObject();
+    return QJsonObject();
+}
+
+void RoomsViewModel::updateRoom(const QString &roomId, const std::function<void(QJsonObject &)> &fn)
+{
+    for (int i = 0; i < m_rooms.size(); ++i) {
+        QJsonObject o = m_rooms.at(i).toObject();
+        if (o.value("id").toString() != roomId)
+            continue;
+        fn(o);
+        m_rooms[i] = o;
+        return;
+    }
+}
+
+void RoomsViewModel::setMemberState(const QString &roomId, const QString &botId, const QString &state, const QString &detail)
+{
+    m_memberStates[roomId].insert(botId, qMakePair(state, detail));
+}
+
+void RoomsViewModel::appendEntry(const QString &roomId, const QJsonObject &entry)
+{
+    QJsonArray arr = m_history.value(roomId).toArray();
+    arr.append(entry);
+    m_history.insert(roomId, arr);
+}
+
+QHash<QString, QString> RoomsViewModel::memberNames(const QJsonObject &roomObj) const
+{
+    QHash<QString, QString> out;
+    for (const QJsonValue &mv : roomObj.value("memberIds").toArray()) {
+        const QString bid = mv.toString();
+        const QVariantMap bot = m_bots ? m_bots->bot(bid) : QVariantMap();
+        out.insert(bid, bot.value("name", bid).toString());
+    }
+    return out;
+}
+
 QVariantList RoomsViewModel::rooms() const
 {
     QVariantList out;
     for (const QJsonValue &v : m_rooms) {
         const QJsonObject o = v.toObject();
+        const QString turn = o.value("turn").toString();
         QVariantMap m;
         m.insert("id", o.value("id").toString());
         m.insert("title", o.value("title").toString());
-        m.insert("state", o.value("state").toString("open"));
+        m.insert("state", o.value("state").toString("active"));
         m.insert("members", o.value("memberIds").toArray().size());
         m.insert("memberIds", o.value("memberIds").toArray().toVariantList());
         m.insert("taskOwner", o.value("taskOwner").toString());
-        m.insert("busy", false);
-        m.insert("turnName", QString());
+        m.insert("busy", !turn.isEmpty() && o.value("state").toString() == QLatin1String("active"));
+        QString turnName;
+        if (!turn.isEmpty()) {
+            const QVariantMap bot = m_bots ? m_bots->bot(turn) : QVariantMap();
+            turnName = bot.value("name", turn).toString();
+        }
+        m.insert("turnName", turnName);
         out << m;
     }
     return out;
@@ -2866,39 +3176,58 @@ QVariantList RoomsViewModel::rooms() const
 
 QVariantMap RoomsViewModel::room(const QString &id) const
 {
-    for (const QJsonValue &v : m_rooms) {
-        const QJsonObject o = v.toObject();
-        if (o.value("id").toString() != id)
-            continue;
-        QVariantMap m;
-        m.insert("id", id);
-        m.insert("title", o.value("title").toString());
-        m.insert("state", o.value("state").toString("open"));
-        m.insert("taskOwner", o.value("taskOwner").toString());
-        const QString th = o.value("turnHolder").toString();
-        m.insert("turnHolder", th);
-        m.insert("hasTurn", !th.isEmpty());
-        m.insert("busy", !th.isEmpty());
-        m.insert("turnName", th.isEmpty() ? QString() : (m_bots ? m_bots->bot(th).value("name", th).toString() : th));
-        QVariantList members;
-        for (const QJsonValue &mv : o.value("memberIds").toArray()) {
-            const QString bid = mv.toString();
-            const QVariantMap bot = m_bots ? m_bots->bot(bid) : QVariantMap();
-            QVariantMap mm;
-            mm.insert("botId", bid);
-            mm.insert("name", bot.value("name", bid));
-            mm.insert("color", bot.value("color"));
-            mm.insert("icon", bot.value("icon", "flabot"));
-            mm.insert("state", QStringLiteral("idle"));
-            mm.insert("hasTurn", false);
-            mm.insert("detail", QString());
-            mm.insert("taskOwner", o.value("taskOwner").toString() == bid);
-            members << mm;
-        }
-        m.insert("members", members);
-        return m;
+    const QJsonObject o = roomObject(id);
+    if (o.isEmpty())
+        return {};
+    const QString state = o.value("state").toString("active");
+    const QString turn = o.value("turn").toString();
+    const QString owner = o.value("taskOwner").toString();
+    QVariantMap m;
+    m.insert("id", id);
+    m.insert("title", o.value("title").toString());
+    m.insert("state", state);
+    m.insert("taskOwner", owner);
+    m.insert("turn", turn);
+    m.insert("hasTurn", !turn.isEmpty());
+    m.insert("busy", !turn.isEmpty() && state == QLatin1String("active"));
+    m.insert("handoffs", o.value("handoffs").toInt(0));
+    m.insert("maxHandoffs", o.value("maxHandoffs").toInt(8));
+    QString turnName;
+    if (!turn.isEmpty()) {
+        const QVariantMap bot = m_bots ? m_bots->bot(turn) : QVariantMap();
+        turnName = bot.value("name", turn).toString();
     }
-    return {};
+    m.insert("turnName", turnName.isEmpty() ? QStringLiteral("você") : turnName);
+    QVariantList members;
+    const auto states = m_memberStates.value(id);
+    for (const QJsonValue &mv : o.value("memberIds").toArray()) {
+        const QString bid = mv.toString();
+        const QVariantMap bot = m_bots ? m_bots->bot(bid) : QVariantMap();
+        QVariantMap mm;
+        mm.insert("bot", bid);
+        mm.insert("botId", bid);
+        mm.insert("name", bot.value("name", bid));
+        mm.insert("color", bot.value("color"));
+        mm.insert("icon", bot.value("icon", QStringLiteral("flabot")));
+        const bool hasTurn = turn == bid;
+        QString mstate = QStringLiteral("idle");
+        QString detail;
+        if (states.contains(bid)) {
+            mstate = states.value(bid).first;
+            detail = states.value(bid).second;
+        }
+        if (hasTurn && state == QLatin1String("active"))
+            mstate = QStringLiteral("working");
+        mm.insert("state", mstate);
+        mm.insert("detail", detail);
+        mm.insert("hasTurn", hasTurn);
+        mm.insert("taskOwner", owner == bid);
+        members << mm;
+    }
+    m.insert("members", members);
+    // Compat fields used by older room code paths.
+    m.insert("busy", !turn.isEmpty() && state == QLatin1String("active"));
+    return m;
 }
 
 QVariantList RoomsViewModel::history(const QString &id) const
@@ -2918,8 +3247,33 @@ QVariantList RoomsViewModel::history(const QString &id) const
 
 QVariantList RoomsViewModel::files(const QString &id) const
 {
-    Q_UNUSED(id);
-    return {};
+    QVariantList out;
+    const QJsonObject o = roomObject(id);
+    const QJsonArray stored = o.value("files").toArray();
+    for (const QJsonValue &v : stored)
+        out << v.toObject().toVariantMap();
+    // Also list files placed in the room folder.
+    const QString dirPath = dataDir() + "/rooms/" + id;
+    QDir dir(dirPath);
+    if (dir.exists()) {
+        const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo &fi : entries) {
+            QVariantMap m;
+            m.insert("name", fi.fileName());
+            const qint64 bytes = fi.size();
+            m.insert("size", double(bytes));
+            m.insert("type", fi.suffix().isEmpty() ? QStringLiteral("arquivo") : fi.suffix().toLower());
+            m.insert("owner", QStringLiteral("canal"));
+            m.insert("recipients", QVariantList{ QStringLiteral("canal") });
+            QFile f(fi.absoluteFilePath());
+            QByteArray hash;
+            if (f.open(QIODevice::ReadOnly))
+                hash = QCryptographicHash::hash(f.read(1024 * 1024), QCryptographicHash::Sha256).toHex();
+            m.insert("sha256", QString::fromLatin1(hash));
+            out << m;
+        }
+    }
+    return out;
 }
 
 QString RoomsViewModel::create(const QString &title, const QVariantList &members, const QString &taskOwner)
@@ -2933,18 +3287,27 @@ QString RoomsViewModel::create(const QString &title, const QVariantList &members
         emit failed(QStringLiteral("Escolha de 1 a %1 agentes.").arg(max));
         return QString();
     }
+    for (const QVariant &m : members) {
+        if (!m_bots || m_bots->bot(m.toString()).isEmpty()) {
+            emit failed(QStringLiteral("Agente desconhecido: %1").arg(m.toString()));
+            return QString();
+        }
+    }
     const QString id = "room_" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(10);
     QJsonObject o;
     o.insert("id", id);
     o.insert("title", title.trimmed());
-    o.insert("state", "open");
+    o.insert("state", "active");
     o.insert("taskOwner", taskOwner.isEmpty() ? members.first().toString() : taskOwner);
-    o.insert("turnHolder", "");
+    o.insert("turn", "");
+    o.insert("handoffs", 0);
+    o.insert("maxHandoffs", 8);
     QJsonArray ids;
     for (const QVariant &m : members)
         ids.append(m.toString());
     o.insert("memberIds", ids);
     m_rooms.append(o);
+    QDir().mkpath(dataDir() + "/rooms/" + id);
     save();
     ++m_revision;
     emit created(id);
@@ -2960,13 +3323,11 @@ void RoomsViewModel::archive(const QString &id)
         c->stopProcess();
         c->deleteLater();
     }
-    for (int i = 0; i < m_rooms.size(); ++i) {
-        QJsonObject o = m_rooms.at(i).toObject();
-        if (o.value("id").toString() == id) {
-            o.insert("state", "archived");
-            m_rooms[i] = o;
-        }
-    }
+    m_roomBots.remove(id);
+    updateRoom(id, [](QJsonObject &o) {
+        o.insert("state", "archived");
+        o.insert("turn", "");
+    });
     save();
     ++m_revision;
     emit revisionChanged();
@@ -2974,35 +3335,43 @@ void RoomsViewModel::archive(const QString &id)
 
 void RoomsViewModel::reassign(const QString &id, const QString &bot)
 {
-    for (int i = 0; i < m_rooms.size(); ++i) {
-        QJsonObject o = m_rooms.at(i).toObject();
-        if (o.value("id").toString() == id) {
-            o.insert("taskOwner", bot);
-            m_rooms[i] = o;
-        }
-    }
+    if (!m_bots || m_bots->bot(bot).isEmpty())
+        return;
+    BotsViewModel *bots = m_bots;
+    updateRoom(id, [&](QJsonObject &o) {
+        o.insert("taskOwner", bot);
+        const QString name = bots->bot(bot).value("name", bot).toString();
+        QJsonObject e;
+        e.insert("seq", m_history.value(id).toArray().size() + 1);
+        e.insert("kind", "handoff");
+        e.insert("author", "zabot");
+        e.insert("name", "zabot");
+        e.insert("text", QStringLiteral("Tarefa reatribuída a %1.").arg(name));
+        e.insert("target", name);
+        e.insert("atMs", double(nowMs()));
+        appendEntry(id, e);
+    });
     save();
     ++m_revision;
     emit revisionChanged();
 }
 
-void RoomsViewModel::folder(const QString &id)
+QString RoomsViewModel::folder(const QString &id)
 {
-    Q_UNUSED(id);
-    QDesktopServices::openUrl(QUrl::fromLocalFile(dataDir()));
+    const QString dir = dataDir() + "/rooms/" + id;
+    QDir().mkpath(dir);
+    return dir;
 }
 
 void RoomsViewModel::stop(const QString &id)
 {
-    if (AcpClient *c = m_clients.value(id))
+    if (AcpClient *c = m_clients.value(id)) {
         c->cancel();
-    for (int i = 0; i < m_rooms.size(); ++i) {
-        QJsonObject o = m_rooms.at(i).toObject();
-        if (o.value("id").toString() == id) {
-            o.insert("state", "stopped");
-            m_rooms[i] = o;
-        }
     }
+    updateRoom(id, [](QJsonObject &o) {
+        if (o.value("state").toString() == QLatin1String("active"))
+            o.insert("state", "stopped");
+    });
     save();
     ++m_revision;
     emit revisionChanged();
@@ -3010,94 +3379,134 @@ void RoomsViewModel::stop(const QString &id)
 
 void RoomsViewModel::resume(const QString &id)
 {
-    for (int i = 0; i < m_rooms.size(); ++i) {
-        QJsonObject o = m_rooms.at(i).toObject();
-        if (o.value("id").toString() == id) {
-            o.insert("state", "open");
-            m_rooms[i] = o;
-        }
-    }
+    const QJsonObject o = roomObject(id);
+    if (o.isEmpty() || o.value("state").toString() == QLatin1String("archived"))
+        return;
+    updateRoom(id, [](QJsonObject &obj) { obj.insert("state", "active"); });
     save();
     ++m_revision;
     emit revisionChanged();
-}
-
-static void appendRoomEntry(QJsonObject &history, const QString &roomId, const QString &author, const QString &text)
-{
-    QJsonArray arr = history.value(roomId).toArray();
-    QJsonObject e;
-    e.insert("seq", arr.size() + 1);
-    e.insert("kind", "message");
-    e.insert("author", author);
-    e.insert("text", text);
-    e.insert("atMs", double(nowMs()));
-    arr.append(e);
-    history.insert(roomId, arr);
+    const QString turn = o.value("turn").toString();
+    if (!turn.isEmpty() && !m_clients.contains(id))
+        startRoomReply(id, turn, QStringLiteral("Retome a tarefa de onde parou neste canal e responda."));
 }
 
 void RoomsViewModel::reply(const QString &id, int seq, const QString &text)
 {
-    Q_UNUSED(seq);
-    post(id, text);
+    const QJsonObject o = roomObject(id);
+    if (o.isEmpty() || o.value("state").toString() != QLatin1String("active"))
+        return;
+    const QString turn = o.value("turn").toString();
+    if (!turn.isEmpty())
+        return;
+    QJsonObject targetEntry;
+    for (const QJsonValue &v : m_history.value(id).toArray()) {
+        const QJsonObject e = v.toObject();
+        if (e.value("seq").toInt() == seq) { targetEntry = e; break; }
+    }
+    QString botId = targetEntry.value("botId").toString();
+    if (botId.isEmpty() || !o.value("memberIds").toArray().contains(QJsonValue(botId))) {
+        // Reply to a non-member / notice: fall back to the task owner.
+        botId = o.value("taskOwner").toString();
+    }
+    if (botId.isEmpty())
+        return;
+    const QString sender = targetEntry.value("name").toString();
+    const QString quote = targetEntry.value("text").toString();
+    appendEntry(id, QJsonObject{
+        { "seq", m_history.value(id).toArray().size() + 1 },
+        { "kind", "message" }, { "author", "owner" }, { "name", "Você" },
+        { "text", text }, { "atMs", double(nowMs()) }, { "replyTo", seq }
+    });
+    updateRoom(id, [&](QJsonObject &obj) { obj.insert("turn", botId); });
+    save();
+    ++m_revision;
+    emit posted(id);
+    emit revisionChanged();
+    QString prompt = text;
+    if (!quote.isEmpty())
+        prompt = QStringLiteral("Em resposta a %1 (\"%2\"):\n%3").arg(sender, quote.left(400), text);
+    startRoomReply(id, botId, prompt);
 }
 
 void RoomsViewModel::post(const QString &id, const QString &text)
 {
     if (text.trimmed().isEmpty())
         return;
-    {
-        QJsonArray arr = m_history.value(id).toArray();
-        QJsonObject e;
-        e.insert("seq", arr.size() + 1);
-        e.insert("kind", "message");
-        e.insert("author", "owner");
-        e.insert("name", QStringLiteral("Você"));
-        e.insert("text", text.trimmed());
-        e.insert("atMs", double(nowMs()));
-        arr.append(e);
-        m_history.insert(id, arr);
+    const QJsonObject o = roomObject(id);
+    if (o.isEmpty()) {
+        emit failed(QStringLiteral("Canal desconhecido."));
+        return;
     }
+    if (o.value("state").toString() != QLatin1String("active")) {
+        emit failed(QStringLiteral("O canal está parado ou arquivado."));
+        return;
+    }
+    if (!o.value("turn").toString().isEmpty()) {
+        emit failed(QStringLiteral("Espere a vez voltar para você."));
+        return;
+    }
+    appendEntry(id, QJsonObject{
+        { "seq", m_history.value(id).toArray().size() + 1 },
+        { "kind", "message" }, { "author", "owner" }, { "name", "Você" },
+        { "text", text.trimmed() }, { "atMs", double(nowMs()) }
+    });
+    // Pick who acts next: first @mention matching a member, else the task owner, else the first member.
+    const QHash<QString, QString> names = memberNames(o);
+    QString target;
+    static const QRegularExpression mentionRe(QStringLiteral("@([\\p{L}\\p{N}_-]+)"));
+    auto it = mentionRe.globalMatch(text);
+    while (it.hasNext() && target.isEmpty()) {
+        const auto m = it.next();
+        const QString token = m.captured(1);
+        for (auto ni = names.begin(); ni != names.end(); ++ni) {
+            if (ni.value().compare(token, Qt::CaseInsensitive) == 0
+                || ni.key().compare(token, Qt::CaseInsensitive) == 0) {
+                target = ni.key();
+                break;
+            }
+        }
+    }
+    if (target.isEmpty())
+        target = o.value("taskOwner").toString();
+    if (target.isEmpty() || !o.value("memberIds").toArray().contains(QJsonValue(target))) {
+        const QJsonArray ids = o.value("memberIds").toArray();
+        target = ids.isEmpty() ? QString() : ids.first().toString();
+    }
+    updateRoom(id, [&](QJsonObject &obj) { obj.insert("turn", target); });
     save();
     ++m_revision;
     emit posted(id);
     emit revisionChanged();
-    startRoomReply(id, text.trimmed());
+    if (!target.isEmpty())
+        startRoomReply(id, target, text.trimmed());
 }
 
-void RoomsViewModel::startRoomReply(const QString &roomId, const QString &text)
+void RoomsViewModel::startRoomReply(const QString &roomId, const QString &botId, const QString &promptText)
 {
-    QJsonObject roomObj;
-    for (const QJsonValue &v : m_rooms) {
-        if (v.toObject().value("id").toString() == roomId) {
-            roomObj = v.toObject();
-            break;
-        }
+    const QJsonObject o = roomObject(roomId);
+    if (o.isEmpty() || o.value("state").toString() != QLatin1String("active"))
+        return;
+    if (m_clients.contains(roomId)) {
+        // Replace the previous client if it is still around (e.g. a stopped turn being resumed).
+        AcpClient *old = m_clients.take(roomId);
+        old->disconnect(this);
+        old->cancel();
+        old->stopProcess();
+        old->deleteLater();
     }
-    if (roomObj.isEmpty() || roomObj.value("state").toString("open") != QLatin1String("open"))
-        return;
-    if (m_clients.contains(roomId))
-        return;
-    const QJsonArray memberIds = roomObj.value("memberIds").toArray();
-    QString botId = roomObj.value("taskOwner").toString();
-    if (botId.isEmpty() || !memberIds.contains(QJsonValue(botId)))
-        botId = memberIds.isEmpty() ? QString() : memberIds.first().toString();
-    if (botId.isEmpty())
-        return;
     const QVariantMap bot = m_bots ? m_bots->bot(botId) : QVariantMap();
     const QString agent = bot.value("agent").toString();
     const QVariantMap launch = m_bots ? m_bots->launchFor(agent, botId) : QVariantMap();
     const QString program = launch.value("program").toString();
     if (program.isEmpty()) {
-        QJsonArray arr = m_history.value(roomId).toArray();
-        QJsonObject e;
-        e.insert("seq", arr.size() + 1);
-        e.insert("kind", "message");
-        e.insert("author", "zabot");
-        e.insert("name", "zabot");
-        e.insert("text", QStringLiteral("O agente %1 não está instalado neste computador.").arg(bot.value("name", botId).toString()));
-        e.insert("atMs", double(nowMs()));
-        arr.append(e);
-        m_history.insert(roomId, arr);
+        const QString msg = QStringLiteral("O agente %1 não está instalado neste computador.").arg(bot.value("name", botId).toString());
+        appendEntry(roomId, QJsonObject{
+            { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "message" },
+            { "author", "zabot" }, { "name", "zabot" }, { "text", msg }, { "atMs", double(nowMs()) }
+        });
+        updateRoom(roomId, [](QJsonObject &obj) { obj.insert("turn", ""); });
+        setMemberState(roomId, botId, QStringLiteral("failed"), msg);
         save();
         ++m_revision;
         emit revisionChanged();
@@ -3107,104 +3516,200 @@ void RoomsViewModel::startRoomReply(const QString &roomId, const QString &text)
     env.insert("PATH", QStringLiteral("/opt/zabot/node/bin:%1/.local/bin:%2").arg(QDir::homePath(), env.value("PATH")));
     if (!launch.value("envName").toString().isEmpty())
         env.insert(launch.value("envName").toString(), launch.value("envValue").toString());
+    env.insert("TERM", "xterm-256color");
     const QString cwd = launch.value("cwd").toString();
     QDir().mkpath(cwd);
     AcpClient *client = new AcpClient(this);
     m_clients.insert(roomId, client);
     m_chunks.insert(roomId, QString());
+    m_roomBots.insert(roomId, botId);
+    setMemberState(roomId, botId, QStringLiteral("working"), QStringLiteral("trabalhando"));
 
-    QString context = QStringLiteral("Você é o bot \"%1\" e participa do canal \"%2\" junto com outros agentes. Responda de forma direta e breve.\n\n## Função\n%3\n\n## Conversa até agora\n")
-            .arg(bot.value("name", botId).toString(), roomObj.value("title").toString(), bot.value("instruction").toString());
+    const QHash<QString, QString> names = memberNames(o);
+    QString memberList;
+    for (auto ni = names.begin(); ni != names.end(); ++ni)
+        memberList += QStringLiteral("- %1\n").arg(ni.value());
+    QString context = QStringLiteral("Você é o bot \"%1\" e participa do canal \"%2\" com outros agentes.\n\n## Função\n%3\n\n## Colegas do canal\n%4\n")
+            .arg(bot.value("name", botId).toString(), o.value("title").toString(),
+                 bot.value("instruction").toString(), memberList);
+    context += QStringLiteral("\n## Como funciona a vez\nSua resposta será publicada no histórico do canal. Para passar a vez a um colega, termine sua resposta com uma linha contendo apenas @NomeDoColega (ex.: @Ana). Se a tarefa terminou, responda normalmente: a vez volta para o dono.");
+    context += QStringLiteral("\n\n## Conversa até agora\n");
     {
         QJsonArray arr = m_history.value(roomId).toArray();
-        const int start = qMax(0, arr.size() - 12);
+        const int start = qMax(0, arr.size() - 14);
         for (int i = start; i < arr.size(); ++i) {
             const QJsonObject e = arr.at(i).toObject();
-            context += QStringLiteral("%1: %2\n").arg(e.value("name").toString(e.value("author").toString()), e.value("text").toString());
+            const QString kind = e.value("kind").toString();
+            if (kind == QLatin1String("handoff"))
+                context += QStringLiteral("%1 passou a vez para %2\n").arg(e.value("name").toString(), e.value("target").toString());
+            else if (kind == QLatin1String("mail"))
+                context += QStringLiteral("[direta] %1 → %2: %3\n").arg(e.value("name").toString(), e.value("target").toString(), e.value("text").toString());
+            else
+                context += QStringLiteral("%1: %2\n").arg(e.value("name").toString(e.value("author").toString()), e.value("text").toString());
         }
     }
-    auto appendMember = [this, roomId, botId, bot](const QString &body) {
-        QJsonArray arr = m_history.value(roomId).toArray();
-        QJsonObject e;
-        e.insert("seq", arr.size() + 1);
-        e.insert("kind", "message");
-        e.insert("author", "member");
-        e.insert("name", bot.value("name", botId).toString());
-        e.insert("botId", botId);
-        e.insert("text", body);
-        e.insert("atMs", double(nowMs()));
-        arr.append(e);
-        m_history.insert(roomId, arr);
-        for (int i = 0; i < m_rooms.size(); ++i) {
-            QJsonObject ro = m_rooms.at(i).toObject();
-            if (ro.value("id").toString() == roomId) {
-                ro.insert("turnHolder", "");
-                m_rooms[i] = ro;
-            }
-        }
-        save();
-        ++m_revision;
-        emit revisionChanged();
-    };
     connect(client, &AcpClient::chunk, this, [this, roomId](const QString &chunk) { m_chunks[roomId] += chunk; });
-    connect(client, &AcpClient::promptFinished, this, [this, roomId, client, appendMember](const QString &) {
+    connect(client, &AcpClient::promptFinished, this, [this, roomId, botId, client](const QString &stopReason) {
+        if (m_clients.value(roomId) != client)
+            return;
         const QString body = m_chunks.take(roomId);
         m_clients.remove(roomId);
+        m_roomBots.remove(roomId);
         client->disconnect(this);
         client->stopProcess();
         client->deleteLater();
-        if (!body.trimmed().isEmpty())
-            appendMember(body.trimmed());
-        else {
-            for (int i = 0; i < m_rooms.size(); ++i) {
-                QJsonObject ro = m_rooms.at(i).toObject();
-                if (ro.value("id").toString() == roomId) { ro.insert("turnHolder", ""); m_rooms[i] = ro; }
-            }
-            save();
-            ++m_revision;
-            emit revisionChanged();
-        }
+        finishRoomReply(roomId, botId, body, stopReason == QLatin1String("cancelled") ? QStringLiteral("cancelado") : QString());
     });
-    connect(client, &AcpClient::failed, this, [this, roomId, client](const QString &msg) {
+    connect(client, &AcpClient::failed, this, [this, roomId, botId, client](const QString &msg) {
+        if (m_clients.value(roomId) != client)
+            return;
         m_chunks.remove(roomId);
         m_clients.remove(roomId);
+        m_roomBots.remove(roomId);
         client->disconnect(this);
         client->stopProcess();
         client->deleteLater();
-        QJsonArray arr = m_history.value(roomId).toArray();
-        QJsonObject e;
-        e.insert("seq", arr.size() + 1);
-        e.insert("kind", "message");
-        e.insert("author", "zabot");
-        e.insert("name", "zabot");
-        e.insert("text", QStringLiteral("Falha do agente: %1").arg(msg));
-        e.insert("atMs", double(nowMs()));
-        arr.append(e);
-        m_history.insert(roomId, arr);
-        for (int i = 0; i < m_rooms.size(); ++i) {
-            QJsonObject ro = m_rooms.at(i).toObject();
-            if (ro.value("id").toString() == roomId) { ro.insert("turnHolder", ""); m_rooms[i] = ro; }
-        }
-        save();
-        ++m_revision;
-        emit revisionChanged();
+        finishRoomReply(roomId, botId, QString(), msg);
     });
+    QDir().mkpath(dataDir() + "/logs");
     client->connectSession(cwd, bot.value("model").toString(), bot.value("effort").toString(), QStringLiteral("auto"),
                            QJsonArray(), context);
-    client->start(program, launch.value("args").toStringList(), cwd, env);
+    client->start(program, launch.value("args").toStringList(), cwd, env,
+                  dataDir() + "/logs/clone-room-" + roomId + "-" + botId + ".log");
     QJsonArray blocks;
     QJsonObject tb;
     tb.insert("type", "text");
-    tb.insert("text", text);
+    tb.insert("text", promptText);
     blocks.append(tb);
     client->prompt(blocks);
-    for (int i = 0; i < m_rooms.size(); ++i) {
-        QJsonObject ro = m_rooms.at(i).toObject();
-        if (ro.value("id").toString() == roomId) {
-            ro.insert("turnHolder", botId);
-            m_rooms[i] = ro;
+    ++m_revision;
+    emit revisionChanged();
+}
+
+void RoomsViewModel::finishRoomReply(const QString &roomId, const QString &botId, const QString &text, const QString &failure)
+{
+    const QJsonObject o = roomObject(roomId);
+    const QHash<QString, QString> names = memberNames(o);
+    const QString botName = names.value(botId, (m_bots ? m_bots->bot(botId).value("name", botId).toString() : botId));
+    if (!failure.isEmpty()) {
+        const QString msg = failure == QLatin1String("cancelado") ? QStringLiteral("Turno interrompido.") : QStringLiteral("O turno falhou: %1").arg(failure);
+        appendEntry(roomId, QJsonObject{
+            { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "message" },
+            { "author", "zabot" }, { "name", "zabot" }, { "text", msg }, { "atMs", double(nowMs()) }
+        });
+        if (o.value("state").toString() != QLatin1String("stopped") && o.value("state").toString() != QLatin1String("archived")) {
+            updateRoom(roomId, [](QJsonObject &obj) { obj.insert("turn", ""); });
+            setMemberState(roomId, botId, QStringLiteral("failed"), failure);
+        } else {
+            setMemberState(roomId, botId, QStringLiteral("waiting"), QString());
+        }
+        save();
+        ++m_revision;
+        emit revisionChanged();
+        return;
+    }
+    if (o.value("state").toString() == QLatin1String("stopped")) {
+        // Cancelled because the owner stopped the channel: keep the turn with this bot.
+        setMemberState(roomId, botId, QStringLiteral("waiting"), QString());
+        ++m_revision;
+        emit revisionChanged();
+        return;
+    }
+    QString body = text.trimmed();
+    // Handoff directive: a trailing line with only "@Name" (or "PASSE PARA: Nome").
+    QString handoffId;
+    QStringList lines = body.split('\n');
+    for (int i = lines.size() - 1; i >= 60 && i >= 0; --i) { }
+    if (!lines.isEmpty()) {
+        const QString last = lines.last().trimmed();
+        static const QRegularExpression hoRe(QStringLiteral("^(?:PASSE PARA:?\\s*|→\\s*)?@?([\\p{L}\\p{N}_-]+)$"));
+        const auto m = hoRe.match(last);
+        if (m.hasMatch()) {
+            const QString token = m.captured(1);
+            for (auto ni = names.begin(); ni != names.end(); ++ni) {
+                if (ni.key() != botId && (ni.value().compare(token, Qt::CaseInsensitive) == 0
+                                           || ni.key().compare(token, Qt::CaseInsensitive) == 0)) {
+                    handoffId = ni.key();
+                    break;
+                }
+            }
+            if (!handoffId.isEmpty())
+                lines.removeLast();
         }
     }
+    // Direct-message directives: lines like "MAIL <Nome>: <texto>" or "MAIL <Nome> <texto>".
+    QStringList mailLines;
+    QStringList bodyLines;
+    static const QRegularExpression mailRe(QStringLiteral("^(?:MAIL|MENSAGEM DIRETA)\\s+@?([\\p{L}\\p{N}_-]+)\\s*[:>-]\\s*(.+)$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    for (const QString &l : lines) {
+        const auto mm = mailRe.match(l.trimmed());
+        if (mm.hasMatch()) {
+            mailLines << l.trimmed();
+            Q_UNUSED(mm);
+        } else {
+            bodyLines << l;
+        }
+    }
+    body = bodyLines.join('\n').trimmed();
+    if (!body.isEmpty() || handoffId.isEmpty()) {
+        if (!body.isEmpty()) {
+            appendEntry(roomId, QJsonObject{
+                { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "message" },
+                { "author", "member" }, { "name", botName }, { "botId", botId },
+                { "text", body }, { "atMs", double(nowMs()) }
+            });
+        }
+    }
+    for (const QString &ml : mailLines) {
+        const auto mm = mailRe.match(ml);
+        if (!mm.hasMatch())
+            continue;
+        const QString token = mm.captured(1);
+        const QString mailText = mm.captured(2);
+        QString targetName = token;
+        for (auto ni = names.begin(); ni != names.end(); ++ni) {
+            if (ni.value().compare(token, Qt::CaseInsensitive) == 0 || ni.key().compare(token, Qt::CaseInsensitive) == 0) {
+                targetName = ni.value();
+                break;
+            }
+        }
+        appendEntry(roomId, QJsonObject{
+            { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "mail" },
+            { "author", "member" }, { "name", botName }, { "botId", botId },
+            { "target", targetName }, { "text", mailText }, { "atMs", double(nowMs()) }
+        });
+    }
+    if (!handoffId.isEmpty()) {
+        const int handoffs = o.value("handoffs").toInt(0) + 1;
+        const int maxH = o.value("maxHandoffs").toInt(8);
+        if (handoffs <= maxH && o.value("state").toString() == QLatin1String("active")) {
+            appendEntry(roomId, QJsonObject{
+                { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "handoff" },
+                { "author", "member" }, { "name", botName }, { "botId", botId },
+                { "target", names.value(handoffId) }, { "text", QString() }, { "atMs", double(nowMs()) }
+            });
+            updateRoom(roomId, [&](QJsonObject &obj) {
+                obj.insert("turn", handoffId);
+                obj.insert("handoffs", handoffs);
+            });
+            setMemberState(roomId, botId, QStringLiteral("idle"), QString());
+            save();
+            ++m_revision;
+            emit revisionChanged();
+            startRoomReply(roomId, handoffId, QStringLiteral("Você recebeu a vez de %1 no canal. Continue a tarefa e responda quando terminar.").arg(botName));
+            return;
+        }
+        // Handoff limit reached or channel not active: return the turn to the owner.
+        appendEntry(roomId, QJsonObject{
+            { "seq", m_history.value(roomId).toArray().size() + 1 }, { "kind", "handoff" },
+            { "author", "member" }, { "name", botName }, { "botId", botId },
+            { "target", QString() }, { "text", QString() }, { "atMs", double(nowMs()) }
+        });
+    }
+    updateRoom(roomId, [](QJsonObject &obj) { obj.insert("turn", ""); });
+    setMemberState(roomId, botId, QStringLiteral("idle"), QString());
+    save();
     ++m_revision;
     emit revisionChanged();
 }
@@ -4029,24 +4534,28 @@ void ActivityViewModel::refresh()
     QList<QVariantMap> rows;
     m_working = 0;
     m_waiting = 0;
-    if (m_chat && m_chat->busy() && !m_chat->botId().isEmpty()) {
-        const QVariantMap bot = m_bots ? m_bots->bot(m_chat->botId()) : QVariantMap();
-        QVariantMap r;
-        r.insert("kind", "topic");
-        r.insert("bot", m_chat->botId());
-        r.insert("botName", bot.value("name", m_chat->botId()));
-        r.insert("botColor", bot.value("color").toString());
-        r.insert("botIcon", bot.value("icon", QStringLiteral("flabot")));
-        r.insert("topic", m_chat->topicId());
-        r.insert("title", bot.value("name", m_chat->botId()).toString());
-        r.insert("activity", m_chat->activity());
-        const bool waiting = m_chat->cardOpen() || m_chat->activity() == QLatin1String("awaiting_approval");
-        r.insert("waiting", waiting);
-        r.insert("since", m_chat->turnStarted());
-        r.insert("tool", m_chat->currentTool());
-        r.insert("run", QString());
-        rows << r;
-        if (waiting) ++m_waiting; else ++m_working;
+    if (m_chat) {
+        for (const QVariant &sv : m_chat->activeSessions()) {
+            const QVariantMap sessr = sv.toMap();
+            const QString botId = sessr.value("botId").toString();
+            const QVariantMap bot = m_bots ? m_bots->bot(botId) : QVariantMap();
+            QVariantMap r;
+            r.insert("kind", "topic");
+            r.insert("bot", botId);
+            r.insert("botName", bot.value("name", botId));
+            r.insert("botColor", bot.value("color").toString());
+            r.insert("botIcon", bot.value("icon", QStringLiteral("flabot")));
+            r.insert("topic", sessr.value("topicId"));
+            r.insert("title", bot.value("name", botId).toString());
+            r.insert("activity", sessr.value("activity"));
+            const bool waiting = sessr.value("waiting").toBool();
+            r.insert("waiting", waiting);
+            r.insert("since", sessr.value("since"));
+            r.insert("tool", sessr.value("tool"));
+            r.insert("run", QString());
+            rows << r;
+            if (waiting) ++m_waiting; else ++m_working;
+        }
     }
     m_items->setRows(rows);
     emit changed();
@@ -4054,8 +4563,8 @@ void ActivityViewModel::refresh()
 
 void ActivityViewModel::stopTopic(const QString &topic)
 {
-    if (m_chat && m_chat->topicId() == topic)
-        m_chat->stop();
+    if (m_chat)
+        m_chat->stopTopic(topic);
 }
 
 void ActivityViewModel::stopRoutine(const QString &run) { Q_UNUSED(run); }
@@ -4142,38 +4651,704 @@ bool BrowsersViewModel::typeText(QObject *view, const QString &text)
     return true;
 }
 
+struct ChannelViewModel::Proc {
+    QProcess *process = nullptr;
+    QString id;
+    QString dir;
+    QByteArray buf;
+    int nextId = 1;
+    QHash<int, std::function<void(const QJsonObject &)>> callbacks;
+    bool linking = false;
+};
+
 ChannelViewModel::ChannelViewModel(const QString &platform, const QString &name, QObject *parent)
     : QObject(parent), m_platform(platform), m_name(name)
 {
     const QString sidecar = QStringLiteral("/opt/zabot/usr/bin/zabot-%1").arg(platform);
-    const QString cfgPath = dataDir() + "/channels/" + platform + ".json";
-    m_present = QFileInfo::exists(sidecar) || QFileInfo::exists(cfgPath);
-    m_config = readJsonFile(cfgPath).object();
+    m_configPath = dataDir() + "/channels/" + platform + ".json";
+    m_present = QFileInfo::exists(sidecar) || QFileInfo::exists(m_configPath);
+    const QJsonDocument doc = readJsonFile(m_configPath);
+    m_config = doc.isObject() ? doc.object() : QJsonObject();
+    if (!m_config.contains("numbers") || !m_config.value("numbers").isArray())
+        m_config.insert("numbers", QJsonArray());
+    if (!m_config.contains("bindings") || !m_config.value("bindings").isArray())
+        m_config.insert("bindings", QJsonArray());
+    m_config.insert("format", m_config.value("format").toInt(1));
+    m_link = { { "active", false }, { "linked", QString() }, { "error", QString() } };
+    QTimer::singleShot(600, this, &ChannelViewModel::ensureStarted);
+}
+
+ChannelViewModel::~ChannelViewModel()
+{
+    const QStringList ids = m_procs.keys();
+    for (const QString &id : ids)
+        stopSidecar(id);
+    const auto clients = m_chatAgents;
+    for (auto it = clients.begin(); it != clients.end(); ++it) {
+        if (AcpClient *c = it.value()) {
+            c->disconnect(this);
+            c->stopProcess();
+            c->deleteLater();
+        }
+    }
+    m_chatAgents.clear();
+}
+
+void ChannelViewModel::setBots(BotsViewModel *bots)
+{
+    m_bots = bots;
+    if (!m_bots)
+        return;
+    connect(m_bots, &BotsViewModel::saved, this, [this](const QString &id, int ticket) {
+        if (ticket != m_orchTicket)
+            return;
+        m_orchTicket = -1;
+        m_config.insert("orchestrator", id);
+        saveConfig();
+        emitRevision();
+        emit orchestratorReady(id);
+    });
+    connect(m_bots, QOverload<const QString &, int>::of(&BotsViewModel::failed), this,
+            [this](const QString &message, int ticket) {
+        if (ticket != m_orchTicket)
+            return;
+        m_orchTicket = -1;
+        emit failed(message);
+    });
+}
+
+void ChannelViewModel::emitRevision()
+{
+    ++m_revision;
+    emit revisionChanged();
+    emit changed();
+}
+
+void ChannelViewModel::saveConfig()
+{
+    QDir().mkpath(dataDir() + "/channels");
+    writeJsonFile(m_configPath, m_config);
+}
+
+int ChannelViewModel::numberIndex(const QString &id) const
+{
+    const QJsonArray arr = m_config.value("numbers").toArray();
+    for (int i = 0; i < arr.size(); ++i)
+        if (arr.at(i).toObject().value("id").toString() == id)
+            return i;
+    return -1;
+}
+
+bool ChannelViewModel::updateNumber(const QString &id, const std::function<void(QJsonObject &)> &fn)
+{
+    QJsonArray arr = m_config.value("numbers").toArray();
+    for (int i = 0; i < arr.size(); ++i) {
+        if (arr.at(i).toObject().value("id").toString() == id) {
+            QJsonObject o = arr.at(i).toObject();
+            fn(o);
+            arr[i] = o;
+            m_config.insert("numbers", arr);
+            return true;
+        }
+    }
+    return false;
+}
+
+void ChannelViewModel::setProcState(const QString &id, const QString &state)
+{
+    m_procStates.insert(id, state);
+}
+
+bool ChannelViewModel::sidecarsAllowed() const
+{
+    if (qEnvironmentVariableIsSet("ZABOT_ALLOW_SIDECARS"))
+        return true;
+    const QString pgrep = QStandardPaths::findExecutable("pgrep");
+    if (pgrep.isEmpty())
+        return true;
+    // Avoid running a second sidecar beside the original desktop app (same WhatsApp session).
+    QProcess p;
+    p.start(pgrep, { "-f", QStringLiteral("/opt/zabot/usr/bin/zabot-desktop") });
+    if (!p.waitForFinished(300))
+        return true;
+    return p.exitCode() != 0;
+}
+
+void ChannelViewModel::ensureStarted()
+{
+    if (m_started)
+        return;
+    m_started = true;
+    if (!m_present || !sidecarsAllowed())
+        return;
+    const QJsonArray arr = m_config.value("numbers").toArray();
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString id = o.value("id").toString();
+        if (id.isEmpty() || o.value("paused").toBool(false))
+            continue;
+        ensureSidecar(id);
+    }
+}
+
+void ChannelViewModel::ensureSidecar(const QString &numberId)
+{
+    if (numberId.isEmpty() || m_procs.contains(numberId))
+        return;
+    const QString program = QStringLiteral("/opt/zabot/usr/bin/zabot-%1").arg(m_platform);
+    if (!QFileInfo::exists(program)) {
+        setProcState(numberId, QStringLiteral("unavailable"));
+        return;
+    }
+    const QString dir = dataDir() + "/channels/" + numberId;
+    QDir().mkpath(dir);
+    Proc *pr = new Proc;
+    pr->id = numberId;
+    pr->dir = dir;
+    pr->nextId = 1;
+    pr->process = new QProcess(this);
+    pr->process->setProgram(program);
+    pr->process->setArguments({ "--dir", dir, "--device", "zabot" });
+    pr->process->setProcessChannelMode(QProcess::SeparateChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (qEnvironmentVariableIsSet("ZABOT_TEST_SIDECAR_PROXY")) {
+        const QString proxy = qEnvironmentVariable("ZABOT_TEST_SIDECAR_PROXY");
+        env.insert("HTTPS_PROXY", proxy);
+        env.insert("HTTP_PROXY", proxy);
+        if (qEnvironmentVariableIsSet("ZABOT_TEST_SIDECAR_CA")) {
+            env.insert("SSL_CERT_FILE", qEnvironmentVariable("ZABOT_TEST_SIDECAR_CA"));
+            env.insert("SSL_CERT_DIR", "/nonexistent");
+        }
+    }
+    pr->process->setProcessEnvironment(env);
+    m_procs.insert(numberId, pr);
+    m_nextIds.insert(numberId, 1);
+    m_bufs.insert(numberId, QByteArray());
+    setProcState(numberId, QStringLiteral("connecting"));
+
+    connect(pr->process, &QProcess::readyReadStandardOutput, this, [this, numberId]() {
+        Proc *p = m_procs.value(numberId);
+        if (!p || !p->process)
+            return;
+        QByteArray &buf = m_bufs[numberId];
+        buf += p->process->readAllStandardOutput();
+        int nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+            const QByteArray line = buf.left(nl).trimmed();
+            buf.remove(0, nl + 1);
+            if (!line.isEmpty())
+                handleLine(numberId, line);
+        }
+    });
+    connect(pr->process, &QProcess::readyReadStandardError, this, [this, numberId]() {
+        Proc *p = m_procs.value(numberId);
+        if (p && p->process)
+            p->process->readAllStandardError();
+    });
+    connect(pr->process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, numberId](int code, QProcess::ExitStatus) {
+        Proc *p = m_procs.value(numberId);
+        if (p && !p->linking) {
+            setProcState(numberId, QStringLiteral("disconnected"));
+            emitRevision();
+        }
+        Q_UNUSED(code);
+    });
+    connect(pr->process, &QProcess::errorOccurred, this, [this, numberId](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) {
+            Proc *p = m_procs.value(numberId);
+            if (p && p->linking) {
+                const QString msg = QStringLiteral("Falha ao iniciar o programa do %1.").arg(m_name);
+                m_link.insert("active", false);
+                m_link.insert("error", msg);
+                emit failed(msg);
+                emitRevision();
+            } else {
+                setProcState(numberId, QStringLiteral("connect_failed"));
+                emitRevision();
+            }
+        }
+    });
+    pr->process->start();
+}
+
+void ChannelViewModel::stopSidecar(const QString &numberId)
+{
+    Proc *p = m_procs.take(numberId);
+    if (!p)
+        return;
+    m_bufs.remove(numberId);
+    m_callbacks.remove(numberId);
+    if (p->process) {
+        p->process->disconnect(this);
+        if (p->process->state() != QProcess::NotRunning) {
+            p->process->kill();
+            p->process->waitForFinished(800);
+        }
+        p->process->deleteLater();
+    }
+    delete p;
+}
+
+void ChannelViewModel::sendOp(const QString &numberId, const QString &op, const QJsonObject &args,
+                              std::function<void(const QJsonObject &)> callback)
+{
+    auto it = m_procs.find(numberId);
+    if (it == m_procs.end() || !it.value() || !it.value()->process
+        || it.value()->process->state() == QProcess::NotRunning) {
+        if (callback)
+            callback(QJsonObject{ { "error", QStringLiteral("canal indisponível") }, { "ok", false } });
+        return;
+    }
+    Proc *p = it.value();
+    const int id = p->nextId++;
+    if (callback)
+        p->callbacks.insert(id, callback);
+    QJsonObject req;
+    req.insert("id", id);
+    req.insert("op", op);
+    req.insert("args", args);
+    p->process->write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void ChannelViewModel::handleLine(const QString &numberId, const QByteArray &line)
+{
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+    const QJsonObject obj = doc.object();
+    if (obj.contains("event")) {
+        handleEvent(numberId, obj);
+        return;
+    }
+    if (obj.contains("id")) {
+        const int id = int(obj.value("id").toDouble());
+        handleReply(numberId, id, obj);
+    }
+}
+
+void ChannelViewModel::handleReply(const QString &numberId, int reqId, const QJsonObject &msg)
+{
+    Proc *p = m_procs.value(numberId);
+    if (!p)
+        return;
+    if (p->callbacks.contains(reqId)) {
+        auto cb = p->callbacks.take(reqId);
+        cb(msg);
+    }
+}
+
+static QString maskedPhoneValue(const QString &phone)
+{
+    QString digits;
+    for (const QChar c : phone)
+        if (c.isDigit()) digits += c;
+    if (digits.size() >= 8)
+        return QStringLiteral("+%1 •••••-%2").arg(digits.left(2), digits.right(4));
+    if (digits.size() >= 4)
+        return QStringLiteral("•••••-%1").arg(digits.right(4));
+    return phone;
+}
+
+QString ChannelViewModel::normalizePhone(const QString &raw) const
+{
+    QString digits;
+    for (const QChar c : raw)
+        if (c.isDigit()) digits += c;
+    return digits;
+}
+
+QString ChannelViewModel::maskPhone(const QString &phone)
+{
+    return maskedPhoneValue(phone);
+}
+
+void ChannelViewModel::finishNewNumber(const QString &numberId, const QJsonObject &ev)
+{
+    QJsonArray arr = m_config.value("numbers").toArray();
+    int idx = numberIndex(numberId);
+    QJsonObject o;
+    if (idx >= 0)
+        o = arr.at(idx).toObject();
+    if (o.isEmpty()) {
+        o.insert("id", numberId);
+        o.insert("linked_at", double(nowMs()));
+        o.insert("paused", false);
+        QJsonObject settings;
+        settings.insert("personal", m_platform == QLatin1String("whatsapp") && m_link.value("mode").toString() == "personal");
+        settings.insert("working_message", true);
+        settings.insert("reactions", true);
+        o.insert("settings", settings);
+        o.insert("allowed", QJsonArray());
+        o.insert("pairings", QJsonArray());
+    }
+    const QString phone = ev.value("phone").toString(o.value("phone").toString());
+    const QString uname = ev.value("username").toString(o.value("username").toString());
+    const QString nm = ev.value("name").toString(o.value("name").toString(phone));
+    o.insert("phone", phone);
+    o.insert("username", uname);
+    if (!nm.isEmpty()) o.insert("name", nm);
+    if (!ev.value("jid").toString().isEmpty())
+        o.insert("jid", ev.value("jid").toString());
+    if (idx >= 0) arr[idx] = o; else arr.append(o);
+    m_config.insert("numbers", arr);
+    saveConfig();
+    m_link.insert("linked", numberId);
+    m_link.insert("active", false);
+    m_link.insert("error", QString());
+    m_linkNumberId.clear();
+    m_linkNew = false;
+    setProcState(numberId, QStringLiteral("online"));
+    emitRevision();
+}
+
+void ChannelViewModel::handleEvent(const QString &numberId, const QJsonObject &ev)
+{
+    const QString evn = ev.value("event").toString();
+    const bool linkingThis = m_linkNumberId == numberId && m_link.value("linked").toString().isEmpty();
+    if (evn == QLatin1String("hello")) {
+        const bool linked = ev.value("linked").toBool(false);
+        if (linked) {
+            setProcState(numberId, QStringLiteral("online"));
+            sendOp(numberId, QStringLiteral("start"), QJsonObject{ { "migrate", false } });
+        } else if (!linkingThis) {
+            setProcState(numberId, QStringLiteral("logged_out"));
+        }
+        emitRevision();
+        return;
+    }
+    if (evn == QLatin1String("connected") || evn == QLatin1String("linked")) {
+        if (m_linkNumberId == numberId && m_link.value("linked").toString().isEmpty()) {
+            finishNewNumber(numberId, ev);
+            return;
+        }
+        const QJsonArray arr = m_config.value("numbers").toArray();
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            if (o.value("id").toString() != numberId)
+                continue;
+            QString uname = ev.value("username").toString(o.value("username").toString());
+            QString nm = ev.value("name").toString(o.value("name").toString());
+            const QString phone = ev.value("phone").toString(o.value("phone").toString());
+            updateNumber(numberId, [&](QJsonObject &n) {
+                n.insert("phone", phone);
+                if (!uname.isEmpty()) n.insert("username", uname);
+                if (!nm.isEmpty()) n.insert("name", nm);
+                if (!ev.value("jid").toString().isEmpty()) n.insert("jid", ev.value("jid").toString());
+            });
+            saveConfig();
+            break;
+        }
+        setProcState(numberId, QStringLiteral("online"));
+        emitRevision();
+        return;
+    }
+    if (evn == QLatin1String("qr")) {
+        if (linkingThis) {
+            m_link.insert("active", true);
+            if (ev.contains("matrix")) m_link.insert("matrix", ev.value("matrix").toArray().toVariantList());
+            if (ev.contains("expires_ms")) m_link.insert("expires", ev.value("expires_ms").toVariant());
+            const QString code = ev.value("code").toString();
+            if (m_link.value("mode").toString() == QLatin1String("phone") && !code.isEmpty() && !code.startsWith("http"))
+                m_link.insert("code", code);
+            if (ev.contains("url")) m_link.insert("url", ev.value("url").toString());
+            emitRevision();
+        }
+        return;
+    }
+    if (evn == QLatin1String("link_failed") || evn == QLatin1String("link_error")) {
+        if (linkingThis) {
+            const QString msg = ev.value("error").toString(ev.value("message").toString(QStringLiteral("Não foi possível vincular.")));
+            m_link.insert("active", false);
+            m_link.insert("error", msg);
+            m_link.insert("linked", QString());
+            if (m_linkNew) {
+                stopSidecar(numberId);
+                QDir(dataDir() + "/channels/" + numberId).removeRecursively();
+            }
+            m_linkNumberId.clear();
+            m_linkNew = false;
+            emit failed(msg);
+            emitRevision();
+        }
+        return;
+    }
+    if (evn == QLatin1String("message")) {
+        handleIncoming(numberId, ev);
+        return;
+    }
+    // Status events: disconnected, unstable, logged_out, banned, outdated, connect_failed, crashed.
+    static const QStringList statusEvents = { "disconnected", "unstable", "logged_out", "banned", "outdated", "connect_failed", "crashed" };
+    if (statusEvents.contains(evn)) {
+        setProcState(numberId, evn);
+        emitRevision();
+        return;
+    }
+    // Unknown event with a pairing code while linking (WhatsApp phone mode).
+    if (linkingThis && (ev.contains("code") || ev.contains("url"))) {
+        if (ev.contains("code")) m_link.insert("code", ev.value("code").toString());
+        if (ev.contains("url")) m_link.insert("url", ev.value("url").toString());
+        m_link.insert("active", true);
+        emitRevision();
+    }
+}
+
+void ChannelViewModel::handleIncoming(const QString &numberId, const QJsonObject &ev)
+{
+    if (ev.value("from_me").toBool(false))
+        return;
+    const int idx = numberIndex(numberId);
+    if (idx < 0)
+        return;
+    const QJsonObject number = m_config.value("numbers").toArray().at(idx).toObject();
+    if (number.value("paused").toBool(false))
+        return;
+    if (m_procStates.value(numberId) == QLatin1String("paused"))
+        return;
+    const QString chat = ev.value("chat").toString();
+    const QString sender = ev.value("sender").toString();
+    const QString phone = ev.value("phone").toString();
+    const bool group = ev.value("group").toBool(false);
+    const QString chatName = ev.value("chat_name").toString();
+    const QString senderName = ev.value("name").toString(phone);
+    const QString text = ev.value("text").toString();
+    const QString kind = ev.value("kind").toString();
+    const QJsonObject settings = number.value("settings").toObject();
+    const bool personal = settings.value("personal").toBool(m_platform == QLatin1String("whatsapp"));
+    {
+        QJsonObject evForSignal = ev;
+        evForSignal.insert("name", senderName);
+        evForSignal.insert("chat_name", chatName);
+        emit messageReceived(m_platform, numberId, evForSignal);
+    }
+
+    QJsonArray allowed = number.value("allowed").toArray();
+    auto matchesAllowed = [&](const QJsonValue &av) {
+        const QJsonObject a = av.toObject();
+        const QString aid = a.value("id").toString();
+        if (aid.isEmpty()) return false;
+        if (a.value("group").toBool(false) != group) return false;
+        return aid == chat || aid == sender || aid == phone || (!chat.isEmpty() && chat.startsWith(aid));
+    };
+    bool isAllowed = false;
+    bool readOnly = false;
+    for (const QJsonValue &av : allowed) {
+        if (matchesAllowed(av)) {
+            isAllowed = true;
+            readOnly = av.toObject().value("readOnly").toBool(false);
+            break;
+        }
+    }
+
+    // Telegram: link a chat through a one-time t.me deep-link code.
+    if (m_platform == QLatin1String("telegram") && !isAllowed && text.trimmed().startsWith(QLatin1String("/start"))) {
+        const QString code = text.trimmed().mid(6).trimmed().section(' ', 0, 0);
+        auto it = m_chatLinks.find(code);
+        if (it != m_chatLinks.end()) {
+            const qint64 expires = qint64(it.value().value("expires").toLongLong());
+            if (expires == 0 || expires > nowMs()) {
+                QJsonObject entry;
+                entry.insert("id", chat);
+                entry.insert("name", chatName.isEmpty() ? senderName : chatName);
+                entry.insert("masked", maskedPhoneValue(phone));
+                entry.insert("group", group);
+                entry.insert("readOnly", false);
+                allowed.append(entry);
+                updateNumber(numberId, [&](QJsonObject &n) { n.insert("allowed", allowed); });
+                saveConfig();
+                m_chatLinks.remove(code);
+                const QString label = chatName.isEmpty() ? senderName : chatName;
+                emit chatLinked(numberId, label, group ? label : QString());
+                sendChannelMessage(numberId, chat, QStringLiteral("Chat vinculado ao zabot."));
+                emitRevision();
+                return;
+            }
+        }
+    }
+
+    if (!isAllowed) {
+        if (personal) {
+            // Personal numbers only answer the owner (self chat) or explicitly allowed contacts.
+            return;
+        }
+        // Dedicated number: send the sender a pairing code once and keep it pending.
+        QJsonArray pairings = number.value("pairings").toArray();
+        for (const QJsonValue &pv : pairings) {
+            const QJsonObject po = pv.toObject();
+            if (po.value("chat").toString() == chat) {
+                // Already pending: remind the code once in a while only if they write again? Keep quiet.
+                return;
+            }
+        }
+        const int codeNum = 100000 + QRandomGenerator::global()->bounded(900000);
+        const QString code = QString::number(codeNum);
+        const QString masked = maskedPhoneValue(phone);
+        QJsonObject p;
+        p.insert("code", code);
+        p.insert("chat", chat);
+        p.insert("sender", sender);
+        p.insert("name", senderName);
+        p.insert("masked", masked);
+        p.insert("group", group);
+        p.insert("at", double(nowMs()));
+        pairings.append(p);
+        updateNumber(numberId, [&](QJsonObject &n) { n.insert("pairings", pairings); });
+        saveConfig();
+        sendChannelMessage(numberId, chat,
+            QStringLiteral("Olá! Para falar com o assistente, peça ao responsável para aprovar o código %1.").arg(code));
+        emitRevision();
+        return;
+    }
+
+    // Groups only get answers when the bot is mentioned or someone replies to it.
+    if (group) {
+        const bool mentionsMe = ev.value("mentions_me").toBool(false);
+        const bool repliesToMe = ev.value("replies_to_me").toBool(false);
+        if (!mentionsMe && !repliesToMe)
+            return;
+    }
+    if (readOnly && !text.trimmed().isEmpty()) {
+        // Read-only contacts can write but we still deliver to the bot? Semantics: no tasks.
+        // They can chat, but the bot only replies to the owner; ignore for routing.
+        return;
+    }
+    QJsonObject evCopy = ev;
+    evCopy.insert("name", senderName);
+    evCopy.insert("chat_name", chatName);
+    routeToBot(numberId, evCopy, text);
+}
+
+void ChannelViewModel::sendChannelMessage(const QString &numberId, const QString &chat, const QString &text,
+                                          const QString &quote, const QString &quoteSender, const QString &file)
+{
+    QJsonObject args;
+    args.insert("chat", chat);
+    args.insert("text", text);
+    if (!quote.isEmpty()) {
+        args.insert("quote", quote);
+        if (!quoteSender.isEmpty() && m_platform == QLatin1String("whatsapp"))
+            args.insert("quote_sender", quoteSender);
+    }
+    if (!file.isEmpty())
+        args.insert("file", file);
+    sendOp(numberId, QStringLiteral("send"), args);
+}
+
+void ChannelViewModel::routeToBot(const QString &numberId, const QJsonObject &ev, const QString &text)
+{
+    const QString botId = m_config.value("orchestrator").toString();
+    if (botId.isEmpty() || !m_bots)
+        return;
+    const QVariantMap bot = m_bots->bot(botId);
+    if (bot.isEmpty())
+        return;
+    const QString chat = ev.value("chat").toString();
+    const QString key = numberId + "|" + chat;
+    const QString senderName = ev.value("name").toString();
+    const bool group = ev.value("group").toBool(false);
+    const QString chatName = ev.value("chat_name").toString();
+    const QString messageId = ev.value("id").toString();
+    const QString sender = ev.value("sender").toString();
+
+    AcpClient *client = m_chatAgents.value(key);
+    if (!client || !client->isRunning()) {
+        const QString agent = bot.value("agent").toString();
+        const QVariantMap launch = m_bots->launchFor(agent, botId);
+        const QString program = launch.value("program").toString();
+        if (program.isEmpty()) {
+            emit failed(QStringLiteral("O agente do %1 não está instalado.").arg(m_name));
+            return;
+        }
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("PATH", QStringLiteral("/opt/zabot/node/bin:%1/.local/bin:%2").arg(QDir::homePath(), env.value("PATH")));
+        if (!launch.value("envName").toString().isEmpty())
+            env.insert(launch.value("envName").toString(), launch.value("envValue").toString());
+        env.insert("TERM", "xterm-256color");
+        const QString cwd = launch.value("cwd").toString();
+        QDir().mkpath(cwd);
+        AcpClient *c = new AcpClient(this);
+        client = c;
+        m_chatAgents.insert(key, c);
+        m_chatChunks.insert(key, QString());
+        m_chatBotId.insert(key, botId);
+        connect(c, &AcpClient::chunk, this, [this, key](const QString &chunk) { m_chatChunks[key] += chunk; });
+        connect(c, &AcpClient::promptFinished, this, [this, key, numberId, chat, messageId, sender](const QString &stopReason) {
+            const QString reply = m_chatChunks.value(key).trimmed();
+            m_chatChunks.insert(key, QString());
+            sendOp(numberId, QStringLiteral("typing"), QJsonObject{ { "chat", chat }, { "on", false } });
+            if (!reply.isEmpty() && stopReason != QLatin1String("cancelled")) {
+                sendChannelMessage(numberId, chat, reply, messageId, sender);
+                emitRevision();
+            }
+        });
+        connect(c, &AcpClient::failed, this, [this, key, numberId](const QString &message) {
+            Q_UNUSED(key);
+            Q_UNUSED(numberId);
+            m_chatChunks.insert(key, QString());
+            emit failed(message);
+        });
+        QString systemPrompt = QStringLiteral("Você é o Orquestrador do %1 e conversa por mensagens recebidas neste canal. ")
+                .arg(m_name);
+        if (!bot.value("instruction").toString().isEmpty())
+            systemPrompt += QStringLiteral("\n\n## Função\n%1\n").arg(bot.value("instruction").toString());
+        systemPrompt += QStringLiteral("\nResponda de forma direta e breve à mensagem recebida; o texto da sua resposta será enviado de volta ao chat.");
+        c->connectSession(cwd, bot.value("model").toString(), bot.value("effort").toString(),
+                          QStringLiteral("auto"), QJsonArray(), systemPrompt);
+        QDir().mkpath(dataDir() + "/logs");
+        c->start(program, launch.value("args").toStringList(), cwd, env,
+                 dataDir() + "/logs/clone-acp-" + botId + ".log");
+    }
+    sendOp(numberId, QStringLiteral("typing"), QJsonObject{ { "chat", chat }, { "on", true } });
+    QString prompt;
+    if (group)
+        prompt = QStringLiteral("Mensagem no grupo \"%1\" de %2: %3").arg(chatName, senderName, text);
+    else
+        prompt = QStringLiteral("Mensagem de %1: %2").arg(senderName, text);
+    if (text.trimmed().isEmpty())
+        prompt = QStringLiteral("%1 enviou um anexo (%2).").arg(senderName, ev.value("kind").toString(QStringLiteral("arquivo")));
+    QJsonArray blocks;
+    QJsonObject tb;
+    tb.insert("type", "text");
+    tb.insert("text", prompt);
+    blocks.append(tb);
+    client->prompt(blocks);
 }
 
 QVariantList ChannelViewModel::numbers() const
 {
+    const_cast<ChannelViewModel *>(this)->ensureStarted();
     QVariantList out;
-    for (const QJsonValue &v : m_config.value("numbers").toArray()) {
+    const QJsonArray arr = m_config.value("numbers").toArray();
+    for (const QJsonValue &v : arr) {
         const QJsonObject o = v.toObject();
-        QVariantMap m;
         const QString id = o.value("id").toString();
+        const QString phone = o.value("phone").toString();
+        const bool paused = o.value("paused").toBool(false);
+        QString state = m_procStates.value(id);
+        if (paused)
+            state = QStringLiteral("paused");
+        else if (state.isEmpty())
+            state = QStringLiteral("online");
+        QVariantMap m;
         m.insert("id", id);
-        m.insert("phone", o.value("phone").toString());
+        m.insert("phone", phone);
         m.insert("jid", o.value("jid").toString());
         m.insert("name", o.value("name").toString());
         m.insert("username", o.value("username").toString());
-        m.insert("linkedAt", double(o.value("linked_at").toDouble()));
-        const bool paused = o.value("paused").toBool(false);
-        m.insert("state", paused ? QStringLiteral("paused") : QStringLiteral("online"));
+        m.insert("masked", o.value("masked").toString(maskedPhoneValue(phone)));
+        m.insert("state", state);
+        m.insert("paused", paused);
+        const double linkedMs = o.value("linked_at").toDouble(0);
+        m.insert("linkedAt", linkedMs > 0 ? QDateTime::fromMSecsSinceEpoch(qint64(linkedMs)).toString("dd/MM/yyyy HH:mm") : QString());
         m.insert("pairings", o.value("pairings").toArray().toVariantList());
+        m.insert("allowed", o.value("allowed").toArray().toVariantList());
         const QJsonObject st = o.value("settings").toObject();
-        m.insert("personal", st.value("personal").toBool(true));
+        const bool personal = st.value("personal").toBool(m_platform == QLatin1String("whatsapp"));
+        m.insert("personal", personal);
         m.insert("workingMessage", st.value("working_message").toBool(true));
         m.insert("reactions", st.value("reactions").toBool(true));
-        m.insert("allowed", o.value("allowed").toArray().toVariantList());
         m.insert("readOnly", o.value("read_only").toBool(false));
-        m.insert("workingMessageOn", st.value("working_message").toBool(true));
         out << m;
     }
     return out;
@@ -4181,13 +5356,444 @@ QVariantList ChannelViewModel::numbers() const
 
 QVariantMap ChannelViewModel::linkStatus() const
 {
-    QVariantMap m;
-    m.insert("active", false);
-    m.insert("error", QString());
-    m.insert("code", QString());
-    m.insert("matrix", QVariantList());
-    m.insert("linked", false);
-    return m;
+    return m_link;
+}
+
+QString ChannelViewModel::orchestrator() const
+{
+    return m_config.value("orchestrator").toString();
+}
+
+QString ChannelViewModel::installUrl(const QString &phone) const
+{
+    if (m_platform != QLatin1String("discord"))
+        return QString();
+    QString digits;
+    for (const QChar c : phone)
+        if (c.isDigit()) digits += c;
+    if (digits.isEmpty())
+        return QString();
+    return QStringLiteral("https://discord.com/oauth2/authorize?client_id=%1&scope=bot&permissions=68608").arg(digits);
+}
+
+QString ChannelViewModel::chatLinkUrl(const QString &number, bool group)
+{
+    int idx = numberIndex(number);
+    if (idx < 0) {
+        // The dialog may pass the number's phone/id interchangeably; find by phone too.
+        const QJsonArray arr = m_config.value("numbers").toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            if (arr.at(i).toObject().value("phone").toString() == number) { idx = i; break; }
+        }
+    }
+    if (idx < 0)
+        return QString();
+    const QJsonObject o = m_config.value("numbers").toArray().at(idx).toObject();
+    const QString id = o.value("id").toString();
+    const QString username = o.value("username").toString();
+    if (username.isEmpty()) {
+        emit const_cast<ChannelViewModel *>(this)->failed(QStringLiteral("O bot ainda não tem nome de usuário."));
+        return QString();
+    }
+    QString code;
+    const QString alphabet = QStringLiteral("ABCDEFGHJKLMNPQRSTUVWXYZ23456789");
+    for (int i = 0; i < 8; ++i)
+        code += alphabet.at(QRandomGenerator::global()->bounded(alphabet.size()));
+    QVariantMap info;
+    info.insert("number", id);
+    info.insert("group", group);
+    info.insert("expires", double(nowMs() + 15 * 60 * 1000));
+    m_chatLinks.insert(code, info);
+    return QStringLiteral("https://t.me/%1?%2=%3").arg(username, group ? QStringLiteral("startgroup") : QStringLiteral("start"), code);
+}
+
+void ChannelViewModel::link(const QString &mode, const QString &value)
+{
+    // Cancel a previous unfinished link first.
+    if (m_link.value("active").toBool() && m_link.value("linked").toString().isEmpty())
+        cancelLink();
+    m_link.clear();
+    m_link = { { "active", false }, { "linked", QString() }, { "error", QString() }, { "mode", mode } };
+    const QString prefix = m_platform == QLatin1String("whatsapp") ? QStringLiteral("wa_")
+            : m_platform == QLatin1String("telegram") ? QStringLiteral("tg_") : QStringLiteral("dc_");
+    const QString id = prefix + QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-').left(12);
+    m_linkNumberId = id;
+    m_linkNew = true;
+    if (m_platform == QLatin1String("whatsapp")) {
+        if (mode == QLatin1String("token")) {
+            m_linkNumberId.clear();
+            m_linkNew = false;
+            emit failed(QStringLiteral("O WhatsApp vincula por QR ou pelo número."));
+            return;
+        }
+        m_link.insert("active", true);
+        ensureSidecar(id);
+        Proc *p = m_procs.value(id);
+        if (p) p->linking = true;
+        sendOp(id, QStringLiteral("link"), QJsonObject{ { "mode", mode }, { "phone", value.trimmed() } },
+               [this, id](const QJsonObject &resp) {
+            Proc *proc = m_procs.value(id);
+            if (proc) proc->linking = false;
+            if (resp.contains("error")) {
+                const QString msg = resp.value("error").toString();
+                m_link.insert("active", false);
+                m_link.insert("error", msg);
+                if (m_linkNew) {
+                    stopSidecar(id);
+                    QDir(dataDir() + "/channels/" + id).removeRecursively();
+                }
+                m_linkNumberId.clear();
+                m_linkNew = false;
+                emit failed(msg);
+                emitRevision();
+            }
+        });
+        emitRevision();
+        return;
+    }
+    // Telegram / Discord: token do bot (@BotFather / Developer Portal).
+    m_link.insert("active", true);
+    ensureSidecar(id);
+    Proc *p = m_procs.value(id);
+    if (p) p->linking = true;
+    sendOp(id, QStringLiteral("link"), QJsonObject{ { "mode", "token" }, { "phone", value.trimmed() } },
+           [this, id](const QJsonObject &resp) {
+        Proc *proc = m_procs.value(id);
+        if (proc) proc->linking = false;
+        if (resp.contains("error")) {
+            const QString msg = resp.value("error").toString();
+            m_link.insert("active", false);
+            m_link.insert("error", msg);
+            if (m_linkNew) {
+                stopSidecar(id);
+                QDir(dataDir() + "/channels/" + id).removeRecursively();
+            }
+            m_linkNumberId.clear();
+            m_linkNew = false;
+            emit failed(msg);
+            emitRevision();
+        }
+    });
+    emitRevision();
+}
+
+void ChannelViewModel::cancelLink()
+{
+    const bool unfinished = m_link.value("linked").toString().isEmpty() && m_link.value("active").toBool();
+    if (unfinished && !m_linkNumberId.isEmpty()) {
+        const QString id = m_linkNumberId;
+        Proc *p = m_procs.value(id);
+        if (p && p->linking) {
+            sendOp(id, QStringLiteral("cancel_link"), QJsonObject());
+            p->linking = false;
+        }
+        if (m_linkNew) {
+            stopSidecar(id);
+            QDir(dataDir() + "/channels/" + id).removeRecursively();
+        }
+    }
+    m_link.clear();
+    m_linkNumberId.clear();
+    m_linkNew = false;
+    m_link = { { "active", false }, { "linked", QString() }, { "error", QString() } };
+    emitRevision();
+}
+
+void ChannelViewModel::setSetting(const QString &id, const QString &key, const QVariant &value)
+{
+    QString skey = key;
+    if (key == QLatin1String("workingMessage")) skey = QStringLiteral("working_message");
+    updateNumber(id, [&](QJsonObject &o) {
+        QJsonObject st = o.value("settings").toObject();
+        st.insert(skey, QJsonValue::fromVariant(value));
+        o.insert("settings", st);
+    });
+    saveConfig();
+    emitRevision();
+}
+
+void ChannelViewModel::setOrchestrator(const QString &agent, const QString &model, const QString &effort, const QString &extra)
+{
+    Q_UNUSED(extra);
+    if (!m_bots) {
+        emit failed(QStringLiteral("Agentes indisponíveis."));
+        return;
+    }
+    QString color = QStringLiteral("#2f80ed");
+    if (m_platform == QLatin1String("whatsapp")) color = QStringLiteral("#25d366");
+    else if (m_platform == QLatin1String("telegram")) color = QStringLiteral("#2aabee");
+    else if (m_platform == QLatin1String("discord")) color = QStringLiteral("#5865f2");
+    const QString existing = m_config.value("orchestrator").toString();
+    if (!existing.isEmpty() && !m_bots->bot(existing).isEmpty()) {
+        emit orchestratorReady(existing);
+        return;
+    }
+    const QString suffix = QStringLiteral("-orquestrador");
+    // Bots.save creates a unique id from the name; use the readable bot name.
+    QVariantMap form;
+    form.insert("name", QStringLiteral("Orquestrador do %1").arg(m_name));
+    form.insert("title", QStringLiteral("Responde no %1 e consulta a equipe").arg(m_name));
+    form.insert("instruction", QStringLiteral("Você é o Orquestrador do %1: recebe mensagens dos chats aprovados e responde por eles. Consulte a equipe de agentes quando for preciso.").arg(m_name));
+    form.insert("icon", QStringLiteral("flabot"));
+    form.insert("color", color);
+    form.insert("agent", agent);
+    form.insert("model", model);
+    form.insert("effort", effort);
+    Q_UNUSED(suffix);
+    m_orchTicket = m_bots->save(form, true);
+}
+
+QVariantList ChannelViewModel::groups(const QString &number) const
+{
+    Q_UNUSED(number);
+    return {};
+}
+
+void ChannelViewModel::loadGroups(const QString &number)
+{
+    ensureStarted();
+    const int idx = numberIndex(number);
+    const QString id = idx >= 0 ? number : number;
+    if (!m_procs.contains(id)) {
+        // Try matching by phone if the dialog passed the phone.
+        const QJsonArray arr = m_config.value("numbers").toArray();
+        for (const QJsonValue &v : arr) {
+            const QJsonObject o = v.toObject();
+            if (o.value("phone").toString() == number) {
+                loadGroups(o.value("id").toString());
+                return;
+            }
+        }
+        emit groupsLoaded(number, QVariantList());
+        return;
+    }
+    sendOp(id, QStringLiteral("groups"), QJsonObject(), [this, number](const QJsonObject &resp) {
+        if (resp.contains("error")) {
+            emit failed(resp.value("error").toString());
+            emit groupsLoaded(number, QVariantList());
+            return;
+        }
+        emit groupsLoaded(number, resp.value("groups").toArray().toVariantList());
+    });
+}
+
+void ChannelViewModel::addGroup(const QString &number, const QString &jid, const QString &name)
+{
+    QJsonObject entry;
+    entry.insert("id", jid);
+    entry.insert("name", name.isEmpty() ? jid : name);
+    entry.insert("masked", QString());
+    entry.insert("group", true);
+    entry.insert("readOnly", false);
+    updateNumber(number, [&](QJsonObject &o) {
+        QJsonArray allowed = o.value("allowed").toArray();
+        bool exists = false;
+        for (const QJsonValue &v : allowed)
+            if (v.toObject().value("id").toString() == jid) exists = true;
+        if (!exists) allowed.append(entry);
+        o.insert("allowed", allowed);
+    });
+    saveConfig();
+    emit added(number);
+    emitRevision();
+}
+
+void ChannelViewModel::addContact(const QString &number, const QString &phone, const QString &name, bool readOnly)
+{
+    const QString digits = normalizePhone(phone);
+    if (digits.size() < 8) {
+        emit failed(QStringLiteral("Número de telefone inválido."));
+        return;
+    }
+    const QString masked = maskedPhoneValue(digits);
+    auto addEntry = [this, number, digits, name, readOnly, masked](const QString &jid, const QString &resolvedName) {
+        QJsonObject entry;
+        entry.insert("id", jid.isEmpty() ? digits : jid);
+        entry.insert("name", !name.trimmed().isEmpty() ? name.trimmed() : (!resolvedName.isEmpty() ? resolvedName : masked));
+        entry.insert("masked", masked);
+        entry.insert("group", false);
+        entry.insert("readOnly", readOnly);
+        updateNumber(number, [&](QJsonObject &o) {
+            QJsonArray allowed = o.value("allowed").toArray();
+            bool exists = false;
+            for (const QJsonValue &v : allowed)
+                if (v.toObject().value("id").toString() == entry.value("id").toString()) exists = true;
+            if (!exists) allowed.append(entry);
+            o.insert("allowed", allowed);
+        });
+        saveConfig();
+        emit added(number);
+        emitRevision();
+    };
+    // WhatsApp: validate the number through the sidecar when it is running; otherwise accept locally.
+    const QJsonArray arr = m_config.value("numbers").toArray();
+    QString procId = number;
+    if (!m_procs.contains(procId)) {
+        for (const QJsonValue &v : arr)
+            if (v.toObject().value("phone").toString() == number) procId = v.toObject().value("id").toString();
+    }
+    if (m_platform == QLatin1String("whatsapp") && m_procs.contains(procId)) {
+        sendOp(procId, QStringLiteral("lookup"), QJsonObject{ { "phone", digits } }, [addEntry, this](const QJsonObject &resp) {
+            if (resp.contains("error")) {
+                const QString err = resp.value("error").toString();
+                // Not a WhatsApp user or offline: report the sidecar error unless it is just unavailable.
+                if (err.contains(QLatin1String("não encontrado"), Qt::CaseInsensitive) || err.contains(QLatin1String("not found"), Qt::CaseInsensitive)) {
+                    emit failed(QStringLiteral("Este número não tem WhatsApp."));
+                    return;
+                }
+                // Offline lookup: keep local entry so the owner can add it anyway.
+            }
+            QString jid = resp.value("jid").toString();
+            if (jid.isEmpty() && resp.value("chat").isObject())
+                jid = resp.value("chat").toObject().value("jid").toString(resp.value("chat").toObject().value("id").toString());
+            addEntry(jid, resp.value("name").toString());
+        });
+        return;
+    }
+    addEntry(digits, QString());
+}
+
+void ChannelViewModel::setReadOnly(const QString &number, const QString &jid, bool readOnly)
+{
+    updateNumber(number, [&](QJsonObject &o) {
+        QJsonArray allowed = o.value("allowed").toArray();
+        for (int i = 0; i < allowed.size(); ++i) {
+            QJsonObject a = allowed.at(i).toObject();
+            if (a.value("id").toString() == jid) {
+                a.insert("readOnly", readOnly);
+                allowed[i] = a;
+            }
+        }
+        o.insert("allowed", allowed);
+    });
+    saveConfig();
+    emitRevision();
+}
+
+void ChannelViewModel::removeAllowed(const QString &number, const QString &jid)
+{
+    updateNumber(number, [&](QJsonObject &o) {
+        QJsonArray allowed = o.value("allowed").toArray();
+        for (int i = 0; i < allowed.size(); ++i) {
+            if (allowed.at(i).toObject().value("id").toString() == jid) {
+                allowed.removeAt(i);
+                break;
+            }
+        }
+        o.insert("allowed", allowed);
+    });
+    saveConfig();
+    emitRevision();
+}
+
+void ChannelViewModel::approve(const QString &number, const QString &code)
+{
+    bool found = false;
+    QJsonObject pairing;
+    updateNumber(number, [&](QJsonObject &o) {
+        QJsonArray pairings = o.value("pairings").toArray();
+        for (int i = 0; i < pairings.size(); ++i) {
+            if (pairings.at(i).toObject().value("code").toString() == code) {
+                pairing = pairings.at(i).toObject();
+                pairings.removeAt(i);
+                found = true;
+                break;
+            }
+        }
+        o.insert("pairings", pairings);
+        if (found) {
+            QJsonObject entry;
+            entry.insert("id", pairing.value("chat").toString());
+            entry.insert("name", pairing.value("name").toString());
+            entry.insert("masked", pairing.value("masked").toString());
+            entry.insert("group", pairing.value("group").toBool(false));
+            entry.insert("readOnly", false);
+            QJsonArray allowed = o.value("allowed").toArray();
+            allowed.append(entry);
+            o.insert("allowed", allowed);
+        }
+    });
+    if (!found) {
+        emit failed(QStringLiteral("Solicitação não encontrada."));
+        return;
+    }
+    saveConfig();
+    sendChannelMessage(number, pairing.value("chat").toString(), QStringLiteral("Acesso liberado. Pode escrever para o assistente."));
+    emit added(number);
+    emitRevision();
+}
+
+void ChannelViewModel::decline(const QString &number, const QString &code)
+{
+    bool found = false;
+    QString chat;
+    updateNumber(number, [&](QJsonObject &o) {
+        QJsonArray pairings = o.value("pairings").toArray();
+        for (int i = 0; i < pairings.size(); ++i) {
+            if (pairings.at(i).toObject().value("code").toString() == code) {
+                chat = pairings.at(i).toObject().value("chat").toString();
+                pairings.removeAt(i);
+                found = true;
+                break;
+            }
+        }
+        o.insert("pairings", pairings);
+    });
+    if (!found)
+        return;
+    saveConfig();
+    sendChannelMessage(number, chat, QStringLiteral("A solicitação foi recusada."));
+    emitRevision();
+}
+
+void ChannelViewModel::pause(const QString &id, bool paused)
+{
+    updateNumber(id, [&](QJsonObject &o) { o.insert("paused", paused); });
+    saveConfig();
+    if (paused) {
+        setProcState(id, QStringLiteral("paused"));
+    } else {
+        setProcState(id, QStringLiteral("online"));
+        ensureStarted();
+        ensureSidecar(id);
+    }
+    emitRevision();
+}
+
+void ChannelViewModel::reconnect(const QString &id)
+{
+    stopSidecar(id);
+    updateNumber(id, [&](QJsonObject &o) { o.insert("paused", false); });
+    saveConfig();
+    m_procStates.remove(id);
+    ensureStarted();
+    ensureSidecar(id);
+    emitRevision();
+}
+
+void ChannelViewModel::disconnect(const QString &id)
+{
+    Proc *p = m_procs.value(id);
+    if (p) {
+        sendOp(id, QStringLiteral("logout"), QJsonObject());
+        QThread::msleep(120);
+    }
+    stopSidecar(id);
+    m_procStates.remove(id);
+    QJsonArray arr = m_config.value("numbers").toArray();
+    for (int i = 0; i < arr.size(); ++i) {
+        if (arr.at(i).toObject().value("id").toString() == id) {
+            arr.removeAt(i);
+            break;
+        }
+    }
+    const bool wasLast = arr.isEmpty();
+    m_config.insert("numbers", arr);
+    if (wasLast)
+        m_config.remove("orchestrator");
+    saveConfig();
+    QDir(dataDir() + "/channels/" + id).removeRecursively();
+    emitRevision();
 }
 
 void ChannelViewModel::copy(const QString &text)
@@ -4196,9 +5802,6 @@ void ChannelViewModel::copy(const QString &text)
         cb->setText(text);
 }
 
-// ===========================================================================
-// ConsolesViewModel (real PTY terminals)
-// ===========================================================================
 ConsolesViewModel::ConsolesViewModel(QObject *parent) : QObject(parent) {}
 
 ConsolesViewModel::~ConsolesViewModel()
@@ -4366,5 +5969,6 @@ void ConsolesViewModel::close(const QString &id)
     emit closed(id);
     emit listChanged();
 }
+
 
 } // namespace zabot
