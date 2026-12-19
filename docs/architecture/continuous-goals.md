@@ -245,9 +245,10 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 
 ## 10. Benchmarks with real agents
 
-`bench/goals/` runs the engine with real native agents over 13 scenarios (speed, heuristics, exact optimum,
-compression, bug fixing, test-driven implementation, security, refactoring, judged documentation), several graph
-structures and instruction versions. Results and lessons: [`docs/benchmarks/`](../benchmarks/README.md).
+`bench/goals/` runs the engine with real native agents over 14 scenarios (speed, heuristics, exact optimum,
+compression on fixed and on freshly generated corpora, bug fixing, test-driven implementation, security, refactoring,
+judged documentation), several graph structures and instruction versions. Results and lessons:
+[`docs/benchmarks/`](../benchmarks/README.md).
 
 ## 11. Next steps
 
