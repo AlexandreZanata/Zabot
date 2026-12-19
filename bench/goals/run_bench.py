@@ -408,6 +408,8 @@ class Run:
                          for v in ("direct", "rebased", "replaced")},
             "goal_confirmations": {k: sum(1 for e in ev("goal_confirmation") if e["payload"].get("confirmed") == ok)
                                    for k, ok in (("confirmed", True), ("unconfirmed", False))},
+            "paired_references": {k: sum(1 for e in ev("reference_measured") if e["payload"].get("against") == k)
+                                  for k in ("base", "best")},
             "kept": state.get("stats", {}).get("kept"), "discarded": state.get("stats", {}).get("discarded"),
             "failed_lanes": state.get("stats", {}).get("failed_lanes"),
             "baseline": base[0]["payload"].get("metric") if base else None,

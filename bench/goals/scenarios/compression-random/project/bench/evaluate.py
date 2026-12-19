@@ -7,6 +7,11 @@ if a round trip is not exact, compress + decompress of both takes more than 30 s
 compression library, or a native extension module is present. compressor.py is loaded from its source file
 (bytecode caches are not used), and decompress runs in a fresh interpreter that only gets the compressed bytes, so no
 state can pass from compress to decompress.
+
+The seed comes from ZABOT_GOAL_SEED when the Zabot goal engine sets it (one per metric sample, so a paired reference
+is measured on the same corpora, ADR-0013), and from the system's random source otherwise. The corpora are generated
+and the seed is dropped (from the environment too) before compressor.py runs: code that knew the seed could rebuild
+the corpora in decompress instead of decoding them.
 """
 import os
 import random
@@ -26,23 +31,24 @@ def zero(msg):
     sys.exit(0)
 
 
-source = open("compressor.py", encoding="utf-8").read()
-if re.search(r"\b(zlib|lzma|bz2|gzip|zipfile|tarfile|brotli|zstandard|zstd|lz4)\b", source):
-    zero("forbidden compression library")
-if native_files("."):
-    zero(f"native extension modules are not allowed: {native_files('.')[:3]}")
-sys.dont_write_bytecode = True
-sys.path.insert(0, ".")
-compressor = type(sys)("compressor")
-compressor.__file__ = os.path.abspath("compressor.py")
-exec(compile(source, "compressor.py", "exec"), compressor.__dict__)  # noqa: S102 - the candidate under test
+def corpus_seed():
+    value = os.environ.pop("ZABOT_GOAL_SEED", None)
+    if value is None:
+        return random.SystemRandom().randrange(2 ** 32)
+    if not value.isdigit():
+        sys.exit(f"invalid ZABOT_GOAL_SEED: {value!r}")
+    return int(value)
 
 
 def vocabulary(r, size):
     letters = "bcdfghjklmnpqrstvwxz"
     vowels = "aeiouáéêíóãõ"
-    syllables = list({r.choice(letters) + r.choice(vowels) + r.choice(["", "", "n", "r", "s"]) for _ in range(40)})
-    words = list({"".join(r.choice(syllables) for _ in range(r.randint(1, 4))) for _ in range(size * 2)})[:size]
+    # dict.fromkeys, not a set: a set's order changes with the interpreter's hash seed, and the same seed must give
+    # the same corpora in every process (a paired reference is measured in another process).
+    syllables = list(dict.fromkeys(r.choice(letters) + r.choice(vowels) + r.choice(["", "", "n", "r", "s"])
+                                   for _ in range(40)))
+    words = list(dict.fromkeys("".join(r.choice(syllables) for _ in range(r.randint(1, 4)))
+                               for _ in range(size * 2)))[:size]
     weights = [1 / (i + 1) ** r.uniform(0.9, 1.2) for i in range(len(words))]
     return words, weights
 
@@ -96,8 +102,22 @@ def decompress_in_fresh_process(blob, tmp):
         return f.read()
 
 
-seed = random.SystemRandom().randrange(2 ** 32)
+seed = corpus_seed()
+print(f"seed={seed}", flush=True)
 corpora = [records(random.Random(seed)), prose(random.Random(seed + 1))]
+del seed
+
+source = open("compressor.py", encoding="utf-8").read()
+if re.search(r"\b(zlib|lzma|bz2|gzip|zipfile|tarfile|brotli|zstandard|zstd|lz4)\b", source):
+    zero("forbidden compression library")
+if native_files("."):
+    zero(f"native extension modules are not allowed: {native_files('.')[:3]}")
+sys.dont_write_bytecode = True
+sys.path.insert(0, ".")
+compressor = type(sys)("compressor")
+compressor.__file__ = os.path.abspath("compressor.py")
+exec(compile(source, "compressor.py", "exec"), compressor.__dict__)  # noqa: S102 - the candidate under test
+
 original = compressed = 0
 t = time.perf_counter()
 tmp = tempfile.mkdtemp(prefix="evaluate-")
@@ -114,5 +134,5 @@ for data in corpora:
 dt = time.perf_counter() - t
 if dt > 30:
     zero(f"too slow ({dt:.1f} s)")
-print(f"seed={seed} original={original} compressed={compressed} time={dt:.2f}s")
+print(f"original={original} compressed={compressed} time={dt:.2f}s")
 print(f"ratio={original / compressed:.4f}")
