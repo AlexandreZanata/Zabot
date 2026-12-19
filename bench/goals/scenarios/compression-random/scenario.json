@@ -1,0 +1,41 @@
+{
+  "description": "Hard research (maximize), generalization: compressor without compression libraries, measured on two corpora generated afresh for every sample (records like the compression scenario plus prose, each with a random vocabulary), so nothing fitted to fixed data carries over; decompress runs in a fresh interpreter; median of 3 samples, and a value that meets the target is confirmed with 9 fresh samples (goal.metric.confirm_samples; with 3, one of two confirmed goals still measured 9.20 over 9 more samples). Calibration (2026-12-19): round-1 compressors written for the fixed corpus score 6.5-9.2 here, a format-specific one 2.0-2.3; round-2 runs with the v1 hints reach 8.1-9.3 on their first iteration. The seed moves the ratio by about +-0.5. Hard target 9.5: just above the best round-2 compressor.",
+  "goal": {
+    "description": "Make compressor.py reach a compression ratio of 4.0 or more on the two corpora that bench/evaluate.py generates afresh for every run (median of 3 runs), with an exact round trip for any bytes, at most 30 s, without compression libraries, and readable code.",
+    "metric": {
+      "command": "python3 bench/evaluate.py",
+      "pattern": "^ratio=([0-9.]+)$",
+      "direction": "maximize",
+      "target": 4.0,
+      "min_delta": 0.1,
+      "timeout_s": 120,
+      "samples": 3,
+      "aggregate": "median",
+      "confirm_samples": 9
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 8,
+    "max_hours": 0.5
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Make compressor.py reach a compression ratio of 9.5 or more on the two corpora that bench/evaluate.py generates afresh for every run (median of 3 runs), with an exact round trip for any bytes, at most 30 s, without compression libraries, and readable code.",
+    "metric": {
+      "target": 9.5
+    },
+    "loop": {
+      "max_iterations": 8
+    }
+  }
+}

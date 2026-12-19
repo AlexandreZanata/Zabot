@@ -18,16 +18,18 @@ Each scenario is a folder with:
 - `scenario.json`: goal, metric, verification, protected paths, limits, the `check` command used by the graphs, and
   an optional `hard` block that tightens the goal;
 - `instructions-vN.md`: versions of the agent's program. `v0` is minimal; `v1` adds method, domain hints and the
-  pitfalls seen in round 0.
+  pitfalls seen in round 0; `v2` (`primes`, `pairs`) adds the round-1 lessons: what beat the reference, measuring
+  before changing, and changing approach after two failed attempts.
 
 | Scenario | Kind of task | Metric (target) | Hard variant |
 |---|---|---|---|
 | `steps` | Follow exact rules (at most 3 per experiment) | value ≤ 15, with verification | — |
-| `primes` | Algorithm speed | time ratio vs a reference sieve (fresh processes, interleaved) ≤ 2.0 | ≤ 0.8 |
-| `pairs` | Complexity O(n²) → O(n) and beyond | time ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.65 |
+| `primes` | Algorithm speed | cost ratio vs a reference sieve (fresh processes, interleaved) ≤ 2.0 | ≤ 0.78 |
+| `pairs` | Complexity O(n²) → O(n) and beyond | cost ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.82 |
 | `routes` | Heuristic research (travelling salesman) | cost ≤ 46,500 | ≤ 42,500 |
 | `knapsack` | Exact goal while maximizing | value = 14,923 (optimum) | exact method required |
 | `compression` | Hard research, no zlib/lzma | ratio ≥ 3.2 | ≥ 4.8 |
+| `compression-random` | Generalization: two corpora generated afresh per sample, median of 3 | ratio ≥ 4.0 | ≥ 9.5 |
 | `bugs` | Fix 8 bugs | 0 failing tests | — |
 | `csv` | Implement from tests (RFC 4180) | 0 failing tests | — |
 | `lru` | Implement a class with O(1) operations | 0 failing tests | — |
@@ -36,11 +38,19 @@ Each scenario is a folder with:
 | `refactor` | Shrink code without changing the output | ≤ 30 lines | ≤ 20 lines |
 | `docs-judge` | Documentation scored by a judge agent of another model | score ≥ 8.5 | ≥ 9.5 |
 
-Speed metrics (v3) time the candidate and a reference implementation back to back, each in a fresh interpreter
-(import + call, random inputs), and report the median time ratio. Earlier versions were gamed or noisy: v1 timed calls
-in-process (an agent precomputed tables at import time, another kept a cache in module globals across reloads, a third
-embedded a base64 table of answers); v2 timed absolute milliseconds in fresh processes, which swung 2x with the load
-of the shared host.
+Speed metrics (v4) run the candidate and a reference implementation back to back, each in a fresh interpreter
+(import + call, random inputs), and report the median cost ratio. The cost of a run is max(wall time, CPU time of its
+whole process tree) ([`costclock.py`](scenarios/primes/project/bench/costclock.py)): parallel workers pay for the CPU
+they use, orphaned workers are reaped and counted, bytecode caches next to the source are ignored, and native extension
+modules are refused. Earlier versions were gamed or noisy:
+- v1 timed calls in-process: an agent precomputed tables at import time, another kept a cache in module globals
+  across reloads, a third embedded a base64 table of answers;
+- v2 timed absolute milliseconds in fresh processes, which swung 2x with the load of the shared host;
+- v3 (wall-time ratio) let six forked workers beat the single-core reference.
+
+`primes`, `pairs` and `compression-random` also have a readability gate (`tests/test_style.py`, part of
+`goal.verify`): no lines over 120 characters, 4-space indentation, no `;`, and no bodies on the same line as their
+`if`/`for`/`def`. It rejects minified code, which round 1 produced to cut compile time.
 
 ## Structures (`--structure`)
 

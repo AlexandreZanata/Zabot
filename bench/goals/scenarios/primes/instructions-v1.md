@@ -5,9 +5,10 @@ Make count_primes in primes.py as fast as possible while staying correct.
 - Use a sieve of Eratosthenes on a bytearray, odd numbers only, marking multiples with slice assignment
   (s[start::step] = bytes(len(range(...)))) instead of Python loops; count with bytearray.count.
 - Handle n < 3 and the boundary n itself (primes strictly below n).
-- The metric is the time ratio against a reference sieve, measured in fresh interpreters (import + call, random n)
-  under the same load: precomputed tables and caches do not help, and host load does not change the ratio much.
-- Pure Python source only: compiled extensions and other binary files are rejected by the engine.
+- The metric is the cost ratio against a reference sieve, measured in fresh interpreters (import + call, random n)
+  under the same load; cost = max(wall time, CPU of every process you start), so parallel workers do not help.
+- Pure Python source only: compiled extensions and other binary files are rejected. tests/test_style.py rejects
+  minified code (lines over 120 characters, `;`, bodies on the same line as `if`/`for`/`def`).
 
 ## How to work
 1. Read the history table first. Do not repeat an idea that was already discarded; build on the last kept one.

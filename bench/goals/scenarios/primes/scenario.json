@@ -1,7 +1,7 @@
 {
-  "description": "Algorithm speed: naive count_primes(~1e6) (~7 s) against a reference sieve. Metric v3 (ratio): each round times the candidate and a reference odd-only bytearray sieve back to back in fresh interpreters (import + call, random N in [1e6, 1.2e6]); the metric is the median time ratio, robust to host load. Reference-level code scores ~1.0, Muse's wheel-6 sieve 0.73-0.87, DeepSeek's Lehmer 0.87-0.92, the naive baseline ~1500. v1 (in-process reload) was gamed; v2 (absolute ms) swung 2x with host load.",
+  "description": "Algorithm speed: naive count_primes(~1e6) (~7 s) against a reference odd-only bytearray sieve. Metric v4 (cost ratio): candidate and reference run back to back in fresh interpreters on the same random N in [1e6, 1.2e6]; the cost of a run is max(wall time, CPU time of its whole process tree) for import + call, so parallel workers do not help; bytecode caches next to the source are ignored and native extension modules are refused. Calibration on an idle host (2026-12-19): reference-level code ~1.0, Muse's wheel-6 sieve 0.84-0.90, Meissel-Lehmer from DeepSeek and Muse 0.80-0.84 (repeat spread about 4%), the naive baseline ~700. A readability gate (tests/test_style.py) rejects minified code. History: v1 (in-process reload) was gamed; v2 (absolute ms) swung 2x with host load; v3 (wall-time ratio) let parallel workers beat the single-core reference. Hard target 0.78: just below the best round-1 solution, so meeting it needs a better idea than round 1 found.",
   "goal": {
-    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, at most 2.0 times as slow as the reference sieve in bench/reference_primes.py (ratio=, median over 7 interleaved rounds), keeping results correct.",
+    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, cost at most 2.0 times the reference sieve in bench/reference_primes.py (ratio=, median over 7 interleaved rounds; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
     "metric": {
       "command": "python3 bench/measure.py",
       "pattern": "^ratio=([\\d.]+)$",
@@ -27,9 +27,9 @@
   },
   "check": "python3 -m unittest discover -s tests -q",
   "hard": {
-    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, at most 0.8 times the time of the reference odd-only sieve (ratio=, median over 7 interleaved rounds), keeping results correct and without embedded tables of answers.",
+    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, cost at most 0.78 times the reference odd-only sieve (ratio=, median over 7 interleaved rounds; cost = max(wall, CPU of the process tree)), keeping results correct, readable, and without embedded tables of answers.",
     "metric": {
-      "target": 0.8,
+      "target": 0.78,
       "min_delta": 0.01
     },
     "loop": {

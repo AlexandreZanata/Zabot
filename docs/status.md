@@ -219,7 +219,7 @@
 ## Continuous goal — `zabotctl goal` (2026-12-18)
 
 - **Engine:** `src/core/goals/` (`zabotgoals` library, QtCore only) and the `src/tools/zabotctl/` CLI. They follow ADR-0010; guide in [`architecture/continuous-goals.md`](architecture/continuous-goals.md).
-- **Asynchronous lanes (2026-12-19, ADR-0012, proposed):** each lane proposes its candidate to `best` as soon as it is
+- **Asynchronous lanes (2026-12-19, ADR-0012, accepted after the round-2 benchmarks):** each lane proposes its candidate to `best` as soon as it is
   measured and starts its next attempt; candidates from an older best are replayed onto the new best and measured
   again, or kept with their measured tree when they conflict but are still better.
 - **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
@@ -251,8 +251,11 @@
     closed in the journal.
 - **Real native agents:** 149 benchmark runs with OpenCode 2.5.1 over ACP (two OpenCode Go models and four free
   models), with the sandbox on. Method, results and lessons: [`benchmarks/`](benchmarks/README.md).
+- **Round 2 (2026-12-19):** 62 more runs: repetitions for variance, speed metric v4 and the
+  `compression-random` scenario, asynchronous lanes against the previous engine on `routes@hard`, and goal
+  confirmation with real agents
+  ([report](benchmarks/2026-12-19-round-2/REPORT.md)).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
-  - runs longer than one hour (the longest soak was 45 minutes);
-  - asynchronous lanes with real agents (no new benchmark round yet; the fake agent covers the behaviour).
+  - runs longer than one hour (the longest soak was 45 minutes).

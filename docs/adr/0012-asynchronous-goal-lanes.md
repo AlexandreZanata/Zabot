@@ -1,7 +1,7 @@
 ---
 id: ADR-0012
 title: Asynchronous lanes in the continuous-goal engine
-status: proposed
+status: accepted
 date: 2026-12-19
 related: [ADR-0010, ADR-0005, ADR-0008, arch-continuous-goals, INV-07, INV-10]
 supersedes: null
@@ -129,3 +129,7 @@ supersedes: null
   - `test_async_lanes_stop_and_resume` — per-lane counters in `run.json`, every `iteration_started` has its
     `iteration_finished`, and resume continues each lane's count (also from a `run.json` without `lanes[]`).
 - The ADR-0010 tests keep passing (single-lane behaviour is unchanged).
+- With real agents (accepted on 2026-12-19): on `routes@hard`, asynchronous lanes made about 30% more lane attempts
+  than the synchronous engine in the same 30 minutes, with the same tour quality within noise, no engine errors and
+  no processes left behind; `replaced` and `rebase_conflict` showed up in real runs
+  ([round-2 report, section 4](../benchmarks/2026-12-19-round-2/REPORT.md#4-asynchronous-lanes-vs-engine-v2-routeshard)).
