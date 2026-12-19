@@ -1,7 +1,7 @@
 ---
 id: ADR-0013
 title: Paired measurement in the continuous-goal engine (common random numbers)
-status: proposed
+status: accepted
 date: 2026-12-19
 related: [ADR-0010, ADR-0012, arch-continuous-goals]
 supersedes: null
@@ -163,7 +163,12 @@ supersedes: null
   - metrics with random inputs carry the obligations of item 6, and one that ignores them can be gamed. The engine
     cannot check it; `tests/goals/test_goal_loop.py` keeps a probe that checks `compression-random`'s evaluator;
   - the reference runs in the lane's worktree after `git reset --hard` and `git clean -fd`, like every measurement:
-    files that git ignores survive the reset, for the reference as for the candidate.
+    files that git ignores survive the reset, for the reference as for the candidate;
+  - `min_delta` keeps its meaning but not its scale. A value chosen for unpaired noise is far too coarse once both
+    sides see the same inputs. On `compression-random`, after the first iteration, a candidate's paired difference
+    varied by at most 0.13 across seeds, while unpaired medians moved by ±0.5. With `min_delta` 0.1, all 12 real
+    gains of 0.02–0.09 in round 4 were discarded, and both Muse runs stalled. A paired metric needs its own
+    `min_delta`, measured from paired differences.
 - **Affected invariants:** none changed. INV-10: every step is event-driven, no polling; INV-07: references run in the
   lane's own worktree and sandbox; INV-01: no model is called to measure.
 
@@ -199,6 +204,9 @@ supersedes: null
     sandbox. A control shows that it does find a seed placed in its environment (the leak of the first
     implementation).
 - `tests/goals/tst_goalspec.cpp`: `goal.metric.paired` defaults to false, parses, and is refused with a judge metric.
-- **Before acceptance:** a run with real agents on `compression-random@hard` with `paired: true` (it spends provider
-  quota and needs the owner's OK), compared with the round-2 runs: kept candidates should hold up when re-measured on
-  fresh corpora.
+- With real agents (accepted on 2026-12-19): 4 runs on `compression-random@hard` with `paired: true`
+  ([round-4 report](../benchmarks/2026-12-19-round-4/REPORT.md)). Every candidate was re-measured against the commit it
+  started from on 9 fresh seeds. All 10 kept candidates held up, better on 9 of 9 seeds each. The engine's paired
+  differences on 3 seeds matched the fresh ones within 0.08 (median 0.01), with no sign flipped. The final compressors
+  matched round 2's on shared seeds. The round also showed that `min_delta` has to be set for the paired noise, which
+  is much smaller (Consequences): the 12 candidates discarded as `not_better` were all real gains of 0.02–0.09.
