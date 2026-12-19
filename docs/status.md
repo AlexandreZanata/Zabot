@@ -1,217 +1,245 @@
-# Status da reconstrução
+# Reconstruction status
 
-> Estado verificado da base em 2026-12-18. O que vem a seguir está em
-> [`docs/plano/fases.md`](plano/fases.md); a arquitetura-alvo, em [`docs/arquitetura/`](arquitetura/visao-geral.md).
+> Verified state of the codebase on 2026-12-18. What comes next is in
+> [`docs/plan/phases.md`](plan/phases.md); the target architecture, in [`docs/architecture/`](architecture/overview.md).
 
-## Recuperado do binário 0.6.4-1 (fiel ao original)
+## Recovered from the 0.6.4-1 binary (faithful to the original)
 
-- 140 arquivos QML/JS (26.801 linhas) com a árvore original do módulo `Zabot`.
-- 92 SVGs: 30 logos, 7 avatares e 55 ícones de interface (+ `allow-folder.svg` recriado).
-- 13 manifestos de conectores, catálogo da loja (7 agentes, 6 habilidades), 2 páginas HTML
-  de login, índice de logos de provedores, temas embutidos escuro/claro.
-- Contrato `zabot_ui_qt.qmltypes` e superfície completa de propriedades/métodos/sinais dos
-  28 singletons usados pelo QML.
-- Esquema do banco SQLite (`zabot.db`) e formato dos arquivos do agente (`bots/<id>.json`).
-- Provedores de imagem `image://icon` e `image://avatar` com a mesma URL e os mesmos SVGs.
+- 140 QML/JS files (26,801 lines) with the original tree of the `Zabot` module.
+- 92 SVGs: 30 logos, 7 avatars and 55 interface icons (+ recreated `allow-folder.svg`).
+- 13 connector manifests, store catalog (7 agents, 6 skills), 2 login HTML pages,
+  provider logo index, built-in dark/light themes.
+- The `zabot_ui_qt.qmltypes` contract and the full property/method/signal surface of the
+  28 singletons used by the QML.
+- SQLite database schema (`zabot.db`) and the agent file format (`bots/<id>.json`).
+- Image providers `image://icon` and `image://avatar` with the same URL and the same SVGs.
 
-## Implementado em C++/Qt 6
+## Implemented in C++/Qt 6
 
-### Interface e configuração
-- Shell principal (`Main.qml`), trilho, lista de agentes, abas, painel de ferramentas,
-  loja, atividade, configurações e diálogos — os 140 QMLs originais sem alteração.
-- Aparência: temas embutidos + arquivos em `themes/`, contraste alto, escala do texto,
-  movimento reduzido, idioma, persistência (`prefs.json`).
-- `Ui` com `ui-state.json` (restaura área/bot/painéis/abas), `navigate`.
-- `Background` (segundo plano/autostart), `Updates` (estado local), `Attention`,
-  `AgentFolders`, `Actions` (copiar, abrir pasta/arquivo/URL/terminal, pré-visualização
-  assíncrona de arquivos), `Avatars` (paleta, cor nativa, olhos).
+### Interface and configuration
+- Main shell (`Main.qml`), rail, agent list, tabs, tools panel,
+  store, activity, settings and dialogs — the 140 original QML files unchanged.
+- Appearance: built-in themes + files in `themes/`, high contrast, text scale,
+  reduced motion, language, persistence (`prefs.json`).
+- `Ui` with `ui-state.json` (restores area/bot/panels/tabs), `navigate`.
+- `Background` (background/autostart), `Updates` (local state), `Attention`,
+  `AgentFolders`, `Actions` (copy, open folder/file/URL/terminal, asynchronous file
+  preview), `Avatars` (palette, native color, eyes).
 
-### Agentes e catálogo
-- Agentes lidos/gravados em `bots/<id>.json` no formato original; lista com busca,
-  ordenação, filtros, fixar/silenciar/ocultar/não lido, duplicar, excluir (lixeira),
-  exportar para Downloads, pasta de trabalho e medição de tamanho.
-- Catálogo de provedores a partir de `zabot.db/ag_agents` + `runtimes/lock.json` +
-  provedores embutidos: detecção de runtimes gerenciados e comandos no PATH, confiança,
-  ativar/desativar, modelos e esforço reais de `bt_agent_options`, escolha padrão.
-- `Bots.probe()` executa o agente via ACP (`initialize` + `session/new`) para ler
-  `configOptions` reais quando o agente ainda não tem opções gravadas.
-- Criação/edição com título, instrução, aparência, agente, modelo, esforço, conta,
-  cor do chat, fuso e habilidades; criação por descrição (`Drafts`).
+### Agents and catalog
+- Agents read/written in `bots/<id>.json` in the original format; list with search,
+  sorting, filters, pin/mute/hide/unread, duplicate, delete (trash),
+  export to Downloads, working folder and size measurement.
+- Provider catalog built from `zabot.db/ag_agents` + `runtimes/lock.json` +
+  built-in providers: detection of managed runtimes and commands on the PATH, trust,
+  enable/disable, real models and effort from `bt_agent_options`, default choice.
+- `Bots.probe()` runs the agent via ACP (`initialize` + `session/new`) to read the
+  real `configOptions` when the agent has no stored options yet.
+- Creation/editing with title, instruction, appearance, agent, model, effort, account,
+  chat color, time zone and skills; creation from a description (`Drafts`).
 
-### Conversa e execução real de agentes (ACP)
-- Cliente ACP v1 em C++ (`src/core/AcpClient.*`): JSON-RPC sobre stdio, `initialize`,
-  `session/new`, `session/load` (retoma a sessão entre reinícios do app), `session/prompt`,
+### Conversation and real agent execution (ACP)
+- ACP v1 client in C++ (`src/core/AcpClient.*`): JSON-RPC over stdio, `initialize`,
+  `session/new`, `session/load` (resumes the session across app restarts), `session/prompt`,
   `session/cancel`, `session/set_config_option`, `session/set_mode`, `fs/read_text_file`,
-  `fs/write_text_file` e `session/request_permission`.
-- Execução real de Claude Code, Codex, Gemini, OpenCode, Antigravity etc. com runtime
-  gerenciado (`runtimes/lock.json`) ou comando do PATH/`npx`, diretório de trabalho do bot,
-  variáveis de conta (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `QWEN_HOME`).
-- Contexto do bot no system prompt (instrução, nome, apresentação, instruções de
-  conhecimento, rotinas, conectores e habilidades) via `systemPrompt` ACP quando o agente
-  suporta (com fallback anexado ao primeiro prompt).
-- Streaming em tempo real: `Chat.partial`/`partialBlocks` (markdown), ferramentas do turno
-  (`Chat.tools`/`ToolRows`), linha de estado, parada (`session/cancel`), falhas.
-- Aprovações de ferramentas: `session/request_permission` vira cartão em `Approvals.pending`
-  (RequestsCard/ApprovalCard/ApprovalBanner); Permitir/Negar respondem a opção ACP
-  correspondente e liberam o turno.
-- Conectores MCP enviados em `session/new.mcpServers`: conectores de token (GitHub, X,
-  Discord, Obsidian) e similares com credenciais próprias; HTTP com header Authorization ou
-  stdio com env; status por bot.
-- Leitura de tópicos e mensagens do `zabot.db`; mensagens novas, tópicos, fixadas e
-  respostas de cartões são gravados também nas tabelas de projeção `bt_topics`/`bt_chat`
-  do `zabot.db` (com overlay de segurança em `local-chat.json`, rascunhos e sessões ACP).
-- Cartões de pergunta (responder/pular), fixar, ramificar, busca na conversa, fila,
-  anexos (imagem/texto/arquivo), estimativa do anel de contexto, compactação (nova sessão).
-- Ferramentas do hub via MCP-over-ACP no chat (`AcpClient::setAcpMcpTools`, servidor `hub`),
-  com os textos e o comportamento do binário original: `ask_user` (cartão de pergunta;
-  a escolha chega como próxima mensagem do dono), `propose_routine` (cartão `zabot:routine:`;
-  aceitar cria a rotina via `Routines.save`), `request_app` (cartão `connect_app`/
-  `approve_app`, inclusive `whatsapp`, resolvido pelo fluxo existente do `ChatPage`),
-  `attach_file` (blob em `blobs/<sha256>` + `ev_blobs`/`ev_blob_refs`; o arquivo entra na
-  resposta do agente como `files`/coluna `attachments`, com abrir/salvar pela cópia do blob),
-  `list_teammates`, `message_agent` (linha `relay` asked/received na conversa de origem e
-  resposta entregue ao agente que pediu), `find_tools`/`call_tool` (descoberta e chamada nos
-  servidores MCP dos conectores via HTTP/stdio, com cache de `tools/list`) e
-  `whatsapp_read`/`whatsapp_act` (contacts/chats/history/groups/group_info/read e
-  send/react/delete/edit pelo sidecar). Resposta do dono com o agente ainda em turno é
-  enfileirada e entregue ao fim do turno, sem resetar a sessão.
-- Pré-visualização de arquivos (`Actions.loadPreview`) refeita para os kinds do
-  `FilePreview.qml`: texto/markdown (com `blocks`), imagem, PDF e binário; leitura limitada
-  a 512 KiB com `truncated`, binário classificado pelo primeiro trecho, `size` numérico.
-- Prévia e horário dos agentes atualizados na lista; contagem de não lidas.
+  `fs/write_text_file` and `session/request_permission`.
+- Real execution of Claude Code, Codex, Gemini, OpenCode, Antigravity etc. with a managed
+  runtime (`runtimes/lock.json`) or a PATH/`npx` command, the bot's working directory,
+  account variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `QWEN_HOME`).
+- Bot context in the system prompt (instruction, name, introduction, knowledge
+  instructions, routines, connectors and skills) via ACP `systemPrompt` when the agent
+  supports it (with a fallback appended to the first prompt).
+- Real-time streaming: `Chat.partial`/`partialBlocks` (markdown), turn tools
+  (`Chat.tools`/`ToolRows`), status line, stop (`session/cancel`), failures.
+- Tool approvals: `session/request_permission` becomes a card in `Approvals.pending`
+  (RequestsCard/ApprovalCard/ApprovalBanner); Allow/Deny answer the corresponding ACP
+  option and release the turn.
+- MCP connectors sent in `session/new.mcpServers`: token connectors (GitHub, X,
+  Discord, Obsidian) and similar ones with their own credentials; HTTP with an Authorization
+  header or stdio with env; status per bot.
+- Reading topics and messages from `zabot.db`; new messages, topics, pinned items and
+  card answers are also written to the `bt_topics`/`bt_chat` projection tables
+  of `zabot.db` (with a safety overlay in `local-chat.json`, drafts and ACP sessions).
+- Question cards (answer/skip), pin, branch, in-conversation search, queue,
+  attachments (image/text/file), context ring estimate, compaction (new session).
+- Hub tools via MCP-over-ACP in the chat (`AcpClient::setAcpMcpTools`, `hub` server),
+  with the texts and behavior of the original binary: `ask_user` (question card;
+  the choice arrives as the owner's next message), `propose_routine` (`zabot:routine:` card;
+  accepting creates the routine via `Routines.save`), `request_app` (`connect_app`/
+  `approve_app` card, including `whatsapp`, resolved by the existing `ChatPage` flow),
+  `attach_file` (blob in `blobs/<sha256>` + `ev_blobs`/`ev_blob_refs`; the file enters the
+  agent's reply as `files`/`attachments` column, with open/save from the blob copy),
+  `list_teammates`, `message_agent` (asked/received `relay` line in the originating
+  conversation and reply delivered to the requesting agent), `find_tools`/`call_tool` (discovery
+  and calls on the connectors' MCP servers via HTTP/stdio, with a `tools/list` cache) and
+  `whatsapp_read`/`whatsapp_act` (contacts/chats/history/groups/group_info/read and
+  send/react/delete/edit through the sidecar). An owner reply while the agent is still in a turn is
+  queued and delivered at the end of the turn, without resetting the session.
+- File preview (`Actions.loadPreview`) redone for the kinds of
+  `FilePreview.qml`: text/markdown (with `blocks`), image, PDF and binary; reading limited
+  to 512 KiB with `truncated`, binary classified by the first chunk, numeric `size`.
+- Agent preview text and time updated in the list; unread count.
 
-### Loja, conhecimento, rotinas, canais
-- Loja: catálogo real, instalação de habilidades na biblioteca, criação de agente a partir
-  de modelo com habilidades e fuso.
-- Conhecimento: instruções, notas e habilidades por agente (`knowledge.json`), usadas no
-  contexto do agente.
-- Rotinas: CRUD por agente (`routines/<bot>.json`), agenda (diária, dias úteis, semanal,
-  mensal, intervalo, uma vez, cron/manual), ativar/desativar, executar agora e agendador
-  (timer de 30 s) com execução real via ACP, histórico em `routine-runs.json` e uso.
-- Canais (`Rooms`): criar/listar/arquivar/parar/retomar, histórico local, postar mensagem
-  e receber resposta real do agente dono da tarefa via ACP, com contexto da conversa.
+### Store, knowledge, routines, channels
+- Store: real catalog, installation of skills into the library, agent creation from a
+  template with skills and time zone.
+- Knowledge: instructions, notes and skills per agent (`knowledge.json`), used in the
+  agent's context.
+- Routines: CRUD per agent (`routines/<bot>.json`), schedule (daily, weekdays, weekly,
+  monthly, interval, once, cron/manual), enable/disable, run now and scheduler
+  (30 s timer) with real execution via ACP, history in `routine-runs.json` and usage.
+- Channels (`Rooms`): create/list/archive/stop/resume, local history, post a message
+  and receive a real reply from the agent that owns the task via ACP, with conversation context.
 
-### Contas, runtimes, conectores, terminal
-- Contas lidas/gravadas em `zabot.db/ag_accounts` (criar, renomear, remover, padrão),
-  detecção de login por credenciais no diretório da conta, comando de login por agente.
-- Runtimes gerenciados: status real por `runtimes/lock.json`, consulta ao registro npm
-  (`checkNow`), instalação/atualização real com npm embutido em
-  `runtimes/<agent>/<version>`, cancelar e remover; detecção local de Ollama/LM Studio.
-  `Setup.install` usa o mesmo instalador npm (os botões "Instalar" do seletor de modelos e
-  dos provedores instalam o runtime de verdade).
-- Conectores: catálogo real, estado em `connectors/clone-state.json` (não sobrescreve o
-  `state.json` original), segredos em `connectors/secrets.json` (0600), conectar/desconectar,
-  ativar, acesso leitura/escrita, agentes por conector, conectores personalizados.
-- Terminal interno real: `Consoles` com PTY (`forkpty` + shell na pasta do bot), abas por
-  bot, saída em `TerminalView` C++ (QPainter, teclado, scroll, copiar, campainha).
-- Busca global (`Search`) no `zabot.db` e nas mensagens locais.
-- Navegador interno (QtWebEngine) e visualizador de PDF (QtQuick.Pdf) originais habilitados
-  (`App.webEngine`/`App.pdfViewer` = `true`); ponte `Browsers` sintetiza mouse/teclado/texto,
-  roteia pedidos do agente até o `BrowserView` (abrindo o painel se preciso), converte
-  capturas de tela e resolve arquivos de upload presos à pasta de trabalho.
-- Servidor MCP-over-ACP no `AcpClient` (`mcp/message`, `server/discover`, `tools/list`,
-  `tools/call`, respostas com `resultType`/`_meta`/imagens) expondo ao agente as ferramentas
-  do hub: `browser_navigate`, `browser_snapshot`, `browser_act`, `browser_evaluate` no chat
-  (testado ponta a ponta com Claude real navegando e lendo uma página) e Ferramentas de
-  canal (`room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`,
-  `file_fetch`) nas salas.
-- OAuth dos conectores: descoberta de `oauth-protected-resource` + authorization server,
-  registro dinâmico de cliente (DCR), PKCE S256, servidor local de callback
-  (`127.0.0.1:47821/callback`), troca de token, refresh automático e persistência dos
-  segredos (`connectors/secrets.json`, 0600).
-- Login de contas pelo app (`Setup.login`): executa o comando de login do agente (ex.:
-  `claude auth login`), captura a URL, envia o código digitado e verifica as credenciais.
-- Uso (`Usage`): contas Claude consultadas em `api.anthropic.com/api/oauth/usage`
-  (janelas 5 h/semana/Sonnet/Opus, plano, reset), contas Codex em
-  `chatgpt.com/backend-api/wham/usage` (janela primária/secundária, plano, e-mail),
-  Copilot via `gh auth token` + `copilot_internal/user` (Chat/Completions/Premium, plano,
-  reset) e Cursor lendo `state.vscdb` + chave do keyring (`secret-tool`), decriptando
-  `cursor-safe-storage:v1:` (PBKDF2 + AES-128-CBC) e consultando
-  `cursor.com/api/usage-summary` (Mensal/Auto/API, pedidos, sob demanda, plano, e-mail,
-  reset); faixa "Usado" no rodapé da lista de agentes; detalhes de erro/logout por provedor.
-- Canais WhatsApp/Telegram/Discord: protocolo JSON por linha dos sidecars Go do pacote
-  (`{id, op, args}` / eventos / respostas), pareamento por QR ou token/telefone, aprovação e
-  recusa de pareamento, contatos/grupos, envio/edição/reação/digitação/leitura/download,
-  pausar/reconectar/desconectar, orquestrador do canal, link de chat do Telegram e
-  roteamento de mensagens recebidas para o agente ACP com resposta pelo sidecar. Guarda
-  evita subir sidecar junto do app original; números e configurações em
-  `channels/<canal>.json` e `connectors/clone-state.json`.
-- Orquestrador de canal com o enquadramento original (responder rápido, delegar com
-  `message_agent` a UM colega, ferramentas `whatsapp_read`/`whatsapp_act` para o WhatsApp,
-  nunca o navegador) e ferramentas MCP do canal (`whatsapp_read`, `whatsapp_act`,
-  `message_agent`, `list_teammates`) na sessão ACP do orquestrador; `pause` encerra o
-  processo do sidecar. Testado ponta a ponta com sidecar falso de WhatsApp (mensagem
-  recebida → digitação → agente orquestrador real → resposta citada pelo canal) e com o
-  sidecar Go real em diretório temporário (hello, QR real do `link`, e ops
+### Accounts, runtimes, connectors, terminal
+- Accounts read/written in `zabot.db/ag_accounts` (create, rename, remove, default),
+  login detection via credentials in the account directory, login command per agent.
+- Managed runtimes: real status from `runtimes/lock.json`, npm registry lookup
+  (`checkNow`), real installation/update with the bundled npm into
+  `runtimes/<agent>/<version>`, cancel and remove; local detection of Ollama/LM Studio.
+  `Setup.install` uses the same npm installer (the "Instalar" (Install) buttons in the model
+  picker and in the providers really install the runtime).
+- Connectors: real catalog, state in `connectors/clone-state.json` (does not overwrite the
+  original `state.json`), secrets in `connectors/secrets.json` (0600), connect/disconnect,
+  enable, read/write access, agents per connector, custom connectors.
+- Real built-in terminal: `Consoles` with PTY (`forkpty` + shell in the bot folder), tabs per
+  bot, output in the C++ `TerminalView` (QPainter, keyboard, scroll, copy, bell).
+- Global search (`Search`) in `zabot.db` and in the local messages.
+- The original built-in browser (QtWebEngine) and PDF viewer (QtQuick.Pdf) enabled
+  (`App.webEngine`/`App.pdfViewer` = `true`); the `Browsers` bridge synthesizes mouse/keyboard/text,
+  routes agent requests to the `BrowserView` (opening the panel if needed), converts
+  screenshots and resolves upload files confined to the working folder.
+- MCP-over-ACP server in `AcpClient` (`mcp/message`, `server/discover`, `tools/list`,
+  `tools/call`, responses with `resultType`/`_meta`/images) exposing the hub tools to the
+  agent: `browser_navigate`, `browser_snapshot`, `browser_act`, `browser_evaluate` in the chat
+  (tested end to end with real Claude navigating and reading a page) and channel
+  tools (`room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`,
+  `file_fetch`) in the rooms.
+- Connector OAuth: discovery of `oauth-protected-resource` + authorization server,
+  dynamic client registration (DCR), PKCE S256, local callback server
+  (`127.0.0.1:47821/callback`), token exchange, automatic refresh and persistence of the
+  secrets (`connectors/secrets.json`, 0600).
+- Account login from the app (`Setup.login`): runs the agent's login command (e.g.
+  `claude auth login`), captures the URL, sends the typed code and checks the credentials.
+- Usage (`Usage`): Claude accounts queried at `api.anthropic.com/api/oauth/usage`
+  (5 h/week/Sonnet/Opus windows, plan, reset), Codex accounts at
+  `chatgpt.com/backend-api/wham/usage` (primary/secondary window, plan, e-mail),
+  Copilot via `gh auth token` + `copilot_internal/user` (Chat/Completions/Premium, plan,
+  reset) and Cursor by reading `state.vscdb` + the keyring key (`secret-tool`), decrypting
+  `cursor-safe-storage:v1:` (PBKDF2 + AES-128-CBC) and querying
+  `cursor.com/api/usage-summary` (Monthly/Auto/API, requests, on-demand, plan, e-mail,
+  reset); "Usado" (Used) bar in the footer of the agent list; error/logout details per provider.
+- WhatsApp/Telegram/Discord channels: line-delimited JSON protocol of the package's Go sidecars
+  (`{id, op, args}` / events / responses), pairing via QR or token/phone, pairing approval and
+  rejection, contacts/groups, send/edit/react/typing/read/download,
+  pause/reconnect/disconnect, channel orchestrator, Telegram chat link and
+  routing of incoming messages to the ACP agent with the reply through the sidecar. A guard
+  prevents starting a sidecar alongside the original app; numbers and settings in
+  `channels/<canal>.json` and `connectors/clone-state.json`.
+- Channel orchestrator with the original framing (answer fast, delegate with
+  `message_agent` to ONE teammate, `whatsapp_read`/`whatsapp_act` tools for WhatsApp,
+  never the browser) and channel MCP tools (`whatsapp_read`, `whatsapp_act`,
+  `message_agent`, `list_teammates`) in the orchestrator's ACP session; `pause` terminates the
+  sidecar process. Tested end to end with a fake WhatsApp sidecar (message
+  received → typing → real orchestrator agent → quoted reply through the channel) and with the
+  real Go sidecar in a temporary directory (hello, real QR from `link`, and ops
   contacts/chats/history/groups/group_info/send/react/delete/edit/typing/lookup/start/read
-  validadas até o erro de sessão não conectada).
-- Canais (`Rooms`) avançados: estados `active`/`stopped`/`archived`, turno e dono da tarefa,
-  handoffs com limite (`maxHandoffs`), fila na ordem dos `@menções` do dono, estados dos
-  membros (trabalhando/na fila/espera você/falhou), resposta citada (`reply`), entradas de
-  mensagem/handoff/mail/file, manifesto de arquivos (dono, destinatários, tipo, tamanho,
-  SHA-256) + pasta e limite de tamanho, ferramentas MCP `room_*`/`mail_*`/`file_*` com
-  prompt de canal, rodízio real entre agentes via ACP (testado entre dois agentes com
-  passagem de volta ao dono) e retomada de turno parado.
-- Rotinas com agenda `cron` (5 campos) além dos tipos simples, pré-verificação (`precheck`
-  argv; saída diferente de zero registra `skipped_precheck`) e disparo por evento
-  (`events` = nº de triggers, avaliação de filtros source/kind/equals/contains/match).
-- Turnos em segundo plano: uma sessão ACP por (`botId`, `topicId`) preservando streaming,
-  ferramentas e aprovação ao trocar de tópico/agente; `Activity` lista todos os turnos
-  ativos e permite interromper por tópico; conclusão atualiza mensagens/DB/lista mesmo em
-  tópico não aberto.
-- Atualizador (`Updates`): verificação automática ao abrir e a cada 6 h; compara a versão
-  instalada com o candidato do APT (`apt-cache policy zabot`, lista oficial
-  `updates.flabot.app/zabot/apt`), aplica com elevação (`pkexec apt-get install -y
-  --only-upgrade zabot`) quando instalado em `/opt/zabot`, reinicia quando os bots
-  terminam (ou à força), cancela o reinício agendado e detecta rollback por
-  `update-rollback.json`. Em build de desenvolvimento a atualização aparece como
-  disponível/oferecida, sem aplicar por conta própria.
-- `startup.qml` reconstruído (splash com marca e detalhe de carregamento) e exibido por
-  ~120 ms antes da janela principal.
+  validated up to the session-not-connected error).
+- Advanced channels (`Rooms`): `active`/`stopped`/`archived` states, turn and task owner,
+  handoffs with a limit (`maxHandoffs`), queue in the order of the owner's `@mentions`, member
+  states (working/queued/waiting for you/failed), quoted reply (`reply`), message/handoff/mail/file
+  entries, file manifest (owner, recipients, type, size,
+  SHA-256) + folder and size limit, `room_*`/`mail_*`/`file_*` MCP tools with a
+  channel prompt, real rotation between agents via ACP (tested between two agents with
+  handback to the owner) and resumption of a stopped turn.
+- Routines with a `cron` schedule (5 fields) in addition to the simple types, pre-check (`precheck`
+  argv; a non-zero exit records `skipped_precheck`) and event triggers
+  (`events` = number of triggers, evaluation of source/kind/equals/contains/match filters).
+- Background turns: one ACP session per (`botId`, `topicId`) preserving streaming,
+  tools and approval when switching topic/agent; `Activity` lists all active
+  turns and allows interrupting per topic; completion updates messages/DB/list even in a
+  topic that is not open.
+- Updater (`Updates`): automatic check on startup and every 6 h; compares the installed
+  version with the APT candidate (`apt-cache policy zabot`, official list
+  `updates.flabot.app/zabot/apt`), applies with elevation (`pkexec apt-get install -y
+  --only-upgrade zabot`) when installed in `/opt/zabot`, restarts when the bots
+  finish (or forcibly), cancels the scheduled restart and detects rollback via
+  `update-rollback.json`. In a development build the update shows as
+  available/offered, without being applied on its own.
+- `startup.qml` rebuilt (splash with the brand and loading detail) and shown for
+  ~120 ms before the main window.
 
-## Verificação das pendências (2026-12-18)
+## Verification of open items (2026-12-18)
 
-- Repositório principal: `AlexandreZanata/Zabot` (público) é a base do agente
-  orquestrador enterprise para devs (visual do Zabot, referência no cliente OpenCode
-  nativo); os artefatos de engenharia reversa (doc de análise e script de extração)
-  foram retirados da árvore e ficam só no histórico git. O `AlexandreZanata/ZaturoBot`
-  fica privado como preservação: Rust antigo na branch `arquivo/rust-legado-2026` e na
-  tag `pre-zabot-2026-12-18` (`542b62b`), mais um snapshot desta base.
+- Main repository: `AlexandreZanata/Zabot` (public) is the base of the enterprise
+  orchestrator agent for devs (Zabot look, with the native OpenCode client as reference);
+  the reverse engineering artifacts (analysis doc and extraction script)
+  were removed from the tree and remain only in the git history. `AlexandreZanata/ZaturoBot`
+  stays private for preservation: old Rust on the `arquivo/rust-legado-2026` branch and the
+  `pre-zabot-2026-12-18` tag (`542b62b`), plus a snapshot of this codebase.
 
-- WhatsApp isolado: sidecar falso (`ZABOT_TEST_SIDECAR_PROGRAM`) + contato permitido
-  semeado exercitou, no app, hello/start, roteamento de mensagem recebida para o agente
-  ACP com digitação e resposta citada pelo canal, e todas as chamadas
-  `whatsapp_read`/`whatsapp_act` (contacts com resolução de nome → send, chats, history,
-  react). Depois, pareamento real pelo fluxo do app (`link` QR com o sidecar Go real em
-  diretório de teste separado, QR renderizado pelo hook `ZABOT_TEST_LINK_WHATSAPP` e
-  escaneado pelo dono): o app gravou o número em `channels/whatsapp.json`, subiu online e
-  o envio real de texto e arquivo para o próprio número retornou ids reais presentes no
-  `history`. A sessão original em `~/.local/share/zabot` não foi tocada.
-- Download do sidecar: contrato recuperado do binário com `redress types`
-  (`handlers.downloadArgs{ID, Dir}`; ambos obrigatórios) e exposto como
-  `whatsapp_act action download` (dir padrão = pasta de trabalho do bot). Validado com o
-  sidecar falso (op `{id, dir}` → arquivo na pasta do bot) e com o sidecar real: args
-  corretos passam da validação; mídia apenas enviada pelo próprio sidecar retorna
-  "arquivo não está mais disponível" (o store não retém os bytes de saída), enquanto uma
-  foto recebida (enviada pelo dono do celular para si mesmo) foi baixada de fato
-  (JPEG de 211.853 bytes gravado na pasta de trabalho do bot).
-- Atualizador: além da simulação (`ZABOT_TEST_UPDATE_*`), o caminho real com ferramentas
-  do sistema foi exercitado em sandbox: repositório local com um `.deb` zabot 0.6.5-1,
-  `apt-get update`/`apt-cache policy` reais mostrando Installed 0.6.4-1 → Candidate
-  0.6.5-1, download real via `apt-get download` e instalação real via
-  `dpkg --root=<sandbox> -i` ("Unpacking zabot (0.6.5-1) over (0.6.4-1)"); o dpkg do sistema
-  permaneceu em 0.6.4-1. Pelo app, o fluxo completou o download (via programa substituto do
-  pkexec que executa apt-get/dpkg reais na sandbox) → ready → restart. O `pkexec apt-get`
-  contra o sistema continua não executado (exige elevação gráfica/root e aplicaria a
-  versão de teste no dpkg real); em build de desenvolvimento nada é aplicado por conta
-  própria.
-- Ferramentas do hub: todas testadas com agente Claude real — `ask_user` (cartão +
-  escolha entregue ao agente), `propose_routine` (rotina cron criada ao aceitar),
-  `request_app` (cartão `connect_app`/whatsapp), `attach_file` (blob + `ev_blobs` +
-  cartão na resposta), `list_teammates`, `message_agent` (relay asked/received entre dois
-  bots), `find_tools`/`call_tool` (GitHub real: 28 ferramentas, `get_me`) e
-  `whatsapp_read`/`whatsapp_act` (sidecar falso). No orquestrador de canal, o roteamento e
-  o prompt foram exercitados; `message_agent`/`whatsapp_*` do canal usam os mesmos
-  handlers validados no chat.
-- Anexos e pré-visualização: fluxo de blob/`files` validado no teste do `attach_file`;
-  a pré-visualização segue os kinds do QML original com corte em 512 KiB.
+- Isolated WhatsApp: a fake sidecar (`ZABOT_TEST_SIDECAR_PROGRAM`) + a seeded allowed
+  contact exercised, in the app, hello/start, routing of an incoming message to the
+  ACP agent with typing and a quoted reply through the channel, and all
+  `whatsapp_read`/`whatsapp_act` calls (contacts with name resolution → send, chats, history,
+  react). Then, real pairing through the app flow (`link` QR with the real Go sidecar in a
+  separate test directory, QR rendered by the `ZABOT_TEST_LINK_WHATSAPP` hook and
+  scanned by the owner): the app wrote the number to `channels/whatsapp.json`, came online and
+  the real sending of text and a file to the owner's own number returned real ids present in
+  `history`. The original session in `~/.local/share/zabot` was not touched.
+- Sidecar download: contract recovered from the binary with `redress types`
+  (`handlers.downloadArgs{ID, Dir}`; both required) and exposed as
+  `whatsapp_act action download` (default dir = the bot's working folder). Validated with the
+  fake sidecar (op `{id, dir}` → file in the bot folder) and with the real sidecar: correct
+  args pass validation; media only sent by the sidecar itself returns
+  "arquivo não está mais disponível" (file is no longer available; the store does not keep outgoing bytes), while a
+  received photo (sent by the phone owner to themselves) was actually downloaded
+  (a 211,853-byte JPEG written to the bot's working folder).
+- Updater: besides the simulation (`ZABOT_TEST_UPDATE_*`), the real path with system
+  tools was exercised in a sandbox: local repository with a zabot 0.6.5-1 `.deb`,
+  real `apt-get update`/`apt-cache policy` showing Installed 0.6.4-1 → Candidate
+  0.6.5-1, real download via `apt-get download` and real installation via
+  `dpkg --root=<sandbox> -i` ("Unpacking zabot (0.6.5-1) over (0.6.4-1)"); the system dpkg
+  stayed at 0.6.4-1. Through the app, the flow completed the download (via a substitute pkexec
+  program that runs the real apt-get/dpkg in the sandbox) → ready → restart. `pkexec apt-get`
+  against the system remains unexecuted (it requires graphical/root elevation and would apply the
+  test version to the real dpkg); in a development build nothing is applied on its
+  own.
+- Hub tools: all tested with a real Claude agent — `ask_user` (card +
+  choice delivered to the agent), `propose_routine` (cron routine created on accept),
+  `request_app` (`connect_app`/whatsapp card), `attach_file` (blob + `ev_blobs` +
+  card in the reply), `list_teammates`, `message_agent` (asked/received relay between two
+  bots), `find_tools`/`call_tool` (real GitHub: 28 tools, `get_me`) and
+  `whatsapp_read`/`whatsapp_act` (fake sidecar). In the channel orchestrator, routing and
+  the prompt were exercised; the channel's `message_agent`/`whatsapp_*` use the same
+  handlers validated in the chat.
+- Attachments and preview: blob/`files` flow validated in the `attach_file` test;
+  the preview follows the original QML kinds with a 512 KiB cutoff.
+
+## Continuous goal — `zabotctl goal` (2026-12-18)
+
+- **Engine:** `src/core/goals/` (`zabotgoals` library, QtCore only) and the `src/tools/zabotctl/` CLI. They follow ADR-0010; guide in [`architecture/continuous-goals.md`](architecture/continuous-goals.md).
+- **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
+- **`tst_goalspec`:** 9/9 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values).
+- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 16 scenarios pass:
+  - goal reached with 2 lanes, graph and monitor;
+  - rotation after a crash and quota exhaustion;
+  - protected paths;
+  - stop via CLI, resume and `SIGTERM`;
+  - turn timeout and failover; partial work salvaged after a timeout;
+  - judge metric and permission policy;
+  - `verify` gate;
+  - sandbox escape attempts blocked (home, main checkout, `.git`, fsmonitor);
+  - unsandboxed mode only with `--accept-unsandboxed`;
+  - broken baseline metric fails fast;
+  - stall alert (`goals.stalled`) at 3 and 6 iterations without improvement;
+  - binary files rejected by default;
+  - metric samples aggregated (median, min);
+  - CLI guards, including refusal of the 0.6.x directory;
+  - validation of the example by `zabotctl` and JSON Schema.
+- **Real native agents:** 149 benchmark runs with OpenCode 2.5.1 over ACP (two OpenCode Go models and four free
+  models), with the sandbox on. Method, results and lessons: [`benchmarks/`](benchmarks/README.md).
+- **Not verified:**
+  - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
+  - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
+  - runs longer than one hour (the longest soak was 45 minutes).
