@@ -68,6 +68,15 @@ QStringList commitArgs(const QString &message)
              QStringLiteral("-m"), message };
 }
 
+QStringList commitTreeArgs(const QString &tree, const QString &parent, const QString &message)
+{
+    return { QStringLiteral("-c"), QStringLiteral("user.name=zabot-goal"),
+             QStringLiteral("-c"), QStringLiteral("user.email=goal@zabot.invalid"),
+             QStringLiteral("-c"), QStringLiteral("commit.gpgsign=false"),
+             QStringLiteral("commit-tree"), QStringLiteral("--no-gpg-sign"), tree,
+             QStringLiteral("-p"), parent, QStringLiteral("-m"), message };
+}
+
 QStringList splitZ(const QByteArray &output)
 {
     QStringList out;

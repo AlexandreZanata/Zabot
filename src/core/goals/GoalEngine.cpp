@@ -67,18 +67,21 @@ QString summarize(const QString &text)
 
 QString isoNow() { return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")); }
 
+// A candidate whose attempt started from an older best is replayed onto the newer best and measured again at most
+// this many times; after that it is compared as it was measured (ADR-0012).
+constexpr int kMaxRebases = 3;
+
+bool isObjectId(const QString &s)
+{
+    static const QRegularExpression re(QStringLiteral("^[0-9a-f]{40}([0-9a-f]{24})?$"));
+    return re.match(s).hasMatch();
+}
+
 } // namespace
 
 GoalEngine::GoalEngine(GoalSpec spec, Options opts, QObject *parent)
     : QObject(parent), m_spec(std::move(spec)), m_opts(std::move(opts))
 {
-    m_waitTimer.setSingleShot(true);
-    connect(&m_waitTimer, &QTimer::timeout, this, [this]() {
-        auto action = std::move(m_waitAction);
-        m_waitAction = nullptr;
-        if (action && !m_finished)
-            action();
-    });
     connect(&m_monitorTimer, &QTimer::timeout, this, [this]() { triggerMonitor(QStringLiteral("tempo")); });
     m_deadlineTimer.setSingleShot(true);
     connect(&m_deadlineTimer, &QTimer::timeout, this, [this]() {
@@ -252,22 +255,34 @@ void GoalEngine::requestStop(const QString &reason, const QString &status)
 {
     if (m_finished || m_stopRequested)
         return;
-    m_stopRequested = true;
-    m_stopReason = reason;
-    m_stopStatus = status;
     QJsonObject p;
     p.insert("reason", reason);
     p.insert("status", status);
     event(QStringLiteral("goals.stop_requested"), p);
     say(QStringLiteral("Parada pedida: %1").arg(reason));
+    beginShutdown(status, reason);
+}
 
-    if (!m_inIteration && !m_preparing) {
+void GoalEngine::beginShutdown(const QString &status, const QString &reason)
+{
+    if (m_finished || m_stopRequested)
+        return;
+    m_stopRequested = true;
+    m_stopReason = reason;
+    m_stopStatus = status;
+    for (QTimer *t : std::as_const(m_laneTimers))
+        t->stop();
+    if (!m_baselineRunning && !m_preparing && !anyActive()) {
         finishRun(status, reason);
         return;
     }
-    for (AgentSlot *s : std::as_const(m_slots))
+    // Lanes still working wind down on their own: cancelled turns and commands end their attempts as "stopped";
+    // a candidate that is already measured and waiting to be proposed is still proposed (ADR-0012).
+    const QList<AgentSlot *> agentSlots = m_slots.values();
+    for (AgentSlot *s : agentSlots)
         s->cancelTurn();
-    for (ProcessTask *t : std::as_const(m_tasks))
+    const QList<ProcessTask *> tasks = m_tasks.values();
+    for (ProcessTask *t : tasks)
         t->cancel();
     m_forceStopTimer.start(45000);
 }
@@ -277,14 +292,31 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
     if (m_finished)
         return;
     m_finished = true;
-    m_waitTimer.stop();
     m_monitorTimer.stop();
     m_deadlineTimer.stop();
     m_forceStopTimer.stop();
-    for (AgentSlot *s : std::as_const(m_slots))
+    for (QTimer *t : std::as_const(m_laneTimers))
+        t->stop();
+    const QList<AgentSlot *> agentSlots = m_slots.values();
+    for (AgentSlot *s : agentSlots)
         s->shutdown();
-    for (ProcessTask *t : std::as_const(m_tasks))
+    const QList<ProcessTask *> tasks = m_tasks.values();
+    for (ProcessTask *t : tasks)
         t->cancel();
+    // Attempts cut short by a forced stop still close in the journal; their numbers stay used on resume.
+    for (Lane &l : m_lanes) {
+        if (!l.active)
+            continue;
+        l.active = false;
+        QJsonObject p;
+        p.insert("iteration", l.iteration);
+        p.insert("lane", l.index + 1);
+        p.insert("kept", false);
+        p.insert("outcome", QStringLiteral("interrupted"));
+        if (m_state.bestMetric)
+            p.insert("best_metric", *m_state.bestMetric);
+        event(QStringLiteral("goals.iteration_finished"), p);
+    }
     m_state.status = status;
     m_state.stopReason = reason;
     persist();
@@ -353,11 +385,12 @@ void GoalEngine::prepare()
                     finishRun(m_stopStatus, m_stopReason);
                     return;
                 }
+                initLanes();
                 persist();
                 if (!m_state.baselineDone)
                     runBaseline();
                 else
-                    startIteration();
+                    startLanes();
             });
         };
 
@@ -421,14 +454,14 @@ void GoalEngine::ensureWorktrees(int lane, std::function<void(bool, QString)> do
     });
 }
 
-void GoalEngine::resetLane(int lane, std::function<void(bool, QString)> done)
+void GoalEngine::resetLane(int lane, const QString &commit, std::function<void(bool, QString)> done)
 {
     checkLaneGitLink(lane);
     const QString dir = m_runDir + QStringLiteral("/lanes/%1").arg(lane + 1);
-    QList<QStringList> steps{ { QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--hard"), m_state.bestCommit } };
+    QList<QStringList> steps{ { QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--hard"), commit } };
     if (m_spec.cleanUntracked)
         steps.append({ QStringLiteral("clean"), QStringLiteral("-q"), QStringLiteral("-fd") });
-    git::sequence(this, dir, steps, [this, lane, dir, done](bool ok, const QString &err) {
+    git::sequence(this, dir, steps, [this, lane, dir, commit, done](bool ok, const QString &err) {
         if (ok) {
             done(true, QString());
             return;
@@ -440,31 +473,67 @@ void GoalEngine::resetLane(int lane, std::function<void(bool, QString)> done)
         git::sequence(this, m_state.repoRoot,
                       { { QStringLiteral("worktree"), QStringLiteral("prune") },
                         { QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("-q"), QStringLiteral("--force"),
-                          QStringLiteral("-B"), branch, dir, m_state.bestCommit } },
+                          QStringLiteral("-B"), branch, dir, commit } },
                       [done](bool ok2, const QString &err2) { done(ok2, err2); });
     });
 }
 
+void GoalEngine::initLanes()
+{
+    qDeleteAll(m_laneTimers);
+    m_laneTimers.clear();
+    m_lanes.clear();
+    m_lanes.resize(m_spec.lanes);
+    // A run.json written before ADR-0012 has no per-lane state: every lane resumes from the run's iteration.
+    const QList<LaneState> saved = m_state.lanes;
+    m_state.lanes.clear();
+    for (int k = 0; k < m_spec.lanes; ++k) {
+        Lane &lane = m_lanes[k];
+        lane.index = k;
+        lane.dir = m_runDir + QStringLiteral("/lanes/%1").arg(k + 1);
+        lane.cwd = m_state.projectRel.isEmpty() ? lane.dir : lane.dir + QLatin1Char('/') + m_state.projectRel;
+        if (k < saved.size()) {
+            lane.iteration = saved.at(k).iteration;
+            lane.consecutiveFailures = saved.at(k).consecutiveFailures;
+        } else {
+            lane.iteration = m_state.iteration;
+            lane.consecutiveFailures = m_state.consecutiveFailedIterations;
+        }
+        LaneState ls;
+        ls.iteration = lane.iteration;
+        ls.consecutiveFailures = lane.consecutiveFailures;
+        m_state.lanes.append(ls);
+        auto *timer = new QTimer(this);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, this, [this, k]() { startAttempt(k); });
+        m_laneTimers.append(timer);
+    }
+    if (m_state.attemptsSinceImprovement < 0)
+        m_state.attemptsSinceImprovement = m_state.iterationsSinceImprovement * m_spec.lanes;
+}
+
 void GoalEngine::runBaseline()
 {
-    m_inIteration = true;
+    m_baselineRunning = true;
     const quint64 gen = ++m_gen;
-    say(QStringLiteral("Medindo a linha de base em %1…").arg(m_state.bestCommit.left(12)));
-    resetLane(0, [this, gen](bool ok, const QString &err) {
-        if (gen != m_gen || m_finished)
+    const Alive alive = [this, gen]() { return gen == m_gen && !m_finished; };
+    const QString base = m_state.bestCommit;
+    say(QStringLiteral("Medindo a linha de base em %1…").arg(base.left(12)));
+    resetLane(0, base, [this, alive, base](bool ok, const QString &err) {
+        if (!alive())
             return;
         if (!ok) {
-            m_inIteration = false;
+            m_baselineRunning = false;
             finishRun(QStringLiteral("setup_failed"), err);
             return;
         }
-        const QString dir = m_runDir + QStringLiteral("/lanes/1");
-        const QString cwd = m_state.projectRel.isEmpty() ? dir : dir + QLatin1Char('/') + m_state.projectRel;
-        measure(0, dir, cwd, m_state.bestCommit, [this, gen, dir, cwd](std::optional<double> metric, const QString &merr) {
-            if (gen != m_gen || m_finished)
+        const QString dir = m_lanes[0].dir;
+        const QString cwd = m_lanes[0].cwd;
+        measure(0, dir, cwd, base, base, alive, [this, alive, cwd](std::optional<double> metric, const QString &merr) {
+            if (!alive())
                 return;
             auto conclude = [this, metric, merr](bool verified) {
-                m_inIteration = false;
+                m_baselineRunning = false;
                 if (m_stopRequested) {
                     finishRun(m_stopStatus, m_stopReason);
                     return;
@@ -518,15 +587,15 @@ void GoalEngine::runBaseline()
                         return;
                     }
                 }
-                startIteration();
+                startLanes();
             };
             const bool meetsTarget = metric && m_spec.metric.target
                     && (m_spec.metric.direction == Direction::Minimize ? *metric <= *m_spec.metric.target
                                                                        : *metric >= *m_spec.metric.target);
             if (m_spec.verify && meetsTarget) {
                 track(shell(m_spec.verify->command, cwd, m_spec.verify->timeoutS * 1000, commandEnv(0),
-                                         m_runDir + QStringLiteral("/logs/baseline-verify.log"),
-                                         [conclude](const ProcessResult &r) { conclude(r.ok()); }));
+                            m_runDir + QStringLiteral("/logs/baseline-verify.log"),
+                            [conclude](const ProcessResult &r) { conclude(r.ok()); }));
             } else {
                 conclude(false);
             }
@@ -535,7 +604,7 @@ void GoalEngine::runBaseline()
 }
 
 // ---------------------------------------------------------------------------------------------
-// iteration
+// lane loop (ADR-0012): every lane repeats attempts on its own; there is no barrier between lanes
 
 QStringList GoalEngine::rolesInUse() const
 {
@@ -549,7 +618,7 @@ QStringList GoalEngine::rolesInUse() const
     return roles;
 }
 
-void GoalEngine::startIteration()
+void GoalEngine::startLanes()
 {
     if (m_finished)
         return;
@@ -557,8 +626,67 @@ void GoalEngine::startIteration()
         finishRun(m_stopStatus, m_stopReason);
         return;
     }
-    if (m_spec.maxIterations > 0 && m_state.iteration >= m_spec.maxIterations) {
-        finishRun(QStringLiteral("limit_reached"), QStringLiteral("max_iterations (%1) atingido").arg(m_spec.maxIterations));
+    for (int k = 0; k < m_lanes.size() && !m_finished; ++k)
+        startAttempt(k);
+}
+
+bool GoalEngine::anyActive() const
+{
+    for (const Lane &l : m_lanes) {
+        if (l.active)
+            return true;
+    }
+    return false;
+}
+
+void GoalEngine::finishIfIdle()
+{
+    if (m_finished || m_preparing || m_baselineRunning || anyActive())
+        return;
+    if (m_stopRequested) {
+        finishRun(m_stopStatus, m_stopReason);
+        return;
+    }
+    if (m_spec.maxIterations <= 0 || m_lanes.isEmpty())
+        return;
+    for (const Lane &l : m_lanes) {
+        if (l.iteration < m_spec.maxIterations)
+            return;  // this lane still has budget (it is waiting for its next attempt)
+    }
+    finishRun(QStringLiteral("limit_reached"), QStringLiteral("max_iterations (%1) atingido").arg(m_spec.maxIterations));
+}
+
+void GoalEngine::scheduleLane(int k, int delayS, const QString &why)
+{
+    if (m_finished)
+        return;
+    if (m_stopRequested) {
+        finishIfIdle();
+        return;
+    }
+    if (delayS > 0) {
+        const QString who = m_spec.lanes > 1 ? QStringLiteral("Faixa %1: aguardando").arg(k + 1) : QStringLiteral("Aguardando");
+        say(QStringLiteral("%1 %2 s%3.").arg(who).arg(delayS).arg(why.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(why)));
+    }
+    m_laneTimers[k]->start(qMax(0, delayS) * 1000);
+}
+
+void GoalEngine::startAttempt(int k)
+{
+    if (m_finished)
+        return;
+    Lane &l = m_lanes[k];
+    if (l.active)
+        return;
+    if (m_stopRequested) {
+        finishIfIdle();
+        return;
+    }
+    if (m_spec.maxIterations > 0 && l.iteration >= m_spec.maxIterations) {
+        if (!l.capped && m_spec.lanes > 1)
+            say(QStringLiteral("Faixa %1: limite de %2 iterações atingido.").arg(k + 1).arg(m_spec.maxIterations));
+        l.capped = true;
+        finishIfIdle();
         return;
     }
     // Every role in use needs at least one agent that is not in cooldown.
@@ -567,47 +695,66 @@ void GoalEngine::startIteration()
         const int waitS = int((wakeAt - now() + 999) / 1000);
         QJsonObject p;
         p.insert("until_ms", double(wakeAt));
+        p.insert("lane", k + 1);
         event(QStringLiteral("goals.wait_scheduled"), p);
-        scheduleNext(waitS, QStringLiteral("todos os agentes de algum papel estão esfriando"));
+        scheduleLane(k, waitS, QStringLiteral("todos os agentes de algum papel estão esfriando"));
         return;
     }
 
-    ++m_state.iteration;
-    const quint64 gen = ++m_gen;
-    m_inIteration = true;
+    ++l.iteration;
+    ++l.gen;
+    l.active = true;
+    l.base = m_state.bestCommit;
+    l.baseMetric = m_state.bestMetric;
+    l.nodes = QVector<NodeRun>(int(m_spec.nodes.size()));
+    l.failed = false;
+    l.failReason.clear();
+    l.failKind.clear();
+    l.settled = false;
+    l.running = 0;
+    l.commit.clear();
+    l.metric.reset();
+    l.verified = false;
+    l.summary.clear();
+    l.agentsUsed.clear();
+    l.measureTag.clear();
+    l.rebasedCommit.clear();
+    l.rebasedBase.clear();
+    l.rebasedMetric.reset();
+    l.rebasedVerified = false;
+    l.rebases = 0;
+    l.rebaseConflict = false;
+    m_state.iteration = qMax(m_state.iteration, l.iteration);
+    m_state.lanes[k].iteration = l.iteration;
+
     QJsonObject p;
-    p.insert("iteration", m_state.iteration);
+    p.insert("iteration", l.iteration);
+    p.insert("lane", k + 1);
+    p.insert("base_commit", l.base);
     event(QStringLiteral("goals.iteration_started"), p);
     persist();
-    say(QStringLiteral("Iteração %1 — melhor atual %2.").arg(m_state.iteration).arg(fmtMetric(m_state.bestMetric)));
+    if (m_spec.lanes > 1)
+        say(QStringLiteral("Faixa %1 · iteração %2 — melhor atual %3.").arg(k + 1).arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
+    else
+        say(QStringLiteral("Iteração %1 — melhor atual %2.").arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
 
-    m_lanes.clear();
-    m_lanes.resize(m_spec.lanes);
-    for (int k = 0; k < m_spec.lanes; ++k) {
-        Lane &lane = m_lanes[k];
-        lane.index = k;
-        lane.dir = m_runDir + QStringLiteral("/lanes/%1").arg(k + 1);
-        lane.cwd = m_state.projectRel.isEmpty() ? lane.dir : lane.dir + QLatin1Char('/') + m_state.projectRel;
-        lane.nodes.resize(m_spec.nodes.size());
-    }
-    for (int k = 0; k < m_spec.lanes; ++k) {
-        // resetLane recreates the worktree if it is missing or corrupted.
-        resetLane(k, [this, gen, k](bool ok, const QString &err) {
-            if (gen != m_gen || m_finished)
-                return;
-            if (!ok) {
-                failLane(k, QStringLiteral("setup_failed"), err);
-                return;
-            }
-            scheduleNodes(k);
-        });
-    }
+    // resetLane recreates the worktree if it is missing or corrupted.
+    const Alive alive = laneAlive(k);
+    resetLane(k, l.base, [this, k, alive](bool ok, const QString &err) {
+        if (!alive())
+            return;
+        if (!ok) {
+            failLane(k, QStringLiteral("setup_failed"), err);
+            return;
+        }
+        scheduleNodes(k);
+    });
 }
 
 void GoalEngine::scheduleNodes(int k)
 {
     Lane &lane = m_lanes[k];
-    if (lane.finished)
+    if (lane.settled || !lane.active)
         return;
     if (lane.failed || m_stopRequested) {
         if (!lane.failed) {
@@ -683,26 +830,27 @@ void GoalEngine::startAgentNode(int k, int i)
     ++lane.running;
     const QString prompt = agentPrompt(k, i, slot, slotKey);
     const int timeoutMs = (node.timeoutS > 0 ? node.timeoutS : m_spec.turnTimeoutS) * 1000;
-    const quint64 gen = m_gen;
+    const quint64 gen = lane.gen;
     say(QStringLiteral("  faixa %1 · %2 → %3").arg(k + 1).arg(node.id, profile));
     slot->runTurn(prompt, timeoutMs, [this, gen, k, i](const TurnResult &r) { onAgentTurn(gen, k, i, r); });
 }
 
 void GoalEngine::onAgentTurn(quint64 gen, int k, int i, const TurnResult &r)
 {
-    if (gen != m_gen || m_finished)
+    if (gen != m_lanes[k].gen || m_finished)
         return;
     Lane &lane = m_lanes[k];
     NodeRun &nr = lane.nodes[i];
     const NodeSpec &node = m_spec.nodes[i];
     --lane.running;
     QJsonObject where;
+    where.insert("iteration", lane.iteration);
     where.insert("lane", k + 1);
     where.insert("node", node.id);
     recordTurn(nr.profile, r, QStringLiteral("faixa %1 · %2").arg(k + 1).arg(node.id), where);
 
     QJsonObject p = r.metrics();
-    p.insert("iteration", m_state.iteration);
+    p.insert("iteration", lane.iteration);
     p.insert("lane", k + 1);
     p.insert("node", node.id);
     p.insert("profile", nr.profile);
@@ -732,7 +880,7 @@ void GoalEngine::onAgentTurn(quint64 gen, int k, int i, const TurnResult &r)
         // nothing.
         git::run(this, lane.dir, { QStringLiteral("status"), QStringLiteral("--porcelain"), QStringLiteral("--untracked-files=all") },
                  [this, gen, k, i, r](const ProcessResult &rs) {
-            if (gen != m_gen || m_finished)
+            if (gen != m_lanes[k].gen || m_finished)
                 return;
             if (m_stopRequested) {
                 m_lanes[k].nodes[i].st = NodeRun::St::Failed;
@@ -767,30 +915,38 @@ void GoalEngine::retryOrFailNode(int k, int i, const TurnResult &r)
                                                                oneLine(r.error, 200)));
 }
 
-void GoalEngine::reportStall(int iter)
+void GoalEngine::reportStall(int k)
 {
     // The loop never stops on its own, so a long run without progress must reach the owner. Benchmarks
     // (2026-12-18) showed agents explaining, iteration after iteration, that the goal's tests contradicted each
-    // other. Report at 3, 6, 12, 24… iterations without improvement, with what the agents said.
-    const int since = m_state.iterationsSinceImprovement;
+    // other. Report at 3, 6, 12, 24… iterations without improvement, with what the agents said. With
+    // asynchronous lanes an iteration is worth graph.lanes finished attempts (ADR-0012).
+    const int lanes = qMax(1, m_spec.lanes);
+    if (m_state.attemptsSinceImprovement == 0 || m_state.attemptsSinceImprovement % lanes != 0)
+        return;
+    const int since = m_state.attemptsSinceImprovement / lanes;
     const int q = since / 3;
-    if (since == 0 || since % 3 != 0 || (q & (q - 1)) != 0)
+    if (since % 3 != 0 || (q & (q - 1)) != 0)
         return;
     QJsonArray summaries;
-    for (const Lane &l : std::as_const(m_lanes)) {
-        if (!l.summary.isEmpty())
-            summaries.append(oneLine(l.summary, 300));
+    const int from = qMax(0, int(m_state.history.size()) - lanes);
+    for (int i = from; i < m_state.history.size(); ++i) {
+        const HistoryEntry &e = m_state.history.at(i);
+        if (!e.summary.isEmpty() && e.status != QLatin1String("baseline"))
+            summaries.append(oneLine(e.summary, 300));
     }
     QJsonObject p;
-    p.insert("iteration", iter);
+    p.insert("iteration", m_lanes[k].iteration);
+    p.insert("lane", k + 1);
     p.insert("iterations_since_improvement", since);
+    p.insert("attempts_since_improvement", m_state.attemptsSinceImprovement);
     if (m_state.bestMetric)
         p.insert("best_metric", *m_state.bestMetric);
     p.insert("summaries", summaries);
     event(QStringLiteral("goals.stalled"), p);
     say(QStringLiteral("Atenção: %1 iterações seguidas sem melhora. Última palavra dos agentes: %2")
             .arg(since)
-            .arg(summaries.isEmpty() ? QStringLiteral("(nenhum resumo)") : summaries.first().toString()));
+            .arg(summaries.isEmpty() ? QStringLiteral("(nenhum resumo)") : summaries.last().toString()));
 }
 
 bool GoalEngine::salvageNode(int k, int i)
@@ -805,7 +961,7 @@ bool GoalEngine::salvageNode(int k, int i)
     nr.st = NodeRun::St::Done;
     nr.output = QStringLiteral("(o turno terminou por tempo limite; as mudanças parciais seguem para a medição)");
     QJsonObject p;
-    p.insert("iteration", m_state.iteration);
+    p.insert("iteration", lane.iteration);
     p.insert("lane", k + 1);
     p.insert("node", m_spec.nodes[i].id);
     p.insert("profile", nr.profile);
@@ -823,13 +979,12 @@ void GoalEngine::startCommandNode(int k, int i)
     const NodeSpec &node = m_spec.nodes[i];
     nr.st = NodeRun::St::Running;
     ++lane.running;
-    const quint64 gen = m_gen;
+    const quint64 gen = lane.gen;
     const int timeoutMs = (node.timeoutS > 0 ? node.timeoutS : 600) * 1000;
-    const QString log = m_runDir + QStringLiteral("/logs/iter-%1/lane-%2-%3.log").arg(m_state.iteration).arg(k + 1).arg(node.id);
     say(QStringLiteral("  faixa %1 · %2 → comando").arg(k + 1).arg(node.id));
-    track(shell(node.command, lane.cwd, timeoutMs, commandEnv(k), log,
-                             [this, gen, k, i](const ProcessResult &r) {
-        if (gen != m_gen || m_finished)
+    track(shell(node.command, lane.cwd, timeoutMs, commandEnv(k), laneLog(k, node.id),
+                [this, gen, k, i](const ProcessResult &r) {
+        if (gen != m_lanes[k].gen || m_finished)
             return;
         Lane &l = m_lanes[k];
         NodeRun &n = l.nodes[i];
@@ -838,7 +993,10 @@ void GoalEngine::startCommandNode(int k, int i)
         n.output = QStringLiteral("$ %1\n(%2)\n%3").arg(ns.command, r.describe(), tail(QString::fromUtf8(r.output), 6000));
         if (!r.ok() && (ns.onFail == OnFail::Discard || r.cancelled)) {
             n.st = NodeRun::St::Failed;
-            failLane(k, QStringLiteral("command_failed"), QStringLiteral("comando \"%1\" falhou (%2)").arg(ns.id, r.describe()));
+            if (m_stopRequested)
+                failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            else
+                failLane(k, QStringLiteral("command_failed"), QStringLiteral("comando \"%1\" falhou (%2)").arg(ns.id, r.describe()));
             return;
         }
         n.st = NodeRun::St::Done;
@@ -911,7 +1069,7 @@ void GoalEngine::checkLaneGitLink(int k)
         out.commit();
     }
     QJsonObject p;
-    p.insert("iteration", m_state.iteration);
+    p.insert("iteration", laneIteration(k));
     p.insert("lane", k + 1);
     p.insert("paths", QJsonArray{ QStringLiteral(".git") });
     event(QStringLiteral("goals.protected_reverted"), p);
@@ -921,14 +1079,14 @@ void GoalEngine::checkLaneGitLink(int k)
 void GoalEngine::commitLane(int k, std::function<void()> next)
 {
     checkLaneGitLink(k);
-    const quint64 gen = m_gen;
     const QString dir = m_lanes[k].dir;
-    const QString best = m_state.bestCommit;
-    auto guard = [this, gen]() { return gen == m_gen && !m_finished; };
+    // Changes are taken against the best the attempt started from, even if best moved meanwhile (ADR-0012).
+    const QString best = m_lanes[k].base;
+    const Alive guard = laneAlive(k);
 
-    auto doCommit = [this, k, dir, best, gen, guard, next]() {
+    auto doCommit = [this, k, dir, best, guard, next]() {
         git::run(this, dir, { QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--quiet"), best },
-                 [this, k, dir, best, gen, guard, next](const ProcessResult &rd) {
+                 [this, k, dir, best, guard, next](const ProcessResult &rd) {
             if (!guard())
                 return;
             if (rd.started && rd.exitCode == 0) {
@@ -941,7 +1099,7 @@ void GoalEngine::commitLane(int k, std::function<void()> next)
             }
             auto commit = [this, k, dir, guard, next]() {
                 const QString msg = QStringLiteral("goal(%1): iteração %2, faixa %3\n\n%4")
-                        .arg(m_spec.name).arg(m_state.iteration).arg(k + 1).arg(m_lanes[k].summary);
+                        .arg(m_spec.name).arg(m_lanes[k].iteration).arg(k + 1).arg(m_lanes[k].summary);
                 git::run(this, dir, git::commitArgs(msg), [this, k, dir, guard, next](const ProcessResult &rc) {
                     if (!guard())
                         return;
@@ -954,7 +1112,6 @@ void GoalEngine::commitLane(int k, std::function<void()> next)
                         if (!guard())
                             return;
                         m_lanes[k].commit = QString::fromUtf8(rh.output).trimmed();
-                        m_lanes[k].changed = true;
                         next();
                     });
                 });
@@ -1037,7 +1194,7 @@ void GoalEngine::commitLane(int k, std::function<void()> next)
                         return;
                     }
                     QJsonObject p;
-                    p.insert("iteration", m_state.iteration);
+                    p.insert("iteration", m_lanes[k].iteration);
                     p.insert("lane", k + 1);
                     p.insert("paths", QJsonArray::fromStringList(touched));
                     event(QStringLiteral("goals.protected_reverted"), p);
@@ -1056,13 +1213,16 @@ void GoalEngine::measureLane(int k, std::function<void()> next)
         failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
         return;
     }
-    const quint64 gen = m_gen;
-    measure(k, m_lanes[k].dir, m_lanes[k].cwd, m_lanes[k].commit,
-            [this, k, gen, next](std::optional<double> metric, const QString &err) {
-        if (gen != m_gen || m_finished)
+    const Alive alive = laneAlive(k);
+    const Lane &l = m_lanes[k];
+    measure(k, l.dir, l.cwd, l.base, l.commit, alive, [this, k, alive, next](std::optional<double> metric, const QString &err) {
+        if (!alive())
             return;
         if (!metric) {
-            failLane(k, QStringLiteral("metric_failed"), QStringLiteral("métrica indisponível: %1").arg(err));
+            if (m_stopRequested)
+                failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            else
+                failLane(k, QStringLiteral("metric_failed"), QStringLiteral("métrica indisponível: %1").arg(err));
             return;
         }
         m_lanes[k].metric = metric;
@@ -1073,6 +1233,8 @@ void GoalEngine::measureLane(int k, std::function<void()> next)
 
 void GoalEngine::verifyLane(int k, std::function<void()> next)
 {
+    // Verification only matters for a candidate that beats the current best; a candidate that does not is either
+    // discarded or replayed onto a newer best and verified there (ADR-0012).
     if (!m_spec.verify || !improves(*m_lanes[k].metric)) {
         next();
         return;
@@ -1081,229 +1243,464 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
         failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
         return;
     }
-    const quint64 gen = m_gen;
-    const QString log = m_runDir + QStringLiteral("/logs/iter-%1/lane-%2-verify.log").arg(m_state.iteration).arg(k + 1);
-    track(shell(m_spec.verify->command, m_lanes[k].cwd, m_spec.verify->timeoutS * 1000, commandEnv(k), log,
-                             [this, k, gen, next](const ProcessResult &r) {
-        if (gen != m_gen || m_finished)
-            return;
-        if (!r.ok()) {
-            failLane(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou (%1)").arg(r.describe()));
+    verifyCandidate(k, laneAlive(k), [this, k, next](bool ok, const QString &err) {
+        if (!ok) {
+            if (m_stopRequested)
+                failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            else
+                failLane(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou (%1)").arg(err));
             return;
         }
         m_lanes[k].verified = true;
         next();
+    });
+}
+
+void GoalEngine::verifyCandidate(int k, Alive alive, std::function<void(bool, QString)> done)
+{
+    const Lane &l = m_lanes[k];
+    track(shell(m_spec.verify->command, l.cwd, m_spec.verify->timeoutS * 1000, commandEnv(k),
+                laneLog(k, QStringLiteral("verify") + l.measureTag),
+                [alive, done](const ProcessResult &r) {
+        if (!alive())
+            return;
+        done(r.ok(), r.describe());
     }));
 }
 
 void GoalEngine::laneDone(int k)
 {
     Lane &lane = m_lanes[k];
-    if (lane.finished)
+    if (lane.settled || !lane.active)
         return;
-    lane.finished = true;
-    for (const Lane &l : std::as_const(m_lanes)) {
-        if (!l.finished)
-            return;
+    lane.settled = true;
+    if (lane.failed) {
+        finishAttempt(k, Outcome::Failed);
+        return;
     }
-    concludeIteration();
+    queueProposal(k);
 }
 
-void GoalEngine::concludeIteration()
+void GoalEngine::recordHistory(const Lane &l, const QString &status, const QString &reason, const QString &commit,
+                               const std::optional<double> &metric)
 {
-    const int iter = m_state.iteration;
-    // Pick the best lane that beats the current best.
-    int winner = -1;
-    for (const Lane &l : std::as_const(m_lanes)) {
-        if (l.failed || !l.metric || !improves(*l.metric))
-            continue;
-        if (m_spec.verify && !l.verified)
-            continue;
-        if (winner < 0)
-            winner = l.index;
-        else {
-            const double a = *l.metric, b = *m_lanes[winner].metric;
-            if (m_spec.metric.direction == Direction::Minimize ? a < b : a > b)
-                winner = l.index;
-        }
+    HistoryEntry e;
+    e.iteration = l.iteration;
+    e.lane = l.index;
+    e.agents = l.agentsUsed.join(QLatin1Char(','));
+    e.commit = commit;
+    e.metric = metric;
+    e.status = status;
+    e.reason = reason;
+    e.summary = l.summary;
+    e.atMs = now();
+    m_state.history.append(e);
+    while (m_state.history.size() > 200)
+        m_state.history.removeFirst();
+    m_store->appendResult(e);
+}
+
+void GoalEngine::finishAttempt(int k, Outcome outcome)
+{
+    Lane &l = m_lanes[k];
+    if (!l.active)
+        return;
+    if (outcome == Outcome::Failed) {
+        ++m_state.failedLanes;
+        QJsonObject p;
+        p.insert("iteration", l.iteration);
+        p.insert("lane", k + 1);
+        p.insert("reason", l.failReason);
+        p.insert("kind", l.failKind);
+        // Candidates that never reached measurement are discards, not lane failures.
+        const bool noChanges = l.failKind == QLatin1String("no_changes") || l.failKind == QLatin1String("binary_rejected");
+        event(noChanges ? QStringLiteral("goals.candidate_discarded") : QStringLiteral("goals.lane_failed"), p);
+        recordHistory(l, noChanges ? QStringLiteral("discarded") : QStringLiteral("failed"), l.failReason, l.commit, l.metric);
+        say(QStringLiteral("  faixa %1: descartada — %2").arg(k + 1).arg(oneLine(l.failReason, 200)));
+    }
+    const bool kept = outcome == Outcome::Kept;
+    // An attempt cut short by a stop is not the lane's failure: it counts neither toward the backoff on resume nor
+    // toward the stall alert.
+    const bool stopped = outcome == Outcome::Failed && l.failKind == QLatin1String("stopped");
+    l.active = false;
+    if (outcome != Outcome::Failed)
+        l.consecutiveFailures = 0;
+    else if (!stopped)
+        ++l.consecutiveFailures;
+    m_state.lanes[k].consecutiveFailures = l.consecutiveFailures;
+    int fewest = l.consecutiveFailures;
+    for (const Lane &o : std::as_const(m_lanes))
+        fewest = qMin(fewest, o.consecutiveFailures);
+    m_state.consecutiveFailedIterations = fewest;  // attempts in a row in which no lane had a valid candidate
+    ++m_state.attempts;
+    if (!stopped) {
+        m_state.attemptsSinceImprovement = kept ? 0 : m_state.attemptsSinceImprovement + 1;
+        m_state.iterationsSinceImprovement = m_state.attemptsSinceImprovement / qMax(1, m_spec.lanes);
+        reportStall(k);
     }
 
-    auto record = [this, iter](const Lane &l, const QString &status, const QString &reason) {
-        HistoryEntry e;
-        e.iteration = iter;
-        e.lane = l.index;
-        e.agents = l.agentsUsed.join(QLatin1Char(','));
-        e.commit = l.commit;
-        e.metric = l.metric;
-        e.status = status;
-        e.reason = reason;
-        e.summary = l.summary;
-        e.atMs = now();
-        m_state.history.append(e);
-        while (m_state.history.size() > 200)
-            m_state.history.removeFirst();
-        m_store->appendResult(e);
-    };
+    QJsonObject p;
+    p.insert("iteration", l.iteration);
+    p.insert("lane", k + 1);
+    p.insert("kept", kept);
+    p.insert("outcome", kept ? QStringLiteral("kept")
+                             : outcome == Outcome::Discarded ? QStringLiteral("discarded") : QStringLiteral("failed"));
+    if (m_state.bestMetric)
+        p.insert("best_metric", *m_state.bestMetric);
+    event(QStringLiteral("goals.iteration_finished"), p);
+    persist();
+    releaseProposal(k);
 
-    auto afterSelection = [this, iter, winner, record](bool kept) {
-        int ok = 0;
-        for (const Lane &l : std::as_const(m_lanes)) {
-            if (l.index == winner && kept)
-                continue;
-            QJsonObject p;
-            p.insert("iteration", iter);
-            p.insert("lane", l.index + 1);
-            if (l.failed) {
-                ++m_state.failedLanes;
-                p.insert("reason", l.failReason);
-                p.insert("kind", l.failKind);
-                // Candidates that never reached measurement are discards, not lane failures.
-                const bool noChanges = l.failKind == QLatin1String("no_changes")
-                        || l.failKind == QLatin1String("binary_rejected");
-                event(noChanges ? QStringLiteral("goals.candidate_discarded") : QStringLiteral("goals.lane_failed"), p);
-                record(l, noChanges ? QStringLiteral("discarded") : QStringLiteral("failed"), l.failReason);
-                say(QStringLiteral("  faixa %1: descartada — %2").arg(l.index + 1).arg(oneLine(l.failReason, 200)));
-            } else {
-                ++ok;
-                ++m_state.discarded;
-                const bool verifyFailed = m_spec.verify && l.metric && improves(*l.metric) && !l.verified;
-                const QString why = verifyFailed ? QStringLiteral("verificação falhou") : QStringLiteral("não superou o melhor");
-                p.insert("commit", l.commit);
-                if (l.metric)
-                    p.insert("metric", *l.metric);
-                p.insert("reason", why);
-                p.insert("kind", verifyFailed ? QStringLiteral("verify_failed") : QStringLiteral("not_better"));
-                event(QStringLiteral("goals.candidate_discarded"), p);
-                record(l, QStringLiteral("discarded"), why);
-                say(QStringLiteral("  faixa %1: descartada — %2 (%3).").arg(l.index + 1).arg(why, fmtMetric(l.metric)));
-            }
-        }
-        if (kept)
-            ++ok;
-        m_state.consecutiveFailedIterations = ok == 0 ? m_state.consecutiveFailedIterations + 1 : 0;
-        m_state.iterationsSinceImprovement = kept ? 0 : m_state.iterationsSinceImprovement + 1;
-        reportStall(iter);
-
-        QJsonObject p;
-        p.insert("iteration", iter);
-        p.insert("kept", kept);
-        if (m_state.bestMetric)
-            p.insert("best_metric", *m_state.bestMetric);
-        event(QStringLiteral("goals.iteration_finished"), p);
-        m_inIteration = false;
-        persist();
-
-        if (m_stopRequested) {
-            finishRun(m_stopStatus, m_stopReason);
-            return;
-        }
-        if (kept && goalReached()) {
-            QJsonObject g;
-            g.insert("iteration", iter);
-            g.insert("commit", m_state.bestCommit);
-            g.insert("metric", *m_state.bestMetric);
-            event(QStringLiteral("goals.goal_met"), g);
-            say(QStringLiteral("Meta atingida na iteração %1: %2.").arg(iter).arg(fmtMetric(m_state.bestMetric)));
-            if (m_spec.stopOnGoal) {
-                finishRun(QStringLiteral("goal_met"), QStringLiteral("meta atingida"));
-                return;
-            }
-        }
-        if (m_spec.monitorEveryIterations > 0 && iter % m_spec.monitorEveryIterations == 0)
-            triggerMonitor(QStringLiteral("iterações"));
-        int delay = m_spec.pauseS;
-        if (m_state.consecutiveFailedIterations > 0) {
-            const int idx = qMin(m_state.consecutiveFailedIterations - 1, int(m_spec.backoffS.size()) - 1);
-            delay = qMax(delay, m_spec.backoffS.value(idx));
-        }
-        scheduleNext(delay, m_state.consecutiveFailedIterations > 0
-                                ? QStringLiteral("%1 iteração(ões) seguidas sem candidato válido").arg(m_state.consecutiveFailedIterations)
-                                : QString());
-    };
-
-    if (winner < 0) {
-        afterSelection(false);
+    if (m_stopRequested) {
+        finishIfIdle();
         return;
     }
-    const Lane &w = m_lanes[winner];
-    const QString oldBest = m_state.bestCommit;
-    const quint64 gen = m_gen;
-    // Advance best by CAS: only if nobody has moved it since the iteration started.
-    git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.bestRef, w.commit, oldBest },
-             [this, gen, winner, oldBest, iter, record, afterSelection](const ProcessResult &r) {
-        if (gen != m_gen || m_finished)
-            return;
-        const Lane &l = m_lanes[winner];
-        if (!r.ok()) {
-            say(QStringLiteral("  faixa %1: CAS do melhor falhou (%2); candidato descartado.")
-                    .arg(winner + 1).arg(oneLine(QString::fromUtf8(r.output), 160)));
-            m_lanes[winner].failed = true;
-            m_lanes[winner].failKind = QStringLiteral("cas_conflict");
-            m_lanes[winner].failReason = QStringLiteral("conflito ao avançar o melhor (CAS)");
-            afterSelection(false);
+    if (kept && goalReached()) {
+        QJsonObject g;
+        g.insert("iteration", l.iteration);
+        g.insert("lane", k + 1);
+        g.insert("commit", m_state.bestCommit);
+        g.insert("metric", *m_state.bestMetric);
+        event(QStringLiteral("goals.goal_met"), g);
+        say(m_spec.lanes > 1 ? QStringLiteral("Meta atingida na iteração %1 da faixa %2: %3.").arg(l.iteration).arg(k + 1).arg(fmtMetric(m_state.bestMetric))
+                             : QStringLiteral("Meta atingida na iteração %1: %2.").arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
+        if (m_spec.stopOnGoal) {
+            // The other lanes' work in progress is cancelled and recorded as stopped (ADR-0012).
+            beginShutdown(QStringLiteral("goal_met"), QStringLiteral("meta atingida"));
             return;
         }
-        const std::optional<double> previous = m_state.bestMetric;
-        m_state.bestCommit = l.commit;
-        m_state.bestMetric = l.metric;
-        m_state.bestVerified = l.verified || !m_spec.verify;
-        m_state.bestIteration = iter;
-        m_state.bestLane = winner;
-        m_state.bestSummary = l.summary;
-        ++m_state.kept;
-        record(l, QStringLiteral("kept"), QString());
-        QJsonObject p;
-        p.insert("iteration", iter);
-        p.insert("lane", winner + 1);
-        p.insert("commit", l.commit);
-        p.insert("previous_commit", oldBest);
-        p.insert("metric", *l.metric);
-        if (previous)
-            p.insert("previous_metric", *previous);
-        p.insert("agents", QJsonArray::fromStringList(l.agentsUsed));
-        event(QStringLiteral("goals.candidate_kept"), p);
-        say(QStringLiteral("  faixa %1: MANTIDA — %2 → %3 (%4).")
-                .arg(winner + 1).arg(fmtMetric(previous), fmtMetric(l.metric), l.agentsUsed.join(QStringLiteral(", "))));
-        afterSelection(true);
+    }
+    if (m_spec.monitorEveryIterations > 0
+        && m_state.attempts % (m_spec.monitorEveryIterations * qMax(1, m_spec.lanes)) == 0)
+        triggerMonitor(QStringLiteral("iterações"));
+    if (m_spec.maxIterations > 0 && l.iteration >= m_spec.maxIterations) {
+        startAttempt(k);  // marks the lane as capped and ends the run once every lane has used its budget
+        return;
+    }
+    int delay = m_spec.pauseS;
+    if (l.consecutiveFailures > 0) {
+        const int idx = qMin(l.consecutiveFailures - 1, int(m_spec.backoffS.size()) - 1);
+        delay = qMax(delay, m_spec.backoffS.value(idx));
+    }
+    scheduleLane(k, delay, l.consecutiveFailures > 0
+                               ? QStringLiteral("%1 tentativa(s) seguidas sem candidato válido").arg(l.consecutiveFailures)
+                               : QString());
+}
+
+// ---------------------------------------------------------------------------------------------
+// proposals (ADR-0012): one at a time, in arrival order; best only advances by compare-and-swap
+
+void GoalEngine::queueProposal(int k)
+{
+    if (!m_proposals.contains(k))
+        m_proposals.append(k);
+    pumpProposals();
+}
+
+void GoalEngine::pumpProposals()
+{
+    if (m_finished || m_proposing >= 0)
+        return;
+    while (!m_proposals.isEmpty()) {
+        const int k = m_proposals.takeFirst();
+        if (!m_lanes[k].active)
+            continue;
+        m_proposing = k;
+        propose(k);
+        return;
+    }
+}
+
+void GoalEngine::releaseProposal(int k)
+{
+    if (m_proposing != k)
+        return;
+    m_proposing = -1;
+    QTimer::singleShot(0, this, &GoalEngine::pumpProposals);
+}
+
+void GoalEngine::propose(int k)
+{
+    Lane &l = m_lanes[k];
+    const QString best = m_state.bestCommit;
+    // best moved while the lane worked: first replay the candidate's change onto the new best and measure the
+    // combination (only for a candidate that improved on its own base; never while stopping).
+    const bool stale = l.base != best && l.rebasedBase != best;
+    if (stale && !m_stopRequested && !m_rebaseUnavailable && !l.rebaseConflict && l.rebases < kMaxRebases
+        && l.metric && beats(*l.metric, l.baseMetric)) {
+        rebaseCandidate(k);
+        return;
+    }
+
+    // What was measured: the candidate as built by the lane and, if any, its combination with a newer best.
+    // A tree that sits on the current best is kept as is; one that does not is kept as a new commit on top of the
+    // current best with the same (measured) tree ("replaced"). The better of the two wins.
+    struct Option {
+        QString commit;
+        std::optional<double> metric;
+        bool verified = false;
+        QString via;
+    };
+    std::optional<Option> pick;
+    auto consider = [&](const QString &commit, const QString &onto, const std::optional<double> &metric, bool verified,
+                        const QString &onBest) {
+        if (commit.isEmpty() || !qualifies(metric, verified))
+            return;
+        const QString via = onto == best ? onBest : QStringLiteral("replaced");
+        if (pick && !better(*metric, *pick->metric)
+            && !(*metric == *pick->metric && pick->via == QLatin1String("replaced") && via != QLatin1String("replaced")))
+            return;
+        pick = Option{ commit, metric, verified, via };
+    };
+    consider(l.commit, l.base, l.metric, l.verified, QStringLiteral("direct"));
+    consider(l.rebasedCommit, l.rebasedBase, l.rebasedMetric, l.rebasedVerified, QStringLiteral("rebased"));
+    if (pick) {
+        keepCandidate(k, pick->commit, pick->metric, pick->verified, pick->via);
+        return;
+    }
+    if (!l.rebasedCommit.isEmpty() && l.rebasedMetric && improves(*l.rebasedMetric) && !l.rebasedVerified && m_spec.verify)
+        discardCandidate(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou após combinar com o melhor"));
+    else if (l.rebaseConflict)
+        discardCandidate(k, QStringLiteral("rebase_conflict"),
+                         QStringLiteral("conflito ao combinar com o melhor atual, e sozinho não o supera"));
+    else
+        discardCandidate(k, QStringLiteral("not_better"), QStringLiteral("não superou o melhor"));
+}
+
+void GoalEngine::rebaseCandidate(int k)
+{
+    Lane &l = m_lanes[k];
+    ++l.rebases;
+    const QString onto = m_state.bestCommit;
+    const Alive alive = laneAlive(k);
+    // Three-way merge on git objects only (base of the attempt → candidate, replayed onto the current best): nothing
+    // in a worktree written by agents is involved.
+    git::run(this, m_state.repoRoot,
+             { QStringLiteral("merge-tree"), QStringLiteral("--write-tree"), QStringLiteral("--merge-base=") + l.base,
+               onto, l.commit },
+             [this, k, alive, onto](const ProcessResult &rm) {
+        if (!alive())
+            return;
+        Lane &l = m_lanes[k];
+        const QString tree = QString::fromUtf8(rm.output).section(QLatin1Char('\n'), 0, 0).trimmed();
+        if (rm.started && rm.exitCode == 1) {
+            l.rebaseConflict = true;
+            say(QStringLiteral("  faixa %1: o melhor avançou e o candidato conflita com ele; vale a medição do candidato sozinho.").arg(k + 1));
+            propose(k);
+            return;
+        }
+        if (!rm.ok() || !isObjectId(tree)) {
+            if (rm.started && rm.exitCode == 129) {
+                m_rebaseUnavailable = true;
+                say(QStringLiteral("Aviso: este git não combina candidatos (merge-tree --merge-base exige git ≥ 2.40); "
+                                   "candidatos de um melhor antigo valem pela própria medição."));
+            } else {
+                l.rebases = kMaxRebases;
+                say(QStringLiteral("  faixa %1: não foi possível combinar com o melhor (%2).")
+                        .arg(k + 1).arg(oneLine(QString::fromUtf8(rm.output), 160)));
+            }
+            propose(k);
+            return;
+        }
+        git::run(this, m_state.repoRoot, { QStringLiteral("rev-parse"), onto + QStringLiteral("^{tree}") },
+                 [this, k, alive, onto, tree](const ProcessResult &rt) {
+            if (!alive())
+                return;
+            Lane &l = m_lanes[k];
+            if (rt.ok() && QString::fromUtf8(rt.output).trimmed() == tree) {
+                l.rebases = kMaxRebases;  // the change is already in best: nothing new to measure
+                propose(k);
+                return;
+            }
+            const QString msg = QStringLiteral("goal(%1): iteração %2, faixa %3 (combinada com o melhor %4)\n\n%5")
+                    .arg(m_spec.name).arg(l.iteration).arg(k + 1).arg(onto.left(12), l.summary);
+            git::run(this, m_state.repoRoot, git::commitTreeArgs(tree, onto, msg),
+                     [this, k, alive, onto](const ProcessResult &rc) {
+                if (!alive())
+                    return;
+                Lane &l = m_lanes[k];
+                const QString combined = QString::fromUtf8(rc.output).section(QLatin1Char('\n'), 0, 0).trimmed();
+                if (!rc.ok() || !isObjectId(combined)) {
+                    l.rebases = kMaxRebases;
+                    say(QStringLiteral("  faixa %1: não foi possível gravar a combinação (%2).")
+                            .arg(k + 1).arg(oneLine(QString::fromUtf8(rc.output), 160)));
+                    propose(k);
+                    return;
+                }
+                QJsonObject p;
+                p.insert("iteration", l.iteration);
+                p.insert("lane", k + 1);
+                p.insert("commit", combined);
+                p.insert("candidate_commit", l.commit);
+                p.insert("onto", onto);
+                p.insert("rebases", l.rebases);
+                event(QStringLiteral("goals.candidate_rebased"), p);
+                say(QStringLiteral("  faixa %1: o melhor avançou; candidato combinado com %2, medindo de novo.")
+                        .arg(k + 1).arg(onto.left(12)));
+                // Other lanes may propose while this one measures the combination.
+                releaseProposal(k);
+                l.measureTag = QStringLiteral("-rebase%1").arg(l.rebases);
+                auto requeue = [this, k, combined, onto](std::optional<double> metric, bool verified) {
+                    Lane &lr = m_lanes[k];
+                    lr.rebasedCommit = combined;
+                    lr.rebasedBase = onto;
+                    lr.rebasedMetric = metric;
+                    lr.rebasedVerified = verified;
+                    if (!metric)
+                        lr.rebases = kMaxRebases;
+                    queueProposal(k);
+                };
+                resetLane(k, combined, [this, k, alive, combined, onto, requeue](bool ok, const QString &err) {
+                    if (!alive())
+                        return;
+                    if (!ok || m_stopRequested) {
+                        if (!ok)
+                            say(QStringLiteral("  faixa %1: não foi possível preparar a combinação (%2).").arg(k + 1).arg(oneLine(err, 160)));
+                        requeue(std::nullopt, false);
+                        return;
+                    }
+                    const Lane &lm = m_lanes[k];
+                    measure(k, lm.dir, lm.cwd, onto, combined, alive,
+                            [this, k, alive, requeue](std::optional<double> metric, const QString &merr) {
+                        if (!alive())
+                            return;
+                        if (!metric) {
+                            say(QStringLiteral("  faixa %1: medição da combinação falhou: %2").arg(k + 1).arg(oneLine(merr, 160)));
+                            requeue(std::nullopt, false);
+                            return;
+                        }
+                        say(QStringLiteral("  faixa %1: métrica da combinação %2.").arg(k + 1).arg(fmtMetric(metric)));
+                        if (!m_spec.verify || !improves(*metric) || m_stopRequested) {
+                            requeue(metric, false);
+                            return;
+                        }
+                        verifyCandidate(k, alive, [requeue, metric](bool ok, const QString &) { requeue(metric, ok); });
+                    });
+                });
+            });
+        });
     });
 }
 
-void GoalEngine::scheduleNext(int delayS, const QString &why)
+void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional<double> &metric, bool verified,
+                               const QString &via)
 {
-    if (m_finished)
-        return;
-    if (m_stopRequested) {
-        finishRun(m_stopStatus, m_stopReason);
+    const QString oldBest = m_state.bestCommit;
+    const Alive alive = laneAlive(k);
+    auto cas = [this, k, alive, oldBest, metric, verified, via](const QString &newCommit) {
+        // Advance best by CAS: only if nobody moved it since this proposal was decided.
+        git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.bestRef, newCommit, oldBest },
+                 [this, k, alive, oldBest, newCommit, metric, verified, via](const ProcessResult &r) {
+            if (!alive())
+                return;
+            Lane &l = m_lanes[k];
+            if (!r.ok()) {
+                say(QStringLiteral("  faixa %1: CAS do melhor falhou (%2); candidato descartado.")
+                        .arg(k + 1).arg(oneLine(QString::fromUtf8(r.output), 160)));
+                l.failed = true;
+                l.failKind = QStringLiteral("cas_conflict");
+                l.failReason = QStringLiteral("conflito ao avançar o melhor (CAS)");
+                finishAttempt(k, Outcome::Failed);
+                return;
+            }
+            const std::optional<double> previous = m_state.bestMetric;
+            m_state.bestCommit = newCommit;
+            m_state.bestMetric = metric;
+            m_state.bestVerified = verified || !m_spec.verify;
+            m_state.bestIteration = l.iteration;
+            m_state.bestLane = k;
+            m_state.bestSummary = l.summary;
+            ++m_state.kept;
+            QString how;
+            if (via == QLatin1String("rebased"))
+                how = QStringLiteral("combinada com o melhor");
+            else if (via == QLatin1String("replaced"))
+                how = QStringLiteral("substituiu o melhor");
+            recordHistory(l, QStringLiteral("kept"), how, newCommit, metric);
+            QJsonObject p;
+            p.insert("iteration", l.iteration);
+            p.insert("lane", k + 1);
+            p.insert("commit", newCommit);
+            p.insert("previous_commit", oldBest);
+            p.insert("base_commit", l.base);
+            p.insert("via", via);
+            p.insert("metric", *metric);
+            if (previous)
+                p.insert("previous_metric", *previous);
+            p.insert("agents", QJsonArray::fromStringList(l.agentsUsed));
+            event(QStringLiteral("goals.candidate_kept"), p);
+            say(QStringLiteral("  faixa %1: MANTIDA — %2 → %3 (%4)%5.")
+                    .arg(k + 1).arg(fmtMetric(previous), fmtMetric(metric), l.agentsUsed.join(QStringLiteral(", ")),
+                                    how.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(how)));
+            finishAttempt(k, Outcome::Kept);
+        });
+    };
+    if (via != QLatin1String("replaced")) {
+        cas(commit);
         return;
     }
-    if (delayS <= 0) {
-        QTimer::singleShot(0, this, &GoalEngine::startIteration);
-        return;
+    // The measured tree, as a new commit on top of the current best: best stays a linear chain of measured commits.
+    const Lane &l = m_lanes[k];
+    const QString msg = QStringLiteral("goal(%1): iteração %2, faixa %3 (substitui o melhor %4)\n\n%5")
+            .arg(m_spec.name).arg(l.iteration).arg(k + 1).arg(oldBest.left(12), l.summary);
+    git::run(this, m_state.repoRoot, git::commitTreeArgs(commit + QStringLiteral("^{tree}"), oldBest, msg),
+             [this, k, alive, cas](const ProcessResult &rc) {
+        if (!alive())
+            return;
+        const QString replaced = QString::fromUtf8(rc.output).section(QLatin1Char('\n'), 0, 0).trimmed();
+        if (!rc.ok() || !isObjectId(replaced)) {
+            Lane &l = m_lanes[k];
+            l.failed = true;
+            l.failKind = QStringLiteral("git_failed");
+            l.failReason = QStringLiteral("commit sobre o melhor falhou: %1").arg(oneLine(QString::fromUtf8(rc.output), 200));
+            finishAttempt(k, Outcome::Failed);
+            return;
+        }
+        cas(replaced);
+    });
+}
+
+void GoalEngine::discardCandidate(int k, const QString &kind, const QString &reason)
+{
+    const Lane &l = m_lanes[k];
+    ++m_state.discarded;
+    QJsonObject p;
+    p.insert("iteration", l.iteration);
+    p.insert("lane", k + 1);
+    p.insert("commit", l.commit);
+    if (l.metric)
+        p.insert("metric", *l.metric);
+    if (!l.rebasedCommit.isEmpty()) {
+        p.insert("rebased_commit", l.rebasedCommit);
+        if (l.rebasedMetric)
+            p.insert("rebased_metric", *l.rebasedMetric);
     }
-    say(QStringLiteral("Aguardando %1 s%2.").arg(delayS).arg(why.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(why)));
-    m_waitAction = [this]() { startIteration(); };
-    m_waitTimer.start(delayS * 1000);
+    p.insert("reason", reason);
+    p.insert("kind", kind);
+    event(QStringLiteral("goals.candidate_discarded"), p);
+    recordHistory(l, QStringLiteral("discarded"), reason, l.commit, l.metric);
+    say(QStringLiteral("  faixa %1: descartada — %2 (%3).").arg(k + 1).arg(reason, fmtMetric(l.metric)));
+    finishAttempt(k, Outcome::Discarded);
 }
 
 // ---------------------------------------------------------------------------------------------
 // measurement
 
-void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, const QString &candidateCommit,
-                         std::function<void(std::optional<double>, QString)> done)
+void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                         const QString &candidateCommit, Alive alive, MetricDone done)
 {
     if (m_spec.metric.samples <= 1 || !m_spec.metric.judgeRole.isEmpty()) {
-        measureOnce(k, laneDir, cwd, candidateCommit, 0, done);
+        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, 0, alive, done);
         return;
     }
     // Noisy metrics (timings on a shared host) kept lucky single samples in the benchmarks (2026-12-18);
     // goal.metric.samples runs the command several times and aggregates (median by default).
     auto values = std::make_shared<QVector<double>>();
     auto step = std::make_shared<std::function<void()>>();
-    const quint64 gen = m_gen;
-    *step = [this, k, laneDir, cwd, candidateCommit, values, step, done, gen]() {
-        measureOnce(k, laneDir, cwd, candidateCommit, values->size(),
-                    [this, values, step, done, gen](std::optional<double> v, const QString &err) {
-            if (gen != m_gen || m_finished) {
+    *step = [this, k, laneDir, cwd, baseCommit, candidateCommit, values, step, alive, done]() {
+        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, values->size(), alive,
+                    [this, values, step, alive, done](std::optional<double> v, const QString &err) {
+            if (!alive()) {
                 *step = nullptr;  // break the self-reference
                 return;
             }
@@ -1339,23 +1736,28 @@ void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, cons
     (*step)();
 }
 
-void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, const QString &candidateCommit,
-                             int sample, std::function<void(std::optional<double>, QString)> done)
+void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                             const QString &candidateCommit, int sample, Alive alive, MetricDone done)
 {
     if (!m_spec.metric.judgeRole.isEmpty()) {
-        const QString base = m_state.bestCommit;
-        git::run(this, laneDir, { QStringLiteral("diff"), QStringLiteral("--stat"), QStringLiteral("-p"), base, candidateCommit },
-                 [this, k, laneDir, done](const ProcessResult &r) {
+        // The judge sees the candidate's own change: from the best its attempt started from (or the best it was
+        // replayed onto), not from a best that moved since.
+        git::run(this, laneDir, { QStringLiteral("diff"), QStringLiteral("--stat"), QStringLiteral("-p"), baseCommit, candidateCommit },
+                 [this, k, laneDir, alive, done](const ProcessResult &r) {
+            if (!alive())
+                return;
             const QString diff = QString::fromUtf8(r.output);
-            judge(k, laneDir, diff, 0, {}, done);
+            judge(k, laneDir, diff, 0, {}, alive, done);
         });
         return;
     }
-    const QString log = m_runDir + (sample > 0
-            ? QStringLiteral("/logs/iter-%1/lane-%2-metric-%3.log").arg(m_state.iteration).arg(k + 1).arg(sample + 1)
-            : QStringLiteral("/logs/iter-%1/lane-%2-metric.log").arg(m_state.iteration).arg(k + 1));
+    const QString tag = (k >= 0 && k < m_lanes.size()) ? m_lanes[k].measureTag : QString();
+    const QString log = laneLog(k, sample > 0 ? QStringLiteral("metric%1-%2").arg(tag).arg(sample + 1)
+                                              : QStringLiteral("metric") + tag);
     track(shell(m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, commandEnv(k), log,
-                             [this, done](const ProcessResult &r) {
+                [this, alive, done](const ProcessResult &r) {
+        if (!alive())
+            return;
         if (!r.ok()) {
             QString lastLine;
             const QStringList lines = QString::fromUtf8(r.output).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
@@ -1380,7 +1782,7 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
 }
 
 void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried,
-                       std::function<void(std::optional<double>, QString)> done)
+                       Alive alive, MetricDone done)
 {
     const QString profile = pickProfile(m_spec.metric.judgeRole, k, tried);
     if (profile.isEmpty()) {
@@ -1397,19 +1799,19 @@ void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int a
         prompt += QStringLiteral("\n## Rubrica\n%1\n").arg(m_spec.metric.rubric);
     prompt += diff.trimmed().isEmpty()
             ? QStringLiteral("\n## Mudanças do candidato\n(sem mudanças: avalie o estado atual)\n")
-            : QStringLiteral("\n## Mudanças do candidato (diff contra o melhor atual)\n```diff\n%1\n```\n").arg(tail(diff, 30000));
+            : QStringLiteral("\n## Mudanças do candidato (diff contra o melhor do qual ele partiu)\n```diff\n%1\n```\n").arg(tail(diff, 30000));
     prompt += QStringLiteral(
             "\n## Regras\n- Não altere arquivos.\n- Responda SOMENTE com um bloco JSON: "
             "{\"score\": <número; quanto %1, melhor>, \"reason\": \"<uma frase>\"}\n")
             .arg(m_spec.metric.direction == Direction::Minimize ? QStringLiteral("menor") : QStringLiteral("maior"));
     if (slot->turnsInSession() >= m_spec.sessionMaxTurns)
         slot->renewSession();
-    const quint64 gen = m_gen;
     slot->runTurn(prompt, m_spec.metric.timeoutS * 1000,
-                  [this, gen, k, laneDir, diff, attempt, tried, profile, done](const TurnResult &r) {
-        if (m_finished || (gen != m_gen))
+                  [this, k, laneDir, diff, attempt, tried, profile, alive, done](const TurnResult &r) {
+        if (!alive())
             return;
         QJsonObject where;
+        where.insert("iteration", laneIteration(k));
         where.insert("lane", k + 1);
         where.insert("node", QStringLiteral("__judge"));
         recordTurn(profile, r, QStringLiteral("juiz faixa %1").arg(k + 1), where);
@@ -1421,7 +1823,7 @@ void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int a
             }
         }
         if (!m_stopRequested && attempt < m_spec.nodeRetries) {
-            judge(k, laneDir, diff, attempt + 1, tried, done);
+            judge(k, laneDir, diff, attempt + 1, tried, alive, done);
             return;
         }
         done(std::nullopt, r.ok() ? QStringLiteral("o juiz não devolveu {\"score\": n}") : r.error);
@@ -1444,7 +1846,7 @@ QString GoalEngine::pickProfile(const QString &roleId, int lane, const QSet<QStr
         return QString();
     int start = 0;
     if (role.assign == AssignStrategy::Rotate)
-        start = (qMax(lane, 0) + m_state.iteration) % n;
+        start = (qMax(lane, 0) + laneIteration(lane)) % n;
     else if (role.assign == AssignStrategy::Spread)
         start = qMax(lane, 0) % n;
     for (int i = 0; i < n; ++i) {
@@ -1515,11 +1917,12 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
     h.outputTokens += qint64(r.usage.value("outputTokens").toDouble());
     h.thoughtTokens += qint64(r.usage.value("thoughtTokens").toDouble());
     h.cachedReadTokens += qint64(r.usage.value("cachedReadTokens").toDouble());
+    const int iteration = where.contains(QStringLiteral("iteration")) ? where.value("iteration").toInt() : m_state.iteration;
     {
         QJsonObject p = r.metrics();
+        p.insert("iteration", iteration);
         for (auto it = where.begin(); it != where.end(); ++it)
             p.insert(it.key(), it.value());
-        p.insert("iteration", m_state.iteration);
         p.insert("profile", profile);
         p.insert("context", context);
         p.insert("result", QLatin1String(TurnResult::kindName(r.kind)));
@@ -1546,7 +1949,9 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
     }
     h.cooldownUntilMs = now() + coolS * 1000;
     QJsonObject p;
-    p.insert("iteration", m_state.iteration);
+    p.insert("iteration", iteration);
+    if (where.contains(QStringLiteral("lane")))
+        p.insert("lane", where.value("lane"));
     p.insert("context", context);
     p.insert("profile", profile);
     p.insert("kind", QLatin1String(TurnResult::kindName(r.kind)));
@@ -1638,8 +2043,12 @@ QString GoalEngine::goalBlock() const
     QString s = QStringLiteral("## Meta\n%1\n\nMétrica: %2.\n").arg(m_spec.goalDescription, m_spec.metricLabel());
     if (m_spec.verify)
         s += QStringLiteral("Toda melhoria só é aceita se `%1` passar.\n").arg(m_spec.verify->command);
-    s += QStringLiteral("Melhor resultado até agora: %1 (iteração %2).\n")
-            .arg(fmtMetric(m_state.bestMetric)).arg(m_state.bestIteration);
+    if (m_spec.lanes > 1 && m_state.bestLane >= 0)
+        s += QStringLiteral("Melhor resultado até agora: %1 (iteração %2 da faixa %3).\n")
+                .arg(fmtMetric(m_state.bestMetric)).arg(m_state.bestIteration).arg(m_state.bestLane + 1);
+    else
+        s += QStringLiteral("Melhor resultado até agora: %1 (iteração %2).\n")
+                .arg(fmtMetric(m_state.bestMetric)).arg(m_state.bestIteration);
     return s;
 }
 
@@ -1684,7 +2093,7 @@ QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &sl
 
     QString s = QStringLiteral("Você é um agente nativo trabalhando num loop autônomo do Zabot (meta contínua). "
                                "Iteração %1, faixa %2 de %3, etapa \"%4\" (papel \"%5\").\n\n")
-            .arg(m_state.iteration).arg(k + 1).arg(m_spec.lanes).arg(node.id, node.role);
+            .arg(lane.iteration).arg(k + 1).arg(m_spec.lanes).arg(node.id, node.role);
     s += goalBlock() + QLatin1Char('\n');
     if (includeInstructions)
         s += QStringLiteral("## Instruções do programa\n%1\n\n").arg(instructions.trimmed());
@@ -1697,8 +2106,9 @@ QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &sl
     if (!mon.isEmpty())
         s += mon + QLatin1Char('\n');
     if (m_spec.lanes > 1)
-        s += QStringLiteral("Outras %1 faixas trabalham em paralelo a partir do mesmo ponto; prefira uma direção diferente das "
-                            "tentativas recentes.\n\n").arg(m_spec.lanes - 1);
+        s += QStringLiteral("Outras %1 faixas trabalham em paralelo, cada uma no seu ritmo: o melhor resultado pode avançar "
+                            "enquanto você trabalha, e o Zabot combina as mudanças compatíveis. Prefira uma direção diferente "
+                            "das tentativas recentes.\n\n").arg(m_spec.lanes - 1);
     QString prev;
     for (int p : m_spec.preds[i]) {
         const NodeRun &nr = lane.nodes[p];
@@ -1738,10 +2148,15 @@ QString GoalEngine::monitorPrompt() const
             "Você é o MONITOR de um loop autônomo do Zabot. Revise o andamento e oriente os próximos experimentos. "
             "Você não pode parar o loop nem mudar a meta; só orientar.\n\n");
     s += goalBlock() + QLatin1Char('\n');
-    s += QStringLiteral("## Estado\n- Iteração: %1 (nesta execução há %2 h)\n- Mantidos: %3 · descartados: %4 · faixas com falha: %5\n"
-                        "- Iterações sem melhora: %6\n- Faixas por iteração: %7\n\n")
-            .arg(m_state.iteration).arg(hours, 0, 'f', 2).arg(m_state.kept).arg(m_state.discarded)
-            .arg(m_state.failedLanes).arg(m_state.iterationsSinceImprovement).arg(m_spec.lanes);
+    QStringList laneIters;
+    for (const Lane &l : m_lanes)
+        laneIters << QStringLiteral("faixa %1: %2").arg(l.index + 1).arg(l.iteration);
+    s += QStringLiteral("## Estado\n- Iteração mais alta: %1 (nesta execução há %2 h); tentativas concluídas: %3\n"
+                        "- Mantidos: %4 · descartados: %5 · faixas com falha: %6\n"
+                        "- Iterações sem melhora: %7\n- Faixas em paralelo, cada uma no seu ritmo: %8 (%9)\n\n")
+            .arg(m_state.iteration).arg(hours, 0, 'f', 2).arg(m_state.attempts).arg(m_state.kept).arg(m_state.discarded)
+            .arg(m_state.failedLanes).arg(m_state.iterationsSinceImprovement).arg(m_spec.lanes)
+            .arg(laneIters.join(QStringLiteral(", ")));
     s += QStringLiteral("## Saúde dos agentes\n");
     for (auto it = m_spec.agents.begin(); it != m_spec.agents.end(); ++it) {
         const AgentHealth h = m_state.health.value(it.key());
@@ -1763,14 +2178,44 @@ QString GoalEngine::monitorPrompt() const
 // ---------------------------------------------------------------------------------------------
 // utilities
 
+bool GoalEngine::beats(double candidate, const std::optional<double> &reference) const
+{
+    if (!reference)
+        return true;
+    if (m_spec.metric.direction == Direction::Minimize)
+        return candidate < *reference - m_spec.metric.minDelta;
+    return candidate > *reference + m_spec.metric.minDelta;
+}
+
 bool GoalEngine::improves(double candidate) const
 {
-    if (!m_state.bestMetric)
-        return true;
-    const double best = *m_state.bestMetric;
-    if (m_spec.metric.direction == Direction::Minimize)
-        return candidate < best - m_spec.metric.minDelta;
-    return candidate > best + m_spec.metric.minDelta;
+    return beats(candidate, m_state.bestMetric);
+}
+
+bool GoalEngine::qualifies(const std::optional<double> &metric, bool verified) const
+{
+    return metric && improves(*metric) && (verified || !m_spec.verify);
+}
+
+bool GoalEngine::better(double a, double b) const
+{
+    return m_spec.metric.direction == Direction::Minimize ? a < b : a > b;
+}
+
+int GoalEngine::laneIteration(int lane) const
+{
+    return lane >= 0 && lane < m_lanes.size() ? m_lanes[lane].iteration : m_state.iteration;
+}
+
+QString GoalEngine::laneLog(int lane, const QString &what) const
+{
+    return m_runDir + QStringLiteral("/logs/iter-%1/lane-%2-%3.log").arg(laneIteration(lane)).arg(lane + 1).arg(what);
+}
+
+GoalEngine::Alive GoalEngine::laneAlive(int lane) const
+{
+    const quint64 gen = m_lanes[lane].gen;
+    return [this, lane, gen]() { return !m_finished && m_lanes[lane].gen == gen; };
 }
 
 bool GoalEngine::goalReached() const
@@ -1845,7 +2290,7 @@ QProcessEnvironment GoalEngine::commandEnv(int lane) const
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("ZABOT_GOAL_RUN_ID"), m_state.runId);
     env.insert(QStringLiteral("ZABOT_GOAL_LANE"), QString::number(lane + 1));
-    env.insert(QStringLiteral("ZABOT_GOAL_ITERATION"), QString::number(m_state.iteration));
+    env.insert(QStringLiteral("ZABOT_GOAL_ITERATION"), QString::number(laneIteration(lane)));
     return env;
 }
 

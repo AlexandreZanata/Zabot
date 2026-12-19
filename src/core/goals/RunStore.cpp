@@ -102,12 +102,22 @@ QJsonObject RunState::toJson() const
     o.insert("best", best);
     o.insert("baseline_done", baselineDone);
     o.insert("iteration", iteration);
+    QJsonArray laneArr;
+    for (const LaneState &l : lanes) {
+        QJsonObject lo;
+        lo.insert("iteration", l.iteration);
+        lo.insert("consecutive_failures", l.consecutiveFailures);
+        laneArr.append(lo);
+    }
+    o.insert("lanes", laneArr);
     QJsonObject stats;
+    stats.insert("attempts", attempts);
     stats.insert("kept", kept);
     stats.insert("discarded", discarded);
     stats.insert("failed_lanes", failedLanes);
     stats.insert("consecutive_failed_iterations", consecutiveFailedIterations);
     stats.insert("iterations_since_improvement", iterationsSinceImprovement);
+    stats.insert("attempts_since_improvement", attemptsSinceImprovement);
     o.insert("stats", stats);
     o.insert("created_at_ms", double(createdAtMs));
     o.insert("updated_at_ms", double(updatedAtMs));
@@ -163,12 +173,23 @@ RunState RunState::fromJson(const QJsonObject &o)
     s.bestSummary = best.value("summary").toString();
     s.baselineDone = o.value("baseline_done").toBool();
     s.iteration = o.value("iteration").toInt();
+    for (const QJsonValue &v : o.value("lanes").toArray()) {
+        const QJsonObject lo = v.toObject();
+        LaneState l;
+        l.iteration = lo.value("iteration").toInt();
+        l.consecutiveFailures = lo.value("consecutive_failures").toInt();
+        s.lanes.append(l);
+    }
     const QJsonObject stats = o.value("stats").toObject();
     s.kept = stats.value("kept").toInt();
     s.discarded = stats.value("discarded").toInt();
     s.failedLanes = stats.value("failed_lanes").toInt();
     s.consecutiveFailedIterations = stats.value("consecutive_failed_iterations").toInt();
     s.iterationsSinceImprovement = stats.value("iterations_since_improvement").toInt();
+    // Fields added by ADR-0012; an older run.json gets them derived (the engine knows the number of lanes).
+    s.attemptsSinceImprovement = stats.value("attempts_since_improvement").toInt(-1);
+    s.attempts = stats.contains(QStringLiteral("attempts")) ? stats.value("attempts").toInt()
+                                                            : s.kept + s.discarded + s.failedLanes;
     s.createdAtMs = qint64(o.value("created_at_ms").toDouble());
     s.updatedAtMs = qint64(o.value("updated_at_ms").toDouble());
     const QJsonObject monitor = o.value("monitor").toObject();

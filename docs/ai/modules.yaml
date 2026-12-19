@@ -2,7 +2,7 @@
 # Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
 # state: exists | partial | planned. Cited lines checked on 2026-12-18.
 version: 1
-updated: "2026-12-18"
+updated: "2026-12-19"
 
 processes:
   zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
@@ -364,7 +364,7 @@ modules:
     state: exists
     source:
       - "src/core/goals/GoalSpec.*: reading and validation of goal.json (graph, roles, profiles)"
-      - "src/core/goals/GoalEngine.*: iterations, lanes, per-lane graph, measurement, CAS selection, monitor, stop"
+      - "src/core/goals/GoalEngine.*: asynchronous lanes (per-lane attempt loop), per-lane graph, measurement, serialized CAS proposals with rebase and re-measurement, monitor, stop"
       - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, failure classification"
       - "src/core/goals/RunStore.*: run.json, journal.jsonl, results.tsv"
       - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
@@ -374,7 +374,7 @@ modules:
     target_classes: [GoalSpec, GoalEngine, AgentSlot, RunStore, ProcessTask]
     events: [goals.*]
     phase: "early (ADR-0010); runs in zabotd in F2"
-    adr: [ADR-0010, ADR-0005, ADR-0008]
+    adr: [ADR-0010, ADR-0012, ADR-0005, ADR-0008]
     notes: "zabotgoals library (QtCore only) in CMake; uses AcpClient. State lives in the run's files until the F0 store (journal imported into ev_events)."
 
 

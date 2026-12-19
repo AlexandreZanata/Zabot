@@ -271,7 +271,7 @@
           "minimum": 1,
           "maximum": 16,
           "default": 1,
-          "description": "Parallel experiments per iteration; each lane has its own worktree."
+          "description": "Parallel experiments; each lane has its own worktree and runs its attempts at its own pace, proposing each candidate to best as soon as it is measured (ADR-0012)."
         },
         "nodes": {
           "type": "array",
@@ -400,7 +400,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 0,
-          "description": "0 = no limit."
+          "description": "Attempts per lane; the run ends with limit_reached once every lane has used them (ADR-0012). 0 = no limit."
         },
         "max_hours": {
           "type": "number",
@@ -411,7 +411,8 @@
         "pause_s": {
           "type": "integer",
           "minimum": 0,
-          "default": 0
+          "default": 0,
+          "description": "Pause of each lane between its attempts."
         },
         "history_window": {
           "type": "integer",
@@ -438,7 +439,8 @@
         "every_iterations": {
           "type": "integer",
           "minimum": 0,
-          "default": 0
+          "default": 0,
+          "description": "Review every n iterations, where one iteration is worth graph.lanes finished attempts (ADR-0012). 0 = only by time."
         }
       }
     },
@@ -467,6 +469,7 @@
             "type": "integer",
             "minimum": 0
           },
+          "description": "Wait before the next attempt of a lane after 1, 2, 3… attempts in a row of that lane without a valid candidate (the last value repeats).",
           "default": [
             15,
             60,

@@ -2,8 +2,8 @@
 id: arch-continuous-goals
 title: Continuous goal — autonomous research and goal loop
 status: current
-updated: 2026-12-18
-related: [ADR-0010, ADR-0005, ADR-0008, arch-native-agents, arch-orchestrator]
+updated: 2026-12-19
+related: [ADR-0010, ADR-0012, ADR-0005, ADR-0008, arch-native-agents, arch-orchestrator]
 schema: docs/protocol/schemas/goal-spec.schema.json
 ---
 
@@ -27,34 +27,38 @@ Zabot takes care of the rest:
 - failure recovery;
 - persistence.
 
-Decision and limits in [ADR-0010](../adr/0010-continuous-goals.md). State: **[exists]** as `zabotctl goal` (headless). The UI screen comes in F1/F2.
+Decision and limits in [ADR-0010](../adr/0010-continuous-goals.md); asynchronous lanes in [ADR-0012](../adr/0012-asynchronous-goal-lanes.md). State: **[exists]** as `zabotctl goal` (headless). The UI screen comes in F1/F2.
 
-## 1. How an iteration works
+## 1. How the lanes work
+
+Each lane is an **independent loop of attempts** (ADR-0012). No lane waits for another one: as soon as a lane's
+candidate is measured, it is proposed to `best` and the lane starts its next attempt.
 
 ```mermaid
 flowchart TD
-    A[Iteration N] --> B{agents available<br/>for every role?}
-    B -- no --> W[scheduled wait until<br/>the first one is back] --> A
-    B -- yes --> L1[lane 1: reset to best]
-    B -- yes --> L2[lane 2: reset to best]
-    B -- yes --> L3[lane …]
-    L1 --> G1[spec graph:<br/>agents and commands]
-    L2 --> G2[spec graph]
-    G1 --> P1[revert protected paths<br/>→ commit → metric → verify]
-    G2 --> P2[revert protected paths<br/>→ commit → metric → verify]
-    P1 --> S{best lane beats<br/>best by min_delta?}
-    P2 --> S
-    S -- yes --> K[update-ref best via CAS<br/>KEPT]
-    S -- no --> D[discarded]
-    K --> M{goal reached?}
-    M -- yes --> F[end: goal_met]
-    M -- no --> N[monitor? pause/wait] --> A
+    A[lane k: next attempt] --> B{agents available<br/>for every role?}
+    B -- no --> W[lane waits until<br/>the first one is back] --> A
+    B -- yes --> R[reset the lane to the current best]
+    R --> G[spec graph:<br/>agents and commands]
+    G --> P[revert protected paths<br/>→ commit → metric → verify]
+    P --> Q[proposal queue:<br/>one lane at a time]
+    Q --> M{best moved since<br/>the attempt started?}
+    M -- no --> C{beats best<br/>by min_delta?}
+    M -- yes --> RB[replay the change onto the new best<br/>three-way merge → measure again]
+    RB --> C
+    C -- yes --> K[update-ref best via CAS<br/>KEPT]
+    C -- no --> D[discarded]
+    K --> T{goal reached?}
+    T -- yes --> F[end: goal_met<br/>other lanes cancelled]
+    T -- no --> N[pause / backoff of this lane] --> A
     D --> N
 ```
 
-- **Lanes (`graph.lanes`)** are parallel experiments.
+- **Lanes (`graph.lanes`)** are parallel experiments that run at their own pace.
   - Each one has its own worktree and branch (`zabot/goal/<run>/lane-<k>`).
-  - All of them start from the best result (`zabot/goal/<run>/best`).
+  - Every attempt starts from the best result at that moment (`zabot/goal/<run>/best`).
+  - **Iteration** is counted per lane: lane k's iteration n is its n-th attempt. The pair (iteration, lane) names the
+    attempt's logs (`logs/iter-<n>/lane-<k>-*`), commit and events, and drives `rotate`.
   - The developer's main checkout is never touched.
 - **Graph:** each lane runs the DAG of `graph.nodes`/`graph.edges`. Independent nodes run in parallel.
   - **`agent` node:** one turn of a native agent in the given role. `access: "read"` only reads; `"write"` modifies files.
@@ -72,7 +76,19 @@ flowchart TD
   3. The metric runs (`goal.metric.command` + `pattern`, or the judge agent's score `goal.metric.judge`), once or
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
   4. If the candidate improves, `goal.verify` runs.
-- **Selection:** the best lane that beats the current best advances `best` with `git update-ref <ref> <new> <old>` (CAS). The others are discarded and recorded.
+- **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
+  `git update-ref <ref> <new> <old>` (CAS).
+  - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
+    (`via: direct`), otherwise discarded.
+  - **`best` moved** (another lane kept something meanwhile): the candidate's change is replayed onto the new best with
+    a three-way merge on git objects (`git merge-tree --write-tree`; needs git ≥ 2.40), and the combination is
+    **measured again** (metric, then `goal.verify`) while other lanes keep proposing (`goals.candidate_rebased`). At
+    most 3 replays per attempt.
+  - **Conflict** (both changed the same lines) or a combination that is not better: the candidate as it was measured
+    is compared with the current best. If it still beats it, it is kept as a new commit on top of `best` with exactly
+    the measured tree (`via: replaced`); otherwise it is discarded (`rebase_conflict` or `not_better`).
+  - When both the combination and the candidate alone beat `best`, the better one is kept. `best` is always a linear
+    chain of measured (and verified) commits.
 
 ## 2. When the loop stops
 
@@ -80,9 +96,9 @@ Only for one of these reasons:
 
 | Reason | Final state | Exit code |
 |---|---|---|
-| Goal reached: metric target hit and verification passed (`loop.stop_on_goal`, default `true`) | `goal_met` | 0 |
+| Goal reached: metric target hit and verification passed (`loop.stop_on_goal`, default `true`); the other lanes' work in progress is cancelled | `goal_met` | 0 |
 | Owner's request: `zabotctl goal stop <run>`, Ctrl+C, `SIGTERM`, `systemctl --user stop …` | `stopped` | 3 |
-| Limit declared by the developer (`loop.max_iterations`, `loop.max_hours`) | `limit_reached` | 4 |
+| Limit declared by the developer (`loop.max_iterations` attempts per lane, once every lane has used them; `loop.max_hours`) | `limit_reached` | 4 |
 | Setup failure (invalid repository, missing base, metric that does not work on the baseline) | `setup_failed` | 2 |
 
 **Errors never end the loop.**
@@ -90,14 +106,16 @@ Only for one of these reasons:
 - **Quota exceeded:** cooldown of `quota_cooldown_s` and rotation to another account or provider.
 - **Stuck turn:** cancelled at `turn_timeout_s` and swapped.
 - **Full context:** session renewed every `session_max_turns` turns.
-- **Iteration with no valid candidate:** increasing wait (`backoff_s`).
+- **Attempts with no valid candidate:** increasing wait for that lane (`backoff_s`, counted per lane; a stop does not
+  count). The other lanes go on.
 - **Turn out of time on a writing node:** if the turn left changes in the worktree, they go straight to measurement
   (`resilience.salvage_on_timeout`, default on, event `goals.node_salvaged`) instead of being thrown away; the metric
   and `goal.verify` decide whether they stay. If it left nothing, another agent of the role retries the node.
-- **No progress:** after 3, 6, 12, 24… iterations without improvement the engine emits `goals.stalled` with the
+- **No progress:** after 3, 6, 12, 24… iterations without improvement (one iteration is worth `graph.lanes` finished
+  attempts) the engine emits `goals.stalled` with the
   agents' last summaries, so the owner learns when agents report that the goal cannot be met as specified (for
   example, contradictory tests). The loop does not stop by itself.
-- **All agents of a role cooling down:** wait until the first one is back.
+- **All agents of a role cooling down:** the lane waits until the first one is back (one timer per lane, no polling).
 
 The loop's memory lives **outside the model**: the best commit, the history, the monitor's notes and the instructions file. That is why switching agent or session loses nothing.
 
@@ -124,7 +142,8 @@ The loop's memory lives **outside the model**: the best commit, the history, the
 
 Two layers:
 - **Deterministic supervisor (always on):** timeout, crashes, quota, wait and resume.
-- **Monitor agent (optional, `monitor`):** every `every_minutes` and/or `every_iterations`.
+- **Monitor agent (optional, `monitor`):** every `every_minutes` and/or `every_iterations` (one iteration is worth
+  `graph.lanes` finished attempts).
   - **Receives:** the goal, the state, the agents' health and the history.
   - **Replies** with a JSON block:
 
@@ -199,8 +218,11 @@ Other guarantees that do not depend on the agent (INV-08):
   per-agent totals.
 - **Reason codes:** `goals.lane_failed` and `goals.candidate_discarded` carry a stable `kind` next to the human
   `reason` (which is PT-BR product text): `setup_failed`, `no_agent`, `node_failed`, `command_failed`, `stopped`,
-  `no_changes`, `git_failed`, `protected_restore_failed`, `metric_failed`, `verify_failed`, `cas_conflict`,
-  `not_better`, `binary_rejected`.
+  `no_changes`, `git_failed`, `protected_restore_failed`, `metric_failed`, `verify_failed`, `cas_conflict` (`best`
+  moved outside the engine), `not_better`, `binary_rejected`, `rebase_conflict`.
+- **Attempts:** `goals.iteration_started` and `goals.iteration_finished` come in pairs, one per lane attempt, with
+  `lane`; `goals.candidate_kept` says how the candidate entered `best` (`via`: `direct`, `rebased`, `replaced`) and
+  `goals.candidate_rebased` records each replay onto a newer best.
 - **Owner alerts:** `goals.stalled` (no progress) and `goals.node_salvaged` (partial work measured after a timeout).
 - **History:** each lane's summary (results table, history in the prompt, commit message) is taken from the end of the
   agent's answer, where the prompt asks for a short summary.
@@ -213,13 +235,13 @@ In `$ZABOT_DATA_DIR` or `~/.local/share/zabot-orq`, under `goals/<run_id>/` (nev
 
 | File | Contents |
 |---|---|
-| `run.json` | Snapshot for resuming: state, best, statistics, monitor notes, agent health, recent history |
+| `run.json` | Snapshot for resuming: state, best, each lane's iteration and backoff (`lanes`), statistics (`attempts`…), monitor notes, agent health, recent history |
 | `journal.jsonl` | `goals.*` events ([`events.yaml`](../ai/events.yaml)), one per line, with `seq` |
 | `results.tsv` | One line per candidate: iteration, lane, agents, commit, metric, outcome, summary |
 | `spec.json` | Copy of the spec used |
 | `logs/engine.log` | What the engine did |
 | `logs/agents/*.log` | Prompts, replies and stderr of each session |
-| `logs/iter-N/*.log` | Command output (metric, verify, `command` nodes) |
+| `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination) |
 | `lanes/<k>/` | The lanes' worktrees |
 | `control/stop` | Stop request (written by `zabotctl goal stop`, watched via inotify) |
 
@@ -234,9 +256,9 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.metric.baseline` | `required` | `optional` lets a run start when the baseline cannot be measured |
 | `goal.metric.samples` / `aggregate` | `1` / `median` | Run the metric command several times and aggregate (`median`, `min`, `max`, `mean`); for noisy metrics |
 | `goal.verify` | — | Gate: an improvement is kept only if the command exits with 0 |
-| `graph.lanes` | 1 | Parallel experiments (1–16) |
+| `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |
-| `loop.max_iterations` / `max_hours` | 0 (no limit) | Optional developer limits |
+| `loop.max_iterations` / `max_hours` | 0 (no limit) | Optional developer limits; `max_iterations` counts attempts per lane |
 | `resilience.*` | see schema | Timeout, retries, session renewal, waits, cooldowns |
 | `workspace.protected` | `[".zabot/"]` | Paths the agents may not modify (benchmark, tests, data) |
 | `workspace.binary_files` | `reject` | Discard candidates that add or change binary files |
@@ -254,7 +276,6 @@ structures and instruction versions. Results and lessons: [`docs/benchmarks/`](.
 | Item | Phase |
 |---|---|
 | Full `zabot-sandbox` helper: seccomp, Landlock, cgroups (CPU/memory), network allowlist; `--accept-unsandboxed` goes away | F1 |
-| Asynchronous lanes: each lane measures and proposes its candidate to `best` (CAS) as soon as it finishes, instead of waiting for the slowest lane of the iteration (benchmarks: one 600 s turn held a 2-lane iteration for 20 min) | F1 |
 | Owner notification of `goals.stalled` through the hub/UI | F1 |
 | Hub tools `goal_status`/`goal_stop`, to ask "stop the loop" from the chat | F1 |
 | Journal imported into `ev_events` (F0 store) | F0 |
