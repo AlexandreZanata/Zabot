@@ -77,6 +77,20 @@ flowchart TD
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
      Every run of a command metric gets a seed on its standard input (see **Metric environment** below).
   4. If the candidate improves, `goal.verify` runs.
+
+     **Repair turn** (`goal.verify.repair_turns` > 0, ADR-0014): when the verification fails on a candidate built on
+     the current best, the agent of the last writing agent node gets one turn to fix it, up to `repair_turns` times
+     per attempt, in its own session. It repairs even while cooling down, if the cooldown comes from that node's own
+     timeout and the node's partial work was salvaged. Cooling down for any other reason, another agent of the role
+     repairs it, in a fresh session.
+     - **Before the turn:** the lane goes back to exactly the candidate's commit.
+     - **The prompt:** the metric against its reference, and the last 4,000 characters of the verification's
+       output.
+     - **After the turn:** the candidate and its repair become one commit on the attempt's base, measured and
+       verified again from scratch. A repair that leaves the tree unchanged outside the protected paths ends the
+       attempt as `verify_failed` without a new measurement.
+     - **Events:** `goals.repair_requested`; the turn's `goals.turn_finished` carries `repair`; a kept candidate's
+       `goals.candidate_kept` carries `repairs`.
   5. **Goal confirmation** (`goal.metric.confirm_samples` > 0): a candidate whose value meets the target is measured
      again with that many fresh runs (same aggregate) before it is proposed, while the proposal stays with its lane so
      `best` cannot move. The fresh value replaces the first one: a value picked because it met the target is biased in
@@ -326,7 +340,7 @@ In `$ZABOT_DATA_DIR` or `~/.local/share/zabot-orq`, under `goals/<run_id>/` (nev
 | `spec.json` | Copy of the spec used |
 | `logs/engine.log` | What the engine did |
 | `logs/agents/*.log` | Prompts, replies and stderr of each session |
-| `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination, `*-confirm` for a goal confirmation; paired references: `metric*-ref` for the base, `metric-best<n>` for the current best) |
+| `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination, `*-confirm` for a goal confirmation, `*-repair<n>` for a candidate measured again after its n-th repair turn; paired references: `metric*-ref` for the base, `metric-best<n>` for the current best) |
 | `lanes/<k>/` | The lanes' worktrees |
 | `control/stop` | Stop request (written by `zabotctl goal stop`, watched via inotify) |
 
@@ -343,6 +357,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.metric.confirm_samples` | `0` (off) | Fresh runs that must confirm a candidate that meets the target before the goal is met; needs `target`, command metrics only |
 | `goal.metric.paired` | `false` | Compare each candidate only with a reference measured on the candidate's own seeds (the seed on the metric's standard input); doubles the metric runs; command metrics only (ADR-0013) |
 | `goal.verify` | — | Gate: an improvement is kept only if the command exits with 0 |
+| `goal.verify.repair_turns` | `0` (off) | Repair turns (0–3) for a candidate that improves but fails the gate; needs a writing agent node (ADR-0014) |
 | `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |
 | `loop.max_iterations` / `max_hours` | 0 (no limit) | Optional developer limits; `max_iterations` counts attempts per lane |

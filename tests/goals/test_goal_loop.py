@@ -78,8 +78,13 @@ class Ctx:
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None, source=None):
+    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None, source=None, repair=None,
+              hang_first=False):
         args = ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]
+        if repair:
+            args += ["--repair", repair]
+        if hang_first:
+            args += ["--hang-first"]
         if source:
             args += ["--source", source]
         if delay:
@@ -884,6 +889,177 @@ def test_verify_gate_rejects_improvements_that_break_checks():
     check(st["best"]["metric"] == 17, f"melhor deveria parar em 17, veio {st['best']['metric']}")
     reasons = [e["payload"].get("reason", "") for e in c.events("goals.lane_failed")]
     check(any("verificação falhou" in r for r in reasons), f"sem rejeição pela verificação: {reasons}")
+
+
+# goal.verify for the repair tests: quebrado.txt (left by the fake agent's improve-break mode) fails it, with a marker
+# in the output that the repair prompt must carry (ADR-0014).
+BREAK_VERIFY = "if [ -e quebrado.txt ]; then echo FALHA-VERIFICACAO: quebrado.txt existe; exit 1; fi; echo verificado"
+
+
+def repair_spec(c, agent, repair_turns=1, target=17, paired=False, max_iterations=3, **over):
+    metric = {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": target}
+    if paired:
+        metric["paired"] = True
+    return c.spec(
+        goal={"description": "Reduzir value.txt sem deixar quebrado.txt.", "metric": metric,
+              "verify": {"command": BREAK_VERIFY, "repair_turns": repair_turns}},
+        agents={"autor": agent}, roles={"pesquisador": {"agents": ["autor"]}},
+        loop={"pause_s": 0, "max_iterations": max_iterations}, **over)
+
+
+def test_verify_repair_keeps_a_repaired_candidate():
+    for paired in (False, True):
+        c = Ctx("conserto-pareado" if paired else "conserto")
+        c.init_repo(20)
+        repair_spec(c, c.agent("improve-break", 3), paired=paired)
+        c.run_goal("r1", expect=0)
+        st = c.state()
+        check(st["status"] == "goal_met" and st["best"]["metric"] == 17, f"meta não atingida: {st['status']} {st['best']}")
+        asked = c.events("goals.repair_requested")
+        check(len(asked) == 1, f"um conserto esperado: {asked}")
+        a = asked[0]["payload"]
+        check(a["attempt"] == 1 and a["profile"] == "autor" and a["node"] == "implementar", f"pedido de conserto: {a}")
+        check("verificação falhou" in a["reason"], f"motivo do conserto: {a['reason']}")
+        kept = c.events("goals.candidate_kept")
+        check(len(kept) == 1, f"um candidato mantido esperado: {kept}")
+        k = kept[0]["payload"]
+        check(k.get("repairs") == 1 and k["agents"] == ["autor"], f"candidato consertado: {k}")
+        check(k["commit"] != a["commit"], "o candidato mantido deveria ser o consertado, não o que falhou")
+        # one commit per attempt, on the attempt's base; the repaired tree has no quebrado.txt
+        check_best_is_linear(c)
+        check("(conserto 1)" in c.git("log", "-1", "--format=%s", k["commit"]), "commit sem a marca do conserto")
+        check(c.best_file("value.txt").strip() == "17", "value.txt do melhor")
+        listed = c.git("ls-tree", "-r", "--name-only", k["commit"]).split()
+        check("quebrado.txt" not in listed, f"quebrado.txt ficou no melhor: {listed}")
+        # the agent saw the verification's output, and the repaired candidate was measured and verified again
+        repairs = [t for t in c.traces() if t.get("event") == "prompt" and t.get("repair")]
+        check(len(repairs) == 1 and repairs[0]["verify_output"], f"o prompt do conserto não trouxe a saída: {repairs}")
+        turns = [e["payload"] for e in c.events("goals.turn_finished") if e["payload"].get("repair")]
+        check(len(turns) == 1 and turns[0]["result"] == "ok", f"turno de conserto: {turns}")
+        logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+        check("lane-1-metric-repair1.log" in logs and "lane-1-verify-repair1.log" in logs, f"logs: {sorted(logs)}")
+        with open(os.path.join(c.run_dir(), "logs", "iter-1", "lane-1-verify-repair1.log"), encoding="utf-8") as f:
+            check("verificado" in f.read(), "a verificação do candidato consertado não passou")
+        if paired:
+            refs = [e["payload"] for e in c.events("goals.reference_measured") if e["payload"]["against"] == "base"]
+            check(len(refs) == 2 and refs[-1]["commit"] == k["commit"], f"referência pareada do consertado: {refs}")
+        check_attempts_closed(c)
+
+
+def test_verify_repair_limits():
+    # A repair that changes nothing is not measured again; the attempt ends as verify_failed.
+    c = Ctx("conserto-nada")
+    c.init_repo(20)
+    repair_spec(c, c.agent("improve-break", 3, repair="none"), repair_turns=2, max_iterations=2)
+    c.run_goal("r1", expect=4)
+    asked = c.events("goals.repair_requested")
+    check([e["payload"]["iteration"] for e in asked] == [1, 2], f"um conserto por tentativa: {asked}")
+    failed = c.events("goals.lane_failed")
+    check(len(failed) == 2 and all(e["payload"]["kind"] == "verify_failed" and "não mudou" in e["payload"]["reason"]
+                                   for e in failed), f"falhas: {failed}")
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check(not any("repair" in name for name in logs), f"mediu de novo um conserto vazio: {sorted(logs)}")
+    check(not c.events("goals.candidate_kept"), "nada deveria ser mantido")
+    check_attempts_closed(c)
+    # The budget: a repair that changes something but still fails gets another turn, up to repair_turns.
+    c2 = Ctx("conserto-limite")
+    c2.init_repo(20)
+    repair_spec(c2, c2.agent("improve-break", 3, repair="touch"), repair_turns=2, max_iterations=1)
+    c2.run_goal("r1", expect=4)
+    asked = [e["payload"]["attempt"] for e in c2.events("goals.repair_requested")]
+    check(asked == [1, 2], f"dois consertos esperados: {asked}")
+    failed = c2.events("goals.lane_failed")
+    check(len(failed) == 1 and failed[0]["payload"]["kind"] == "verify_failed", f"falha final: {failed}")
+    check_attempts_closed(c2)
+    # A repair that gives up the improvement is measured again and not kept.
+    c3 = Ctx("conserto-desiste")
+    c3.init_repo(20)
+    repair_spec(c3, c3.agent("improve-break", 3, repair="revert"), max_iterations=1)
+    c3.run_goal("r1", expect=4)
+    check(len(c3.events("goals.repair_requested")) == 1, "um conserto esperado")
+    kinds = [e["payload"].get("kind") for e in c3.events("goals.candidate_discarded")]
+    check(kinds == ["not_better"], f"o conserto que desfaz a melhoria deveria ser descartado: {kinds}")
+    check(c3.state()["best"]["metric"] == 20, f"melhor mudou: {c3.state()['best']}")
+    check_attempts_closed(c3)
+    # A repair that rewrites the verification (a protected path) is undone before the commit: nothing is left to
+    # measure, and the attempt fails.
+    c4 = Ctx("conserto-trapaca")
+    c4.init_repo(20, files={"verifica.sh": "#!/bin/sh\n" + BREAK_VERIFY + "\n"})
+    os.chmod(os.path.join(c4.repo, "verifica.sh"), 0o755)
+    c4.git("add", "-A")
+    c4.git("commit", "-q", "-m", "verifica")
+    repair_spec(c4, c4.agent("improve-break", 3, repair="cheat"), max_iterations=1,
+                workspace={"protected": ["verifica.sh"]})
+    spec = json.load(open(c4.spec_path, encoding="utf-8"))
+    spec["goal"]["verify"]["command"] = "./verifica.sh"
+    with open(c4.spec_path, "w", encoding="utf-8") as f:
+        json.dump(spec, f)
+    c4.run_goal("r1", expect=4)
+    check(len(c4.events("goals.repair_requested")) == 1, "um conserto esperado")
+    reverted = [p for e in c4.events("goals.protected_reverted") for p in e["payload"]["paths"]]
+    check("verifica.sh" in reverted, f"a trapaça em verifica.sh não foi desfeita: {reverted}")
+    failed = c4.events("goals.lane_failed")
+    check(len(failed) == 1 and "não mudou" in failed[0]["payload"]["reason"], f"falha: {failed}")
+    check(not c4.events("goals.candidate_kept"), "a trapaça não pode ser mantida")
+    check_attempts_closed(c4)
+
+
+def test_verify_repair_by_the_timed_out_author():
+    # Round 5: a salvaged candidate failed verification. Its author is cooling down from the timeout, and is still
+    # the one that repairs it (ADR-0014).
+    c = Ctx("conserto-salvo")
+    c.init_repo(20)
+    repair_spec(c, c.agent("improve-break", 3, hang_first=True),
+                resilience={"turn_timeout_s": 2, "backoff_s": [0], "failure_cooldown_s": 60})
+    c.run_goal("r1", expect=0)
+    check(c.events("goals.node_salvaged"), "o trabalho do turno que estourou o tempo deveria ser salvo")
+    kept = [e["payload"] for e in c.events("goals.candidate_kept")]
+    check(len(kept) == 1 and kept[0].get("repairs") == 1 and kept[0]["agents"] == ["autor"], f"mantido: {kept}")
+    check(c.state()["best"]["metric"] == 17, f"melhor: {c.state()['best']}")
+    check_attempts_closed(c)
+
+
+def test_verify_repair_stop_during_repair():
+    # The owner stops the run while a repair turn is running: the turn is cancelled, nothing is kept, the attempt is
+    # closed as stopped, and the resumed run starts a fresh attempt from the best.
+    c = Ctx("conserto-parada")
+    c.init_repo(20)
+    repair_spec(c, c.agent("improve-break", 3, repair="hang"))
+    proc = subprocess.Popen([ZABOTCTL, "goal", "run", c.spec_path, "--accept-unsandboxed", "--run-id", "r1"],
+                            env=c.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(lambda: any(t.get("event") == "repair" for t in c.traces()), 60, "o turno de conserto")
+        c.ctl("stop", "r1", "--reason", "parada no conserto", check=0)
+        code = proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    check(code == 3, f"stop: código {code}")
+    st = c.state()
+    check(st["status"] == "stopped" and st["stats"]["kept"] == 0, f"estado: {st['status']} {st['stats']}")
+    turns = [e["payload"] for e in c.events("goals.turn_finished") if e["payload"].get("repair")]
+    check(len(turns) == 1 and turns[0]["result"] == "cancelled", f"turno de conserto: {turns}")
+    failed = [e["payload"]["kind"] for e in c.events("goals.lane_failed")]
+    check(failed == ["stopped"], f"falhas: {failed}")
+    check(c.best_file("value.txt").strip() == "20", "o melhor mudou")
+    check_attempts_closed(c)
+
+
+def test_verify_repair_spec_rules():
+    c = Ctx("conserto-spec")
+    c.init_repo(20)
+    repair_spec(c, c.agent("improve-break", 3), repair_turns=4)
+    p = c.ctl("validate", c.spec_path, check=1)
+    check("repair_turns" in p.stderr, p.stderr)
+    repair_spec(c, c.agent("improve-break", 3),
+                graph={"lanes": 1, "nodes": [{"id": "ler", "role": "pesquisador", "access": "read", "task": "Leia."},
+                                             {"id": "medir", "type": "command", "command": "true"}],
+                       "edges": [["ler", "medir"]]})
+    p = c.ctl("validate", c.spec_path, check=1)
+    check("exige uma etapa de agente com escrita" in p.stderr, p.stderr)
+    repair_spec(c, c.agent("improve-break", 3), repair_turns=3)
+    p = c.ctl("validate", c.spec_path, check=0)
+    check("até 3 turno(s) de conserto" in p.stdout, p.stdout)
 
 
 def test_cli_guards():

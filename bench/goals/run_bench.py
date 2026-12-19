@@ -178,8 +178,11 @@ def build_spec(scen, structure_name, profiles, args):
         loop["max_hours"] = args.max_hours
     if args.no_stop_on_goal:
         loop["stop_on_goal"] = False
+    goal = json.loads(json.dumps(scen["goal"]))  # the scenario's goal is shared by every run of the batch
+    if args.verify_repairs and "verify" in goal:
+        goal["verify"]["repair_turns"] = args.verify_repairs  # ADR-0014
     spec = {"version": 1, "name": "bench", "instructions": "instructions.md", "project": "../../..",
-            "goal": scen["goal"], "agents": agents, "roles": roles, "graph": graph, "loop": loop,
+            "goal": goal, "agents": agents, "roles": roles, "graph": graph, "loop": loop,
             "resilience": res, "permissions": "allow", "workspace": scen.get("workspace", {})}
     if monitor:
         spec["monitor"] = monitor
@@ -639,6 +642,9 @@ class Run:
                                    for k, ok in (("confirmed", True), ("unconfirmed", False))},
             "paired_references": {k: sum(1 for e in ev("reference_measured") if e["payload"].get("against") == k)
                                   for k in ("base", "best")},
+            # goal.verify.repair_turns (ADR-0014): the budget, repair turns started, and kept candidates that needed one
+            "verify_repairs": {"turns": self.args.verify_repairs, "requested": len(ev("repair_requested")),
+                               "kept": sum(1 for e in ev("candidate_kept") if e["payload"].get("repairs"))},
             "kept": state.get("stats", {}).get("kept"), "discarded": state.get("stats", {}).get("discarded"),
             "failed_lanes": state.get("stats", {}).get("failed_lanes"),
             "baseline": base[0]["payload"].get("metric") if base else None,
@@ -717,6 +723,8 @@ def main():
     ap.add_argument("--parallel", type=int, default=2)
     ap.add_argument("--turn-timeout", type=int, default=0)
     ap.add_argument("--session-max-turns", type=int, default=0)
+    ap.add_argument("--verify-repairs", type=int, default=0, choices=range(0, 4),
+                    help="goal.verify.repair_turns for scenarios with a verification (ADR-0014; default 0, off)")
     ap.add_argument("--max-iterations", type=int, default=None)
     ap.add_argument("--max-hours", type=float, default=None)
     ap.add_argument("--no-stop-on-goal", action="store_true")

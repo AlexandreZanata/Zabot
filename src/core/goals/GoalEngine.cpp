@@ -768,6 +768,9 @@ void GoalEngine::startAttempt(int k)
     l.bestRefs.clear();
     l.confirmedValues.clear();
     l.bestReferences = 0;
+    l.repairs = 0;
+    l.verifyOutput.clear();
+    l.repairedFrom.clear();
     m_state.iteration = qMax(m_state.iteration, l.iteration);
     m_state.lanes[k].iteration = l.iteration;
 
@@ -1003,6 +1006,7 @@ bool GoalEngine::salvageNode(int k, int i)
     if (!nr.timedOut || !m_spec.salvageOnTimeout || m_stopRequested)
         return false;
     nr.st = NodeRun::St::Done;
+    nr.salvaged = true;
     nr.output = QStringLiteral("(o turno terminou por tempo limite; as mudanças parciais seguem para a medição)");
     // The partial work is this agent's: credit it, so a kept candidate names its author (benchmarks round 5,
     // 2026-12-19: a salvaged winner was kept with an empty agent list and left out of the per-model wins).
@@ -1146,8 +1150,10 @@ void GoalEngine::commitLane(int k, std::function<void()> next)
                 return;
             }
             auto commit = [this, k, dir, guard, next]() {
-                const QString msg = QStringLiteral("goal(%1): iteração %2, faixa %3\n\n%4")
-                        .arg(m_spec.name).arg(m_lanes[k].iteration).arg(k + 1).arg(m_lanes[k].summary);
+                const Lane &lc = m_lanes[k];
+                const QString repaired = lc.repairs > 0 ? QStringLiteral(" (conserto %1)").arg(lc.repairs) : QString();
+                const QString msg = QStringLiteral("goal(%1): iteração %2, faixa %3%4\n\n%5")
+                        .arg(m_spec.name).arg(lc.iteration).arg(k + 1).arg(repaired, lc.summary);
                 git::run(this, dir, git::commitArgs(msg), [this, k, dir, guard, next](const ProcessResult &rc) {
                     if (!guard())
                         return;
@@ -1341,7 +1347,9 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
                 say(QStringLiteral("  faixa %1: a verificação falhou sobre o melhor antigo; tentando combinar com o novo melhor.").arg(k + 1));
                 next();
             } else {
-                failLane(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou (%1)").arg(err));
+                const QString reason = QStringLiteral("verificação falhou (%1)").arg(err);
+                if (!requestRepair(k, reason))
+                    failLane(k, QStringLiteral("verify_failed"), reason);
             }
             return;
         }
@@ -1355,10 +1363,155 @@ void GoalEngine::verifyCandidate(int k, Alive alive, std::function<void(bool, QS
     const Lane &l = m_lanes[k];
     runMeasured(k, m_spec.verify->command, l.cwd, m_spec.verify->timeoutS * 1000, commandEnv(k),
                 laneLog(k, QStringLiteral("verify") + l.measureTag), alive,
-                [alive, done](const ProcessResult &r) {
+                [this, k, alive, done](const ProcessResult &r) {
         if (!alive())
             return;
+        m_lanes[k].verifyOutput = QString::fromUtf8(r.output);  // for a repair turn (ADR-0014); never journaled
         done(r.ok(), r.describe());
+    });
+}
+
+bool GoalEngine::requestRepair(int k, const QString &reason)
+{
+    Lane &l = m_lanes[k];
+    if (!m_spec.verify || l.repairs >= m_spec.verify->repairTurns || m_stopRequested || l.commit.isEmpty())
+        return false;
+    // ADR-0014: the agent of the last writing agent node knows the candidate. It repairs even while cooling down from
+    // that node's own timeout (salvaged work: the agent is slow, not broken); cooling down for any other failure,
+    // another agent of the same role repairs it in a fresh session.
+    int node = -1;
+    for (int j = int(m_spec.topoOrder.size()) - 1; j >= 0 && node < 0; --j) {
+        const int i = m_spec.topoOrder[j];
+        const NodeSpec &ns = m_spec.nodes[i];
+        if (ns.type == NodeType::Agent && ns.access == NodeAccess::Write && !ns.role.isEmpty()
+            && l.nodes[i].st == NodeRun::St::Done && !l.nodes[i].profile.isEmpty())
+            node = i;
+    }
+    if (node < 0)
+        return false;
+    const NodeSpec &ns = m_spec.nodes[node];
+    const NodeRun &nr = l.nodes[node];
+    QString profile;
+    QString slotKey;
+    if (profileAvailable(nr.profile) || nr.salvaged) {
+        profile = nr.profile;
+        slotKey = nr.slotKey;
+    } else {
+        profile = pickProfile(ns.role, k, {});
+        if (profile.isEmpty())
+            return false;
+        slotKey = QStringLiteral("lane%1|%2|%3").arg(k + 1).arg(ns.continueFrom.isEmpty() ? ns.id : ns.continueFrom, profile);
+    }
+    ++l.repairs;
+    l.repairedFrom = l.commit;
+    QJsonObject p;
+    p.insert("iteration", l.iteration);
+    p.insert("lane", k + 1);
+    p.insert("commit", l.commit);
+    p.insert("node", ns.id);
+    p.insert("profile", profile);
+    p.insert("attempt", l.repairs);
+    p.insert("reason", oneLine(reason, 300));
+    event(QStringLiteral("goals.repair_requested"), p);
+    say(QStringLiteral("  faixa %1: a verificação falhou; %2 tenta consertar o candidato (conserto %3 de %4).")
+            .arg(k + 1).arg(profile).arg(l.repairs).arg(m_spec.verify->repairTurns));
+    // The lane goes back to exactly the candidate's commit: files left by the verification are not the repair's.
+    ++l.running;
+    const quint64 gen = l.gen;
+    const Alive alive = laneAlive(k);
+    resetLane(k, l.commit, [this, k, gen, alive, node, profile, slotKey, reason](bool ok, const QString &err) {
+        if (!alive())
+            return;
+        Lane &lr = m_lanes[k];
+        if (!ok || m_stopRequested) {
+            --lr.running;
+            if (m_stopRequested)
+                failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            else
+                failLane(k, QStringLiteral("verify_failed"),
+                         QStringLiteral("%1; não foi possível preparar o conserto: %2").arg(reason, oneLine(err, 160)));
+            return;
+        }
+        const NodeSpec &nsr = m_spec.nodes[node];
+        AgentSlot *slot = obtainSlot(slotKey, profile, lr.dir);
+        const QString prompt = repairPrompt(k, node, slot, slotKey);
+        const int timeoutMs = (nsr.timeoutS > 0 ? nsr.timeoutS : m_spec.turnTimeoutS) * 1000;
+        say(QStringLiteral("  faixa %1 · conserto → %2").arg(k + 1).arg(profile));
+        slot->runTurn(prompt, timeoutMs, [this, gen, k, node, profile, reason](const TurnResult &r) {
+            onRepairTurn(gen, k, node, profile, reason, r);
+        });
+    });
+    return true;
+}
+
+void GoalEngine::onRepairTurn(quint64 gen, int k, int node, const QString &profile, const QString &reason,
+                              const TurnResult &r)
+{
+    if (gen != m_lanes[k].gen || m_finished)
+        return;
+    Lane &l = m_lanes[k];
+    --l.running;
+    QJsonObject where;
+    where.insert("iteration", l.iteration);
+    where.insert("lane", k + 1);
+    where.insert("node", m_spec.nodes[node].id);
+    where.insert("repair", l.repairs);
+    recordTurn(profile, r, QStringLiteral("faixa %1 · conserto").arg(k + 1), where);
+    if (m_stopRequested || r.kind == TurnResult::Kind::Cancelled) {
+        failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+        return;
+    }
+    // A repair turn that ran out of time is measured like a salvaged node: the tree comparison below and the fresh
+    // measurement decide.
+    const bool salvaged = r.kind == TurnResult::Kind::Timeout && m_spec.salvageOnTimeout;
+    if (!r.ok() && !salvaged) {
+        failLane(k, QStringLiteral("verify_failed"), QStringLiteral("%1; o conserto falhou (%2)")
+                         .arg(reason, QLatin1String(TurnResult::kindName(r.kind))));
+        return;
+    }
+    if (!l.agentsUsed.contains(profile))
+        l.agentsUsed << profile;
+    if (l.summary.isEmpty() && !r.text.isEmpty())
+        l.summary = summarize(r.text);
+    // The candidate and its repair become one commit on the attempt's base, measured and verified from scratch.
+    const Alive alive = laneAlive(k);
+    git::run(this, l.dir, { QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--soft"), l.base },
+             [this, k, alive, reason](const ProcessResult &rr) {
+        if (!alive())
+            return;
+        if (!rr.ok()) {
+            failLane(k, QStringLiteral("git_failed"), QStringLiteral("reset do conserto falhou: %1").arg(rr.describe()));
+            return;
+        }
+        if (m_stopRequested) {
+            failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            return;
+        }
+        Lane &lc = m_lanes[k];
+        lc.commit.clear();
+        lc.metric.reset();
+        lc.verified = false;
+        lc.verifyFailed = false;
+        lc.seeds.clear();
+        lc.baseRef.reset();
+        lc.measureTag = QStringLiteral("-repair%1").arg(lc.repairs);
+        commitLane(k, [this, k, alive, reason]() {
+            const Lane &lt = m_lanes[k];
+            git::run(this, lt.dir, { QStringLiteral("diff"), QStringLiteral("--quiet"), lt.repairedFrom, lt.commit },
+                     [this, k, alive, reason](const ProcessResult &rd) {
+                if (!alive())
+                    return;
+                if (rd.started && rd.exitCode == 0) {
+                    // Nothing changed outside the protected paths: the verification would fail the same way.
+                    failLane(k, QStringLiteral("verify_failed"),
+                             QStringLiteral("%1; o conserto não mudou o candidato").arg(reason));
+                    return;
+                }
+                measureLane(k, [this, k]() {
+                    verifyLane(k, [this, k]() { laneDone(k); });
+                });
+            });
+        });
     });
 }
 
@@ -1967,6 +2120,10 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
                 const QString vs = QStringLiteral("melhor nas mesmas entradas: %1").arg(fmtMetric(reference));
                 how = how.isEmpty() ? vs : how + QStringLiteral("; ") + vs;
             }
+            if (l.repairs > 0) {
+                const QString fixed = QStringLiteral("consertada após a verificação");
+                how = how.isEmpty() ? fixed : fixed + QStringLiteral("; ") + how;
+            }
             recordHistory(l, QStringLiteral("kept"), how, newCommit, metric);
             QJsonObject p;
             p.insert("iteration", l.iteration);
@@ -1981,6 +2138,8 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
             if (reference)
                 p.insert("reference_metric", *reference);
             p.insert("agents", QJsonArray::fromStringList(l.agentsUsed));
+            if (l.repairs > 0)
+                p.insert("repairs", l.repairs);
             event(QStringLiteral("goals.candidate_kept"), p);
             say(QStringLiteral("  faixa %1: MANTIDA — %2 → %3 (%4)%5.")
                     .arg(k + 1).arg(fmtMetric(previous), fmtMetric(metric), l.agentsUsed.join(QStringLiteral(", ")),
@@ -2584,43 +2743,21 @@ QString GoalEngine::monitorBlock(int lane) const
     return s;
 }
 
-QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &slotKey)
+QString GoalEngine::instructionsBlock(AgentSlot *slot, const QString &slotKey)
 {
-    const NodeSpec &node = m_spec.nodes[i];
-    const Lane &lane = m_lanes[k];
     QByteArray hash;
     const QString instructions = readInstructions(&hash);
     const bool includeInstructions = slot->sessionFresh() || m_slotInstrHash.value(slotKey) != hash;
     m_slotInstrHash.insert(slotKey, hash);
-
-    QString s = QStringLiteral("Você é um agente nativo trabalhando num loop autônomo do Zabot (meta contínua). "
-                               "Iteração %1, faixa %2 de %3, etapa \"%4\" (papel \"%5\").\n\n")
-            .arg(lane.iteration).arg(k + 1).arg(m_spec.lanes).arg(node.id, node.role);
-    s += goalBlock() + QLatin1Char('\n');
     if (includeInstructions)
-        s += QStringLiteral("## Instruções do programa\n%1\n\n").arg(instructions.trimmed());
-    else
-        s += QStringLiteral("## Instruções do programa\n(inalteradas; valem as enviadas no início desta conversa)\n\n");
-    const QString hist = historyBlock(m_spec.historyWindow);
-    if (!hist.isEmpty())
-        s += hist + QLatin1Char('\n');
-    const QString mon = monitorBlock(k);
-    if (!mon.isEmpty())
-        s += mon + QLatin1Char('\n');
-    if (m_spec.lanes > 1)
-        s += QStringLiteral("Outras %1 faixas trabalham em paralelo, cada uma no seu ritmo: o melhor resultado pode avançar "
-                            "enquanto você trabalha, e o Zabot combina as mudanças compatíveis. Prefira uma direção diferente "
-                            "das tentativas recentes.\n\n").arg(m_spec.lanes - 1);
-    QString prev;
-    for (int p : m_spec.preds[i]) {
-        const NodeRun &nr = lane.nodes[p];
-        if (!nr.output.isEmpty())
-            prev += QStringLiteral("### %1\n%2\n\n").arg(m_spec.nodes[p].id, tail(nr.output, 6000));
-    }
-    if (!prev.isEmpty())
-        s += QStringLiteral("## Saídas das etapas anteriores desta faixa\n%1").arg(prev);
-    s += QStringLiteral("## Sua tarefa nesta etapa\n%1\n\n").arg(node.task);
-    s += QStringLiteral("## Regras\n- Trabalhe só no diretório atual: %1\n").arg(lane.cwd);
+        return QStringLiteral("## Instruções do programa\n%1\n\n").arg(instructions.trimmed());
+    return QStringLiteral("## Instruções do programa\n(inalteradas; valem as enviadas no início desta conversa)\n\n");
+}
+
+QString GoalEngine::rulesBlock(int k, const NodeSpec &node) const
+{
+    const Lane &lane = m_lanes[k];
+    QString s = QStringLiteral("## Regras\n- Trabalhe só no diretório atual: %1\n").arg(lane.cwd);
     if (node.access == NodeAccess::Read)
         s += QStringLiteral("- Esta etapa é de LEITURA: não altere arquivos.\n");
     else
@@ -2640,6 +2777,68 @@ QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &sl
                         "verificação no máximo poucas vezes.\n").arg(budgetMin);
     s += QStringLiteral("- Faça só esta etapa e termine; o loop é do Zabot.\n"
                         "- Termine com um resumo curto (até 5 linhas): o que fez e por quê.\n");
+    return s;
+}
+
+QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &slotKey)
+{
+    const NodeSpec &node = m_spec.nodes[i];
+    const Lane &lane = m_lanes[k];
+    QString s = QStringLiteral("Você é um agente nativo trabalhando num loop autônomo do Zabot (meta contínua). "
+                               "Iteração %1, faixa %2 de %3, etapa \"%4\" (papel \"%5\").\n\n")
+            .arg(lane.iteration).arg(k + 1).arg(m_spec.lanes).arg(node.id, node.role);
+    s += goalBlock() + QLatin1Char('\n');
+    s += instructionsBlock(slot, slotKey);
+    const QString hist = historyBlock(m_spec.historyWindow);
+    if (!hist.isEmpty())
+        s += hist + QLatin1Char('\n');
+    const QString mon = monitorBlock(k);
+    if (!mon.isEmpty())
+        s += mon + QLatin1Char('\n');
+    if (m_spec.lanes > 1)
+        s += QStringLiteral("Outras %1 faixas trabalham em paralelo, cada uma no seu ritmo: o melhor resultado pode avançar "
+                            "enquanto você trabalha, e o Zabot combina as mudanças compatíveis. Prefira uma direção diferente "
+                            "das tentativas recentes.\n\n").arg(m_spec.lanes - 1);
+    QString prev;
+    for (int p : m_spec.preds[i]) {
+        const NodeRun &nr = lane.nodes[p];
+        if (!nr.output.isEmpty())
+            prev += QStringLiteral("### %1\n%2\n\n").arg(m_spec.nodes[p].id, tail(nr.output, 6000));
+    }
+    if (!prev.isEmpty())
+        s += QStringLiteral("## Saídas das etapas anteriores desta faixa\n%1").arg(prev);
+    s += QStringLiteral("## Sua tarefa nesta etapa\n%1\n\n").arg(node.task);
+    s += rulesBlock(k, node);
+    return s;
+}
+
+QString GoalEngine::repairPrompt(int k, int i, AgentSlot *slot, const QString &slotKey)
+{
+    // ADR-0014: the candidate is in the worktree; the agent sees why the verification failed and fixes only that.
+    const NodeSpec &node = m_spec.nodes[i];
+    const Lane &lane = m_lanes[k];
+    QString s = QStringLiteral("Você é um agente nativo trabalhando num loop autônomo do Zabot (meta contínua). "
+                               "Iteração %1, faixa %2 de %3: CONSERTO do candidato desta tentativa (etapa \"%4\", "
+                               "papel \"%5\"; conserto %6 de %7).\n\n")
+            .arg(lane.iteration).arg(k + 1).arg(m_spec.lanes).arg(node.id, node.role)
+            .arg(lane.repairs).arg(m_spec.verify->repairTurns);
+    s += goalBlock() + QLatin1Char('\n');
+    s += instructionsBlock(slot, slotKey);
+    const std::optional<double> reference = m_spec.metric.paired ? lane.baseRef : lane.baseMetric;
+    const QString against = m_spec.metric.paired ? QStringLiteral("do ponto de partida, nas mesmas entradas")
+                                                 : QStringLiteral("do melhor de quando a tentativa começou");
+    s += QStringLiteral("## O que aconteceu\nO candidato desta tentativa (as mudanças que estão no diretório) melhorou a "
+                        "métrica: %1, contra %2 %3. Mas a verificação `%4` falhou, e sem conserto o candidato é "
+                        "descartado.\n\n")
+            .arg(fmtMetric(lane.metric), fmtMetric(reference), against, m_spec.verify->command);
+    const QString out = tail(lane.verifyOutput.trimmed(), 4000);
+    s += QStringLiteral("## Saída da verificação (final)\n```\n%1\n```\n\n")
+            .arg(out.isEmpty() ? QStringLiteral("(sem saída)") : out);
+    s += QStringLiteral("## Sua tarefa\nFaça a menor mudança que faça `%1` passar, mantendo a ideia que melhorou a "
+                        "métrica. Não desfaça a melhoria nem troque de abordagem. Depois do seu turno o Zabot mede e "
+                        "verifica o candidato de novo: o conserto só fica se ele continuar melhor e passar.\n\n")
+            .arg(m_spec.verify->command);
+    s += rulesBlock(k, node);
     return s;
 }
 

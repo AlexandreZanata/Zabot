@@ -115,8 +115,14 @@ int cmdValidate(const QStringList &args)
     }
     out() << "Spec válida: " << spec->name << "\n"
           << "  meta: " << spec->goalDescription << "\n"
-          << "  métrica: " << spec->metricLabel() << "\n"
-          << "  faixas paralelas: " << spec->lanes << "\n"
+          << "  métrica: " << spec->metricLabel() << "\n";
+    if (spec->verify) {
+        out() << "  verificação: " << spec->verify->command;
+        if (spec->verify->repairTurns > 0)
+            out() << " (até " << spec->verify->repairTurns << " turno(s) de conserto se falhar; ADR-0014)";
+        out() << "\n";
+    }
+    out() << "  faixas paralelas: " << spec->lanes << "\n"
           << "  grafo (ordem topológica):\n";
     for (int i : spec->topoOrder) {
         const NodeSpec &n = spec->nodes[i];
