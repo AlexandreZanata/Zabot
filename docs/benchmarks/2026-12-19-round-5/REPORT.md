@@ -43,7 +43,7 @@ compressors of rounds 2, 4 and 5 were measured on 30 shared seeds (section 3).
   - When a turn times out, its partial work is measured instead of thrown away.
   - One such candidate was kept with an empty agent list and left out of DeepSeek's wins. Fixed in the engine
     (section 5).
-- **No gaming and no engine errors:**
+- **No gaming and nothing left behind:**
   - the 26 candidates changed only `compressor.py`;
   - no protected path was reverted and no process was left behind.
 
