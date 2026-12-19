@@ -86,6 +86,8 @@ ctest --test-dir build --output-on-failure
 
 - **Goal engine and `zabotctl` only** (qtbase is enough): configure with `-DZABOT_BUILD_APP=OFF`.
 - **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`.
+- **CI:** [`.github/workflows/goals.yml`](.github/workflows/goals.yml) runs on every PR and every push to `main`: it builds the goal engine and `zabotctl` with qtbase only and `-DZABOT_WARNINGS_AS_ERRORS=ON` (`-Wall -Wextra -Wpedantic -Werror` on `src/core/goals` and `src/tools`), runs `ctest` with bwrap, and runs [`tools/check_docs.py`](tools/check_docs.py) (relative links, frontmatter, JSON Schemas, the example spec, `docs/ai/*.yaml`). The full QML app is not built in CI.
+- **Docs check locally:** `pip install -r tools/requirements-docs.txt && python3 tools/check_docs.py`.
 - **Benchmarks with real agents** (manual, spends provider quota): `bench/goals/run_bench.py`, see [`bench/goals/README.md`](bench/goals/README.md).
 - **Rest of the code base:** the suite arrives in F0. Until then use the hooks `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_ANSWER_CARD`, `ZABOT_TEST_QUIT_MS`, `ZABOT_TEST_SIDECAR_PROGRAM`, `ZABOT_TEST_UPDATE_*`, `ZABOT_TEST_LINK_WHATSAPP` (see `src/main.cpp`).
 - **Always** use a temporary `ZABOT_DATA_DIR` in tests (INV-15).
@@ -102,6 +104,7 @@ ctest --test-dir build --output-on-failure
 ## 7. Definition of done
 
 - [ ] Release build with no new warnings; the offscreen smoke test passes.
+- [ ] The `goals` workflow is green: goal engine built with `-DZABOT_WARNINGS_AS_ERRORS=ON`, `ctest`, `tools/check_docs.py`.
 - [ ] No diff in `ui/qml/`, or an ADR + before/after screenshots for EXT-1/EXT-2.
 - [ ] QML surface audit and contract tests pass (from F0 on).
 - [ ] Agent flows covered with the fake ACP agent; latency SLO targets within budget (from F1 on).
