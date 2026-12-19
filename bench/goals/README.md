@@ -19,13 +19,16 @@ Each scenario is a folder with:
   an optional `hard` block that tightens the goal;
 - `instructions-vN.md`: versions of the agent's program. `v0` is minimal; `v1` adds method, domain hints and the
   pitfalls seen in round 0; `v2` (`primes`, `pairs`) adds the round-1 lessons: what beat the reference, measuring
-  before changing, and changing approach after two failed attempts.
+  before changing, and changing approach after two failed attempts. `v3` (`primes`, `pairs`) applies the round-2
+  lessons: it teaches how to search (profile the parts, survey alternatives, micro-benchmark them in `/tmp`) instead
+  of naming the known solution, which anchored Muse in round 2, and makes "one experiment per turn, at most two
+  metric runs" a hard limit, because DeepSeek spent whole 600 s turns on 57–62 tool calls.
 
 | Scenario | Kind of task | Metric (target) | Hard variant |
 |---|---|---|---|
 | `steps` | Follow exact rules (at most 3 per experiment) | value ≤ 15, with verification | — |
 | `primes` | Algorithm speed | cost ratio vs a reference sieve (fresh processes, interleaved) ≤ 2.0 | ≤ 0.78 |
-| `pairs` | Complexity O(n²) → O(n) and beyond | cost ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.82 |
+| `pairs` | Complexity O(n²) → O(n) and beyond | cost ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.86, confirmed with 3 fresh samples |
 | `routes` | Heuristic research (travelling salesman) | cost ≤ 46,500 | ≤ 42,500 |
 | `knapsack` | Exact goal while maximizing | value = 14,923 (optimum) | exact method required |
 | `compression` | Hard research, no zlib/lzma | ratio ≥ 3.2 | ≥ 4.8 |
@@ -47,6 +50,16 @@ modules are refused. Earlier versions were gamed or noisy:
   across reloads, a third embedded a base64 table of answers;
 - v2 timed absolute milliseconds in fresh processes, which swung 2x with the load of the shared host;
 - v3 (wall-time ratio) let six forked workers beat the single-core reference.
+
+Hard targets sit just below the best known solution measured with the scenario's own metric. To recalibrate one,
+measure reference solutions with [`calibrate.py`](calibrate.py), which needs no agent: it swaps each solution into a
+fresh copy of `project/`, runs the verification once and the metric `--reps` times, interleaved across solutions, and
+prints min, 10th percentile and median. The `pairs` references are in
+[`scenarios/pairs/calibration/`](scenarios/pairs/calibration/) (outside `project/`, so they are not copied into the agents' repository):
+
+```bash
+python3 -I bench/goals/calibrate.py --scenario pairs --reps 10 bench/goals/scenarios/pairs/calibration/*.py
+```
 
 `primes`, `pairs` and `compression-random` also have a readability gate (`tests/test_style.py`, part of
 `goal.verify`): no lines over 120 characters, 4-space indentation, no `;`, and no bodies on the same line as their
