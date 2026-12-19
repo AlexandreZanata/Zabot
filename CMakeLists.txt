@@ -5,9 +5,44 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Svg Sql Network WebEngineQuick PdfQuick)
-find_package(OpenSSL REQUIRED)
+option(ZABOT_BUILD_APP "Build the QML app (needs WebEngine, PDF, WebChannel and Positioning)" ON)
+option(ZABOT_BUILD_TESTS "Build the tests and register them with CTest" ON)
+
+if(ZABOT_BUILD_APP)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Svg Sql Network WebEngineQuick PdfQuick)
+    find_package(OpenSSL REQUIRED)
+else()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
+endif()
 qt_standard_project_setup(REQUIRES 6.5)
+
+# Continuous-goal engine (ADR-0010): QtCore only, no UI.
+qt_add_library(zabotgoals STATIC
+    src/core/AcpClient.h
+    src/core/AcpClient.cpp
+    src/core/goals/AgentSlot.h
+    src/core/goals/AgentSlot.cpp
+    src/core/goals/Git.h
+    src/core/goals/Git.cpp
+    src/core/goals/GoalEngine.h
+    src/core/goals/GoalEngine.cpp
+    src/core/goals/GoalSpec.h
+    src/core/goals/GoalSpec.cpp
+    src/core/goals/ProcessTask.h
+    src/core/goals/ProcessTask.cpp
+    src/core/goals/RunStore.h
+    src/core/goals/RunStore.cpp
+    src/core/goals/Sandbox.h
+    src/core/goals/Sandbox.cpp
+)
+target_include_directories(zabotgoals PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(zabotgoals PUBLIC Qt6::Core)
+
+qt_add_executable(zabotctl src/tools/zabotctl/main.cpp)
+target_link_libraries(zabotctl PRIVATE zabotgoals)
+install(TARGETS zabotctl RUNTIME DESTINATION bin)
+
+if(ZABOT_BUILD_APP)
 
 set(ZABOT_SOURCES
     src/main.cpp
@@ -69,3 +104,21 @@ target_link_libraries(zabot PRIVATE
 )
 
 install(TARGETS zabot BUNDLE DESTINATION . RUNTIME DESTINATION bin)
+endif()
+
+if(ZABOT_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    qt_add_executable(tst_goalspec tests/goals/tst_goalspec.cpp)
+    target_link_libraries(tst_goalspec PRIVATE zabotgoals Qt6::Test)
+    add_test(NAME goals_unit COMMAND tst_goalspec)
+    set_tests_properties(goals_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME goals_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
+                         --zabotctl $<TARGET_FILE:zabotctl>)
+        set_tests_properties(goals_e2e PROPERTIES TIMEOUT 600)
+    endif()
+endif()

@@ -1,0 +1,63 @@
+{
+  "$schema": "../../protocol/schemas/goal-spec.schema.json",
+  "version": 1,
+  "name": "optimize-routes",
+  "instructions": "instructions.md",
+  "project": "../../..",
+  "goal": {
+    "description": "Find a heuristic for the routing problem in src/solver/ that reduces the average route cost on the fixed instances to at most 1050, staying within 10 s per instance and without breaking the tests.",
+    "metric": {
+      "command": "python3 bench/evaluate.py --instances bench/instances --time-limit 10",
+      "pattern": "^avg_cost=([0-9.]+)$",
+      "direction": "minimize",
+      "target": 1050,
+      "min_delta": 0.1,
+      "timeout_s": 900
+    },
+    "verify": { "command": "python3 -m pytest -q tests", "timeout_s": 1800 }
+  },
+  "agents": {
+    "claude-opus": { "agent": "claude-code", "model": "opus", "effort": "high", "command": "claude-code-acp" },
+    "claude-sonnet": { "agent": "claude-code", "model": "sonnet", "command": "claude-code-acp" },
+    "codex": { "agent": "codex", "model": "gpt-5-codex", "effort": "high", "command": "codex-acp" },
+    "gemini-pro": { "agent": "gemini", "model": "gemini-2.5-pro", "command": "gemini", "args": ["--experimental-acp"] }
+  },
+  "roles": {
+    "researcher": { "agents": ["claude-opus", "codex", "gemini-pro"], "assign": "rotate" },
+    "reviewer": { "agents": ["codex", "claude-sonnet"], "assign": "spread" },
+    "monitor": { "agents": ["claude-opus", "codex"], "assign": "failover" }
+  },
+  "graph": {
+    "lanes": 3,
+    "nodes": [
+      { "id": "explore", "role": "researcher", "access": "read",
+        "task": "Read the solver, the history and the monitor's guidance. Pick ONE new optimization hypothesis (different from those already tried) and explain why it should reduce the cost." },
+      { "id": "implement", "continue": "explore",
+        "task": "Implement the hypothesis in src/solver/ with the smallest possible change. Run the quick tests if you like, but do not run the full benchmark." },
+      { "id": "review", "role": "reviewer", "access": "read",
+        "task": "Review the change (git diff HEAD): point out bugs, edge cases and risks of exceeding the time limit. Do not modify files; list concrete fixes." },
+      { "id": "fix", "continue": "implement",
+        "task": "Apply the relevant fixes from the review. If you disagree with any of them, explain why in one line." },
+      { "id": "tests", "type": "command", "command": "python3 -m pytest -q -x tests/quick", "timeout_s": 600, "on_fail": "discard" }
+    ],
+    "edges": [
+      ["explore", "implement"],
+      ["implement", "review"],
+      ["review", "fix"],
+      ["fix", "tests"]
+    ]
+  },
+  "loop": { "stop_on_goal": true, "max_iterations": 0, "max_hours": 0, "pause_s": 0, "history_window": 20 },
+  "monitor": { "role": "monitor", "every_minutes": 60, "every_iterations": 10 },
+  "resilience": {
+    "turn_timeout_s": 2400,
+    "node_retries": 2,
+    "session_max_turns": 12,
+    "backoff_s": [30, 120, 600, 1800],
+    "quota_cooldown_s": 3600,
+    "failure_cooldown_s": 120,
+    "max_warm_sessions": 9
+  },
+  "permissions": "allow",
+  "workspace": { "base": "HEAD", "protected": ["bench/", "tests/"], "clean": true }
+}

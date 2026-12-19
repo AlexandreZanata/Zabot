@@ -1,0 +1,122 @@
+---
+id: arch-security
+title: Enterprise security
+status: current
+updated: 2026-12-18
+related: [ADR-0003, ADR-0009, INV-07, INV-08, INV-09]
+---
+
+# Security
+
+Premise: **ACP permission is cooperative**. The agent may be in "approve everything" mode or use internal tools that ask for nothing. That is why the boundary is the kernel (INV-08).
+
+## 1. Layers
+
+| Layer | Guarantees | Can the agent bypass it? | Phase |
+|---|---|---|---|
+| Policies + ACP approval | Intent, UX, record | **Yes** | F1 |
+| Mediation (`fs/*`, `terminal/*`, hub tools) | Path, command and tool checked in `zabotd` | Only with its own tools; then the lower layers hold | F1 |
+| Sandbox: bwrap (mount/pid/ipc/uts namespaces), Landlock, seccomp, `no_new_privs`, `--new-session` | What is visible and writable; syscalls | No (kernel) | F1 (Landlock), F2 (bwrap) |
+| Network: netns + proxy with allowlist | Reachable hosts | No; whatever bypasses the proxy fails closed | F2 |
+| cgroup (systemd scope per task) | CPU, memory, PIDs; killing the whole tree | No | F1 |
+| Identity: token per principal, `depth ≤ 3`, revocation at the end | Scope of the hub tools | No | F1 |
+
+## 2. Sandbox profile per task (`zabot-sandbox`)
+
+| Resource | Access |
+|---|---|
+| `/usr`, `/lib*`, agent runtimes | Read-only |
+| `/etc` | Selective: certificates, `resolv.conf`, `passwd`/`group`, `localtime` |
+| Task worktree | Read and write |
+| The repository's common `.git` | Read and write (objects and refs are needed), with `config` and `hooks` remounted **read-only** on top. `zabotd` rejects refs changed outside `refs/heads/zabot/*` and `refs/zabot/*` |
+| Agent account directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`…) | Read and write, only the task's account |
+| Toolchain caches (`~/.cache/pnpm`, `~/.cargo/registry`, `~/.m2`…) | Read and write, per policy |
+| `~/.gitconfig` | Read-only |
+| `~/.ssh`, `~/.gnupg`, other repositories, Zabot data directory | **Invisible** |
+| `/tmp` | Private tmpfs |
+| Network | `open` (default in the MVP), `restricted` (netns + proxy) or `offline` |
+
+- **Restricted network:** an HTTP CONNECT proxy in `zabotd` on a Unix socket mounted into the sandbox, with local forwarding on `127.0.0.1:3128` inside the netns and `HTTPS_PROXY` in the environment. Whatever bypasses the proxy fails closed. Landlock ABI ≥ 4 restricts TCP ports, not hosts; hence the proxy.
+- **Gotchas:**
+  - Ubuntu 24.04+ restricts unprivileged user namespaces, so the package installs an AppArmor profile with `userns` for `zabot-sandbox`;
+  - the agents' own sandboxes (Claude Code uses bubblewrap; Codex uses Landlock/seccomp) may fail when nested. With the Zabot sandbox active, turn off the agent's sandbox or allow nested userns, validating it in the test matrix.
+
+## 3. Policy engine (`PolicyEngine`)
+
+**Actions:**
+- `fs.read`, `fs.write` (path glob)
+- `exec` (command pattern, e.g. `git *`, `rm -rf *`)
+- `net.connect` (host)
+- `mcp.call:<server>/<tool>`
+- `git.push`, `git.merge`, `pr.create`, `pr.merge` (denied by default)
+- `secret.use:<name>`, `channel.send:<platform>`, `browser.navigate`
+
+**Precedence (at the same level, `deny` wins):**
+1. Managed policy `/etc/zabot-orq/policy.d/*.toml`, from the administrator, with `[locks]` that the user cannot override.
+2. Project: `.zabot/policy.toml`, reviewed in the repository.
+3. Agent: `bot.permissions` (existing contract in `PermissionsPage`).
+4. Session: answers given during the run.
+
+**ACP answers → rules:**
+
+| ACP option | Effect |
+|---|---|
+| `allow_once` | No rule; records `po_approvals` |
+| `allow_always` | `allow` rule scoped to `workspace` (project). A global `always` only if the user explicitly chooses it |
+| `reject_once` | Denies this request |
+| `reject_always` | `deny` rule |
+
+- **Tool pinning:** if the definition of an MCP tool changes (hash ≠ `po_tool_definitions.approved_sha256`), it requires a new approval.
+- **Remote approval** (WhatsApp/Telegram/Discord): by default only low-risk actions; `git.push`, `pr.merge` and `secret.use` require the app.
+
+Managed policy example:
+
+```toml
+# /etc/zabot-orq/policy.d/10-company.toml
+[[rule]]
+effect = "deny"
+action = "net.connect"
+target = "*"
+except = ["api.anthropic.com", "*.openai.com", "github.com", "*.github.com"]
+
+[[rule]]
+effect = "ask"
+action = "git.push"
+target = "refs/heads/main"
+
+[locks]
+"sandbox.network"  = "restricted"
+"telemetry"    = "off"
+"agents.allowed" = ["claude-code", "codex", "opencode"]
+```
+
+## 4. Credential vault (`SecretVault`)
+
+| Backend | When |
+|---|---|
+| Secret Service (libsecret: GNOME Keyring, KWallet, KeePassXC) | Desktop (default) |
+| `systemd-creds` | Devbox or headless server |
+| 0600 file | Only with explicit opt-in; this is the current behavior of `connectors/secrets.json` |
+
+- **One-time migration (F2):** `connectors/secrets.json` → vault, then secure deletion of the file.
+- **Just-in-time injection:** the agent process's env or an MCP header. Never in the worktree.
+- **Redaction** in logs, transcripts and events: known values + high-entropy patterns.
+- **The agents' own credentials** stay in the account directories that the CLIs manage; the sandbox exposes only the task's account.
+
+## 5. Audit
+
+- `ev_events` is insert-only and gains `prev_hash`/`hash` (SHA-256 chain over canonical JSON, `events` module v5).
+- `zabotctl audit verify` checks the chain. Export to JSONL, journald/syslog and OTLP (F3: SIEM).
+- **Records:**
+  - who: principal or user;
+  - what: action and target;
+  - decision: rule or person (`po_approvals.decided_by_rule_id`);
+  - effects: checkpoint diffs, commands via `terminal/*`, proxy log;
+  - cost: `te_task_usage`.
+
+## 6. On-prem and offline (F3)
+
+- Allowlist of vendors and endpoints (e.g. only corporate endpoints or local models).
+- Local models (Ollama, LM Studio, already detected in `Runtimes`) through native agents that accept a local provider (e.g. OpenCode). It is still a native agent (INV-01).
+- Internal APT/RPM mirrors, telemetry locked off, corporate proxy and CA (`HTTPS_PROXY` + system CA).
+- Retention: purge of transcripts and blobs after N days, per policy.

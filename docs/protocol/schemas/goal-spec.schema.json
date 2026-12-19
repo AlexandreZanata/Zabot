@@ -1,0 +1,583 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AlexandreZanata/Zabot/docs/protocol/schemas/goal-spec.schema.json",
+  "title": "Zabot — continuous goal spec (goal.json)",
+  "description": "Shape of the file the developer writes for an autonomous loop (ADR-0010). Rules the schema cannot express (acyclic graph, ordered write nodes, continue only from an ancestor, existing roles and profiles) are checked by `zabotctl goal validate`. Semantics in docs/architecture/continuous-goals.md.",
+  "type": "object",
+  "required": [
+    "version",
+    "name",
+    "instructions",
+    "goal",
+    "agents",
+    "roles",
+    "graph"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "Run slug; becomes the prefix of the run_id and of the zabot/goal/<run_id>/* branches."
+    },
+    "instructions": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Markdown file with the agent's program, relative to this goal.json. Re-read on every iteration."
+    },
+    "project": {
+      "type": "string",
+      "default": ".",
+      "description": "Project directory (inside a git repository), relative to this goal.json. Commands run in it."
+    },
+    "goal": {
+      "type": "object",
+      "required": [
+        "description",
+        "metric"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "metric": {
+          "type": "object",
+          "required": [
+            "direction"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Shell command that prints the metric; runs in the lane's worktree."
+            },
+            "pattern": {
+              "type": "string",
+              "description": "Regex with one capture group; the last match in the output counts."
+            },
+            "judge": {
+              "type": "string",
+              "description": "Role of a judge agent that replies {\"score\": n}. Alternative to command."
+            },
+            "rubric": {
+              "type": "string"
+            },
+            "direction": {
+              "enum": [
+                "minimize",
+                "maximize"
+              ]
+            },
+            "target": {
+              "type": "number",
+              "description": "Goal target. Without a target, the loop just keeps improving until someone stops it."
+            },
+            "min_delta": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0
+            },
+            "timeout_s": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 900
+            },
+            "baseline": {
+              "enum": [
+                "required",
+                "optional"
+              ],
+              "default": "required",
+              "description": "required: a metric that does not work on the starting commit ends the run with setup_failed before any agent turn. optional: the first valid measurement becomes the best."
+            },
+            "samples": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "default": 1,
+              "description": "Runs of the metric command per measurement (baseline and every candidate). Use 3–5 for noisy metrics such as timings on a shared host. Command metrics only."
+            },
+            "aggregate": {
+              "enum": [
+                "median",
+                "min",
+                "max",
+                "mean"
+              ],
+              "default": "median",
+              "description": "How the samples become the measured value. median resists outliers; min suits timings."
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "command",
+                "pattern"
+              ],
+              "not": {
+                "required": [
+                  "judge"
+                ]
+              }
+            },
+            {
+              "required": [
+                "judge"
+              ],
+              "not": {
+                "required": [
+                  "command"
+                ]
+              }
+            }
+          ]
+        },
+        "verify": {
+          "type": "object",
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false,
+          "description": "Quality gate: an improvement is kept only if this command exits with 0.",
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout_s": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1800
+            }
+          }
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Native agent profiles (ACP over stdio). The key is the profile id.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "agent",
+          "command"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Catalog id (claude-code, codex, gemini, opencode…)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Pinned model: if the agent does not offer this model, the turn fails (failover) instead of falling back to the default model."
+          },
+          "effort": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string",
+            "description": "Executable that speaks ACP over stdio (the CLI or its ACP adapter)."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "account_dir": {
+            "type": "string",
+            "description": "Account directory (becomes CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME or QWEN_HOME)."
+          },
+          "sandbox_writable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra writable paths in this agent's sandbox (besides the worktree and the agent's default state directories)."
+          },
+          "sandbox_readable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra read-only paths in this agent's sandbox (e.g. where the CLI is installed, if outside the defaults)."
+          }
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Role -> list of profiles, in order of preference. This is the list of which model plays which role.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "agents"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "assign": {
+            "enum": [
+              "rotate",
+              "spread",
+              "failover"
+            ],
+            "default": "rotate"
+          }
+        }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lanes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 1,
+          "description": "Parallel experiments per iteration; each lane has its own worktree."
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+              },
+              "type": {
+                "enum": [
+                  "agent",
+                  "command"
+                ],
+                "default": "agent"
+              },
+              "timeout_s": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "oneOf": [
+              {
+                "properties": {
+                  "id": true,
+                  "timeout_s": true,
+                  "type": {
+                    "const": "agent"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "access": {
+                    "enum": [
+                      "read",
+                      "write"
+                    ],
+                    "default": "write"
+                  },
+                  "task": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "continue": {
+                    "type": "string",
+                    "description": "Reuses the session (same agent and context) of an ancestor node."
+                  }
+                },
+                "required": [
+                  "task"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "role"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "continue"
+                    ]
+                  }
+                ],
+                "additionalProperties": false
+              },
+              {
+                "properties": {
+                  "id": true,
+                  "timeout_s": true,
+                  "type": {
+                    "const": "command"
+                  },
+                  "command": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "on_fail": {
+                    "enum": [
+                      "discard",
+                      "continue"
+                    ],
+                    "default": "discard"
+                  }
+                },
+                "required": [
+                  "type",
+                  "command"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "loop": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stop_on_goal": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = no limit."
+        },
+        "max_hours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "0 = no limit."
+        },
+        "pause_s": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "history_window": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 15
+        }
+      }
+    },
+    "monitor": {
+      "type": "object",
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "every_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30
+        },
+        "every_iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "resilience": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "turn_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1800
+        },
+        "node_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 2
+        },
+        "session_max_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 20
+        },
+        "backoff_s": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "default": [
+            15,
+            60,
+            300,
+            900
+          ]
+        },
+        "quota_cooldown_s": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1800
+        },
+        "failure_cooldown_s": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 120
+        },
+        "max_warm_sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 8
+        },
+        "salvage_on_timeout": {
+          "type": "boolean",
+          "default": true,
+          "description": "A writing node whose turn times out and leaves changes in the worktree goes on to measurement with them instead of being retried or failing the lane; the metric and goal.verify decide whether they stay. A timed-out turn that left nothing is retried by another agent of the role."
+        }
+      }
+    },
+    "permissions": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "default": "allow"
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": "string",
+          "default": "HEAD"
+        },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Paths relative to the repository root that agents may not modify (always includes .zabot/)."
+        },
+        "clean": {
+          "type": "boolean",
+          "default": true
+        },
+        "binary_files": {
+          "enum": [
+            "reject",
+            "allow"
+          ],
+          "default": "reject",
+          "description": "reject: a candidate that adds or changes a binary file (as git sees it) is discarded before measurement (kind binary_rejected), because binaries cannot be reviewed and may replace the reviewed source (e.g. a compiled extension imported instead of the .py). allow: binary files are accepted."
+        }
+      }
+    },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Isolation with bubblewrap (first step of zabot-sandbox, ADR-0003). auto = bwrap if installed; none requires --accept-unsandboxed.",
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "bwrap",
+            "none"
+          ],
+          "default": "auto"
+        },
+        "hide_home": {
+          "type": "boolean",
+          "default": true,
+          "description": "Home becomes an empty tmpfs; only the agent's directories and the listed ones are visible."
+        },
+        "agent_network": {
+          "type": "boolean",
+          "default": true,
+          "description": "Agents need network access to talk to the model provider."
+        },
+        "command_network": {
+          "type": "boolean",
+          "default": false,
+          "description": "Metric, verify and command nodes run without network access by default."
+        },
+        "toolchains": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mount common toolchains installed in the home (pyenv, uv, nvm, cargo, rustup, go, mise, asdf, ~/.local/bin, home dirs on PATH) read-only, so metric and verify commands find their interpreters."
+        },
+        "writable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

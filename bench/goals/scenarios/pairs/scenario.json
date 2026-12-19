@@ -1,0 +1,39 @@
+{
+  "description": "Algorithmic complexity: count pairs with a target sum, O(n^2) to O(n) and beyond, against a reference. Metric v3 (ratio): each round times the candidate and a reference dict-counting solution back to back in fresh interpreters (import + call) on 3 random inputs of 150k-200k integers; the metric is the median time ratio, robust to host load. The quadratic baseline is capped at 20 s (ratio ~670); dict counting scores ~0.9, collections.Counter ~0.81. v1 (in-process reload) was gamed; v2 (absolute ms, 3k items) was dominated by import time and host load.",
+  "goal": {
+    "description": "Make count_pairs in pairs.py at most 1.5 times as slow as the reference in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs), keeping results correct.",
+    "metric": {
+      "command": "python3 bench/measure.py",
+      "pattern": "^ratio=([\\d.]+)$",
+      "direction": "minimize",
+      "target": 1.5,
+      "min_delta": 0.02,
+      "timeout_s": 120
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 5,
+    "max_hours": 0.3
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Make count_pairs in pairs.py at most 0.65 times the time of the reference dict-counting solution in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs), keeping results correct.",
+    "metric": {
+      "target": 0.65,
+      "min_delta": 0.01
+    },
+    "loop": {
+      "max_iterations": 6
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "description": "Implement a class from its tests: LRU cache with statistics, edge cases and an O(1) performance requirement (9 tests).",
+  "goal": {
+    "description": "Make every test in tests/ pass by implementing LRUCache in cache.py (get, put, len, in, stats, zero and invalid capacity, O(1)).",
+    "metric": {
+      "command": "python3 bench/count_failures.py",
+      "pattern": "^failures=(\\d+)$",
+      "direction": "minimize",
+      "target": 0,
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.3
+  },
+  "check": "python3 -c 'import cache'"
+}

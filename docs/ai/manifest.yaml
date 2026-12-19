@@ -1,0 +1,191 @@
+# Zabot AI-first manifest: single source of the product constants.
+# Rule (INV-14): if you change a value here, update the pages that cite it in the same PR.
+manifest_version: 1
+updated: "2026-12-18"
+
+product:
+  name: Zabot
+  description: Enterprise programming orchestrator for developers, native to Linux.
+  repository: AlexandreZanata/Zabot
+  ui_language: pt-BR
+  docs_language: en
+  code_language: en
+
+# ADR-0002 (accepted). Technical identifier confirmed by the product owner on 2026-12-18.
+identity:
+  status: confirmed
+  confirmed_at: "2026-12-18"
+  technical_id: zabot-orq
+  app_id: io.github.alexandrezanata.Zabot
+  deb_rpm_package: zabot-orq
+  prefix: /opt/zabot-orq
+  desktop_file: io.github.alexandrezanata.Zabot.desktop
+  dbus_name: io.github.alexandrezanata.Zabot
+  data: ~/.local/share/zabot-orq
+  config: ~/.config/zabot-orq
+  cache: ~/.cache/zabot-orq
+  runtime: $XDG_RUNTIME_DIR/zabot-orq
+  managed_policy: /etc/zabot-orq/policy.d
+  systemd_user_units:
+    - zabotd.service
+    - zabotd.socket
+    - zabot.slice
+    - zabot-tasks.slice
+  data_variable: ZABOT_DATA_DIR
+  legacy_0_6:
+    note: zabot 0.6.x app; coexists on the same machine. Read-only (INV-12).
+    package: zabot
+    prefix: /opt/zabot
+    desktop_file: zabot.desktop
+    data: ~/.local/share/zabot
+    importer: zabotctl import-legacy
+
+binaries:
+  - name: zabot
+    role: Qt Quick UI (a monolith today; thin client as the target)
+    state: exists
+  - name: zabotd
+    role: core (orchestrator, ACP sessions, policies, persistence)
+    state: "planned: F2 (as the libzabotcore library since F0)"
+  - name: zabotctl
+    role: CLI, backup/import, ACP bridge (editors) and MCP
+    state: "partial: goal subcommand exists (ADR-0010); import-legacy in F0; the rest in F2"
+  - name: zabot-sandbox
+    role: per-task sandbox (bwrap + Landlock + seccomp + no_new_privs)
+    state: "planned: F1"
+  - name: zabot-hub-bridge
+    role: stdio MCP server that forwards to hub.sock (fallback for MCP-over-ACP)
+    state: "planned: F1"
+  - name: zabot-whatsapp / zabot-telegram / zabot-discord
+    role: Go channel sidecars (JSON per line over stdio)
+    state: exists
+
+sockets:
+  core: $XDG_RUNTIME_DIR/zabot-orq/core.sock
+  hub: $XDG_RUNTIME_DIR/zabot-orq/hub.sock
+  lock: $XDG_RUNTIME_DIR/zabot-orq/core.lock
+
+stack:
+  qt: 6.8.3
+  qt_modules: [Core, Gui, Qml, Quick, QuickControls2, Svg, Sql, Network, WebEngineQuick, PdfQuick]
+  cxx: 17
+  cmake_minimum: "3.21"
+  sqlite: "today via QtSql; target is our own SQLite with FTS5 (ADR-0007)"
+  protocols:
+    agents: ACP v1 (JSON-RPC 2.0 NDJSON over stdio)
+    tools: MCP (MCP-over-ACP preferred; zabot-hub-bridge as fallback)
+    ui_core: JSON-RPC 2.0 NDJSON over a Unix socket (ADR-0006)
+    sidecars: JSON per line {id, op, args} over stdio
+
+# Catalog built into src/core/Bots.cpp today (BotsViewModel). INV-01: only these paths run agent work.
+native_agents:
+  - {id: claude-code, name: Claude Code}
+  - {id: codex, name: Codex}
+  - {id: gemini, name: Gemini CLI}
+  - {id: opencode, name: OpenCode}
+  - {id: cursor, name: Cursor Agent}
+  - {id: copilot, name: GitHub Copilot}
+  - {id: cline, name: Cline}
+  - {id: qwen, name: Qwen Code}
+  - {id: grok, name: Grok}
+  - {id: kimi, name: Kimi}
+  - {id: devin, name: Devin}
+  - {id: mistral, name: Mistral Vibe}
+  - {id: hermes, name: Hermes}
+  - {id: antigravity, name: Antigravity}
+  - {id: freebuff, name: Freebuff}
+
+# Coordination latency targets (model time excluded). Measured in te_handoffs/te_turn_metrics.
+slos:
+  SLO-01: {metric: "hub overhead per MCP call (agent -> zabotd -> response, excluding the tool's work)", target: "p95 <= 5 ms"}
+  SLO-02: {metric: "warm handoff (end of turn or message_agent -> session/prompt sent to the idle target)", target: "p95 <= 50 ms"}
+  SLO-03: {metric: "dispatch of a ready task with a pre-warmed agent (dependencies ok -> session/prompt)", target: "p95 <= 100 ms"}
+  SLO-04: {metric: "share of warm handoffs during an active run", target: ">= 95%"}
+  SLO-05: {metric: "event delivered -> UI updated", target: "<= 16 ms; streaming deltas coalesced every 33 ms"}
+  SLO-06: {metric: "UI frame with 6 tasks streaming", target: "p99 <= 16 ms"}
+  SLO-07: {metric: "UI thread blocking (event loop heartbeat)", target: "no delay > 50 ms"}
+
+decisions:
+  ADR-0001: {title: "Split UI and core (zabotd) in two steps", status: accepted}
+  ADR-0002: {title: "Own technical identity and read-only import", status: accepted}
+  ADR-0003: {title: "Mandatory sandbox by default; official deb and RPM", status: accepted}
+  ADR-0004: {title: "Native agents via ACP only", status: accepted}
+  ADR-0005: {title: "Rotation and fast interaction between agents", status: accepted}
+  ADR-0006: {title: "JSON-RPC 2.0 IPC over a Unix socket", status: accepted}
+  ADR-0007: {title: "SQLite with a single writer, outbox and per-module migrations", status: accepted}
+  ADR-0008: {title: "Git worktree per task, checkpoints and CAS merge", status: accepted}
+  ADR-0009: {title: "MCP gateway in the core", status: accepted}
+  ADR-0010: {title: "Continuous goal — autonomous loop driven by an instructions file", status: accepted}
+  ADR-0011: {title: "English documentation; product UI stays PT-BR", status: accepted}
+
+invariants:
+  INV-01: Agent work only in native agents via ACP; no direct model APIs.
+  INV-02: The 140 QML/JS files in ui/qml/ are frozen, except EXT-1/EXT-2 with an ADR and screenshots.
+  INV-03: The surface of the 28 context objects and model roles is preserved.
+  INV-04: The UI thread never blocks.
+  INV-05: Only the core's StoreWriter writes to SQLite.
+  INV-06: Event and projection in the same transaction; push only after the commit.
+  INV-07: Every task has its own worktree, zabot-sandbox and a principal with a token.
+  INV-08: No security guarantee relies solely on session/request_permission.
+  INV-09: Secrets never in plain text on disk or in the worktree; redacted in logs and events.
+  INV-10: Agent↔agent path with no polling and no spawn when a warm agent is available.
+  INV-11: Schema changes only through per-module migrations (expand/contract) with a backup; N-1 reads the database.
+  INV-12: zabot 0.6.x data is read-only.
+  INV-13: The product UI and user-facing messages (app, CLI and engine output) are in PT-BR. Documentation, code identifiers, code comments, commit messages, events and tables are in English (ADR-0011).
+  INV-14: Docs and catalogs change in the same PR as the behavior.
+  INV-15: Tests use a temporary ZABOT_DATA_DIR; no secrets or personal data in fixtures.
+
+qml_extension_points:
+  EXT-1:
+    purpose: new "Tarefas" (Tasks) area (graph of runs/tasks, PR/CI)
+    file: ui/qml/Main.qml
+    lines: "areas (l. 23), command palette (l. 350), area Loader (l. 589)"
+    phase: F2
+  EXT-2:
+    purpose: new "Alterações" (Changes) panel (diff, checkpoints, undo)
+    file: ui/qml/features/bots/ToolsPanel.qml
+    lines: "entries (l. 57) and page map in open() (l. 66)"
+    phase: F1
+
+phases:
+  F0: Foundation with no behavior change
+  F1: Orchestrator MVP (still in-process, CoreApi boundary ready)
+  F2: v1 with zabotd, protocol and systemd --user
+  F3: Enterprise
+
+commands:
+  configure: cmake -S . -B build -DCMAKE_PREFIX_PATH=<Qt>/6.8.3/gcc_64 -DCMAKE_BUILD_TYPE=Release
+  build: cmake --build build -j4
+  smoke: ZABOT_DATA_DIR="$(mktemp -d)" ZABOT_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen ./build/zabot
+  tests: ctest --test-dir build --output-on-failure
+  goal_engine_only: cmake -S . -B build-goals -DCMAKE_PREFIX_PATH=<Qt>/6.8.3/gcc_64 -DZABOT_BUILD_APP=OFF && cmake --build build-goals -j4 && ctest --test-dir build-goals
+  continuous_goals: zabotctl goal run <goal.json>
+  goal_benchmarks: python3 -I bench/goals/run_bench.py --zabotctl <build>/zabotctl --out <dir> --scenario <name> --structure solo:ds
+
+docs:
+  entry: AGENTS.md
+  index: docs/README.md
+  llms: llms.txt
+  modules: docs/ai/modules.yaml
+  events: docs/ai/events.yaml
+  glossary: docs/ai/glossary.md
+  playbooks: docs/ai/playbooks/
+  architecture: docs/architecture/
+  protocol: docs/protocol/
+  adr: docs/adr/
+  plan: docs/plan/
+  baseline: docs/baseline/current-state.md
+  continuous_goals: docs/architecture/continuous-goals.md
+  examples: docs/examples/
+  benchmarks: docs/benchmarks/
+
+continuous_goals:
+  adr: ADR-0010
+  spec_schema: docs/protocol/schemas/goal-spec.schema.json
+  suggested_spec_path: .zabot/goals/<name>/goal.json
+  run_data: <data>/goals/<run_id>/
+  branches: [zabot/goal/<run_id>/best, zabot/goal/<run_id>/lane-<k>]
+  exit_codes: {goal_met: 0, setup_failed: 2, stopped: 3, limit_reached: 4}
+  sandbox: "bubblewrap by default when installed (sandbox.mode auto); first step of zabot-sandbox"
+  temporary_exception: "INV-07 without bwrap (or sandbox.mode none): requires --accept-unsandboxed"
+  benchmarks: bench/goals/

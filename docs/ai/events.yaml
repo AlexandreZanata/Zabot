@@ -1,0 +1,115 @@
+# Zabot event catalog (INV-06, INV-14).
+# Durable: written to ev_events in the same transaction as the projections; delivered to clients after the commit.
+# Ephemeral: only in the core-rpc live stream, never persisted.
+version: 1
+updated: "2026-12-18"
+
+convention:
+  type: "<module>.<past_tense_action> (snake_case, in English)"
+  stream: "<entity>:<id> (e.g. run:<id>, task:<id>, session:<id>, room:<id>, bot:<id>)"
+  payload_max_bytes: 65536   # CHECK on ev_events.payload_json; above that, a blob by sha256
+  base_fields: [seq, event_id, type, version, stream_id, stream_version, correlation_id, causation_id, recorded_at_ms]
+  source:
+    schema-0.6: type already used by the original zabot.db format
+    new: introduced by this architecture
+
+durable:
+  # --- orchestration ---
+  - {type: orchestration.run_started, source: schema-0.6, stream: run, payload: [run_id, project_id, title, origin], projects: [or_runs], phase: F1}
+  - {type: orchestration.run_finished, source: schema-0.6, stream: run, payload: [run_id, state], projects: [or_runs], phase: F1}
+  - {type: orchestration.task_created, source: schema-0.6, stream: task, payload: [task_id, run_id, parent_task_id, title, role, depends_on], projects: [or_run_board, or_task_specs, or_task_deps], phase: F1}
+  - {type: orchestration.task_admitted, source: schema-0.6, stream: task, payload: [task_id, agent_id, account_id, warm], projects: [or_run_board], phase: F1}
+  - {type: orchestration.principal_assigned, source: schema-0.6, stream: task, payload: [task_id, principal_id, depth], projects: [or_run_board], phase: F1}
+  - {type: orchestration.task_status_changed, source: new, stream: task, payload: [task_id, status, substatus, reason], projects: [or_run_board], phase: F1}
+  - {type: orchestration.turn_recorded, source: schema-0.6, stream: task, payload: [task_id, session_id, turn_number, tokens], projects: [or_run_board, te_turn_metrics], phase: F1}
+  - {type: orchestration.integration_requested, source: schema-0.6, stream: task, payload: [task_id, target_ref], projects: [or_run_board], phase: F1}
+  - {type: orchestration.task_finished, source: schema-0.6, stream: task, payload: [task_id, status, summary_ref], projects: [or_run_board, me_results], phase: F1}
+  - {type: orchestration.task_interrupted, source: new, stream: task, payload: [task_id, old_epoch], projects: [or_run_board], phase: F1}
+
+  # --- agents (pool, bus, router) ---
+  - {type: agents.agent_changed, source: schema-0.6, stream: agent, payload: [agent_id], projects: [ag_agents], phase: F0}
+  - {type: agents.message_sent, source: new, stream: run, payload: [message_id, from, to, kind, refs], projects: [], phase: F1, note: "commit before the ack to the sender (SLO-02)"}
+  - {type: agents.message_delivered, source: new, stream: run, payload: [message_id, to_principal, warm, latency_us], projects: [te_handoffs], phase: F1}
+  - {type: agents.handoff, source: new, stream: run, payload: [handoff_id, from_principal, to_principal, warm], projects: [te_handoffs, rm_rooms], phase: F1}
+  - {type: agents.failed_over, source: new, stream: task, payload: [task_id, from_agent, to_agent, reason], projects: [or_task_specs], phase: F1}
+
+  # --- identity ---
+  - {type: identity.principal_created, source: schema-0.6, stream: principal, payload: [principal_id, task_id, agent_id, depth, scopes], projects: [id_principals], phase: F1}
+  - {type: identity.principal_revoked, source: schema-0.6, stream: principal, payload: [principal_id, reason], projects: [id_principals], phase: F1}
+
+  # --- execution ---
+  - {type: execution.session_opened, source: schema-0.6, stream: session, payload: [session_id, task_id, agent_id, resumed], projects: [], phase: F1}
+  - {type: execution.session_closed, source: schema-0.6, stream: session, payload: [session_id, reason], projects: [], phase: F1}
+  - {type: execution.turn_started, source: schema-0.6, stream: session, payload: [session_id, turn_number], projects: [te_turn_metrics], phase: F1}
+  - {type: execution.turn_ended, source: schema-0.6, stream: session, payload: [session_id, turn_number, stop_reason, ttft_ms, duration_ms], projects: [te_turn_metrics], phase: F1}
+  - {type: execution.message_recorded, source: schema-0.6, stream: session, payload: [session_id, message_id, role], projects: [ex_transcript, bt_chat], phase: F0}
+  - {type: execution.effect_intended, source: new, stream: session, payload: [effect_id, kind, target], projects: [ex_effects], phase: F1}
+  - {type: execution.effect_settled, source: new, stream: session, payload: [effect_id, status, result_hash], projects: [ex_effects], phase: F1}
+
+  # --- workspaces ---
+  - {type: workspaces.workspace_ready, source: schema-0.6, stream: task, payload: [workspace_id, root_path, base_ref, branch_name], projects: [ws_workspaces], phase: F1}
+  - {type: workspaces.checkpoint_created, source: schema-0.6, stream: task, payload: [checkpoint_id, revision, turn_number], projects: [ws_checkpoints], phase: F1}
+  - {type: workspaces.reverted, source: new, stream: task, payload: [workspace_id, checkpoint_id], projects: [ws_workspaces], phase: F1}
+  - {type: workspaces.merge_intended, source: new, stream: task, payload: [operation_id, target_ref, expected_target_rev, new_rev], projects: [ws_merge_ops], phase: F1}
+  - {type: workspaces.merge_settled, source: new, stream: task, payload: [operation_id, status], projects: [ws_merge_ops, ws_workspaces], phase: F1}
+  - {type: workspaces.released, source: schema-0.6, stream: task, payload: [workspace_id], projects: [ws_workspaces], phase: F1}
+
+  # --- policy ---
+  - {type: policy.approval_requested, source: new, stream: task, payload: [approval_id, action, target], projects: [po_approvals], phase: F1}
+  - {type: policy.approval_decided, source: new, stream: task, payload: [approval_id, status, decided_by_rule_id, decided_by], projects: [po_approvals], phase: F1}
+  - {type: policy.rule_added, source: new, stream: policy, payload: [rule_id, effect, action, scope], projects: [po_rules], phase: F1}
+  - {type: policy.rule_removed, source: new, stream: policy, payload: [rule_id], projects: [po_rules], phase: F1}
+  - {type: policy.tool_definition_changed, source: new, stream: policy, payload: [server_name, tool_name, new_sha256], projects: [po_tool_definitions], phase: F1}
+
+  # --- hub ---
+  - {type: hub.tool_called, source: schema-0.6, stream: session, payload: [session_id, tool, ok, duration_us], projects: [], phase: F0}
+
+  # --- bots and routines ---
+  - {type: bots.definition_changed, source: schema-0.6, stream: bot, payload: [bot_id, definition_hash], projects: [bt_bots], phase: F0}
+  - {type: bots.run_planned, source: schema-0.6, stream: bot, payload: [bot_run_id, routine_id, scheduled_for_ms], projects: [bt_runs], phase: F0}
+  - {type: bots.run_started, source: schema-0.6, stream: bot, payload: [bot_run_id], projects: [bt_runs], phase: F0}
+  - {type: bots.run_finished, source: schema-0.6, stream: bot, payload: [bot_run_id, outcome], projects: [bt_runs], phase: F0}
+  - {type: bots.inbox_opened, source: schema-0.6, stream: bot, payload: [inbox_id, kind, title], projects: [bt_inbox], phase: F0}
+
+  # --- rooms ---
+  - {type: rooms.entry_added, source: new, stream: room, payload: [room_id, seq, kind, author], projects: [rm_entries], phase: F0}
+  - {type: rooms.turn_passed, source: new, stream: room, payload: [room_id, from_bot, to_bot, policy], projects: [rm_rooms], phase: F0}
+  - {type: rooms.state_changed, source: new, stream: room, payload: [room_id, state], projects: [rm_rooms], phase: F0}
+
+  # --- scm ---
+  - {type: scm.pr_opened, source: new, stream: run, payload: [pr_id, provider, number, url], projects: [scm_pull_requests], phase: F1}
+  - {type: scm.check_failed, source: new, stream: run, payload: [pr_id, name, details_url], projects: [scm_checks], phase: F2, note: "triggers event-driven routines and a fix task"}
+  - {type: scm.check_passed, source: new, stream: run, payload: [pr_id, name], projects: [scm_checks], phase: F2}
+  - {type: scm.review_comment, source: new, stream: run, payload: [pr_id, author, path, line, body_ref], projects: [], phase: F2}
+
+  # --- updates ---
+  - {type: updates.drain_started, source: new, stream: system, payload: [from_version, to_version], projects: [], phase: F2}
+  - {type: updates.restarted, source: new, stream: system, payload: [version, epoch], projects: [], phase: F2}
+
+  # --- goals (continuous goal, ADR-0010) ---
+  # Currently written to <data>/goals/<run_id>/journal.jsonl (same base fields); imported into ev_events by the F0 store.
+  - {type: goals.run_started, source: new, stream: run, payload: [run_id, name, spec_hash, lanes, roles, models, sandbox], projects: [run.json], phase: early}
+  - {type: goals.run_resumed, source: new, stream: run, payload: [iteration, spec_changed], projects: [run.json], phase: early}
+  - {type: goals.baseline_measured, source: new, stream: run, payload: [commit, metric, error, verified], projects: [run.json, results.tsv], phase: early, note: "an unmeasurable baseline ends the run with setup_failed unless goal.metric.baseline is optional"}
+  - {type: goals.iteration_started, source: new, stream: run, payload: [iteration], projects: [run.json], phase: early}
+  - {type: goals.node_finished, source: new, stream: run, payload: [iteration, lane, node, profile, result, model, duration_ms, first_event_ms, first_text_ms, tool_calls, input_tokens, output_tokens, thought_tokens, cached_read_tokens, total_tokens, fresh_session], projects: [], phase: early}
+  - {type: goals.turn_finished, source: new, stream: run, payload: [iteration, context, lane, node, profile, model, result, error, duration_ms, first_event_ms, first_text_ms, tool_calls, input_tokens, output_tokens, thought_tokens, cached_read_tokens, total_tokens, fresh_session], projects: [run.json], phase: early, note: "every agent turn (nodes, judge, monitor); basis for the benchmarks and the per-agent cost"}
+  - {type: goals.agent_failed, source: new, stream: run, payload: [iteration, context, profile, kind, error, cooldown_until_ms], projects: [run.json], phase: early, note: "kind: failed | quota | timeout | exited"}
+  - {type: goals.node_salvaged, source: new, stream: run, payload: [iteration, lane, node, profile], projects: [], phase: early, note: "a writing turn timed out and left changes in the worktree; they go to measurement instead of a retry (resilience.salvage_on_timeout)"}
+  - {type: goals.protected_reverted, source: new, stream: run, payload: [iteration, lane, paths], projects: [], phase: early, note: "paths includes \".git\" when the worktree link was swapped"}
+  - {type: goals.candidate_kept, source: new, stream: run, payload: [iteration, lane, commit, previous_commit, metric, previous_metric, agents], projects: [run.json, results.tsv], phase: early, note: "best advanced by update-ref with the expected value (CAS)"}
+  - {type: goals.candidate_discarded, source: new, stream: run, payload: [iteration, lane, commit, metric, reason, kind], projects: [results.tsv], phase: early, note: "kind: not_better | verify_failed | no_changes | binary_rejected"}
+  - {type: goals.lane_failed, source: new, stream: run, payload: [iteration, lane, reason, kind], projects: [results.tsv], phase: early, note: "kind: setup_failed | no_agent | node_failed | command_failed | stopped | git_failed | protected_restore_failed | metric_failed | verify_failed | cas_conflict; reason is PT-BR product text"}
+  - {type: goals.iteration_finished, source: new, stream: run, payload: [iteration, kept, best_metric], projects: [run.json], phase: early}
+  - {type: goals.stalled, source: new, stream: run, payload: [iteration, iterations_since_improvement, best_metric, summaries], projects: [], phase: early, note: "emitted at 3, 6, 12, 24… iterations without improvement, with the lanes' last summaries; the loop goes on (owner attention, e.g. agents reporting an impossible goal)"}
+  - {type: goals.goal_met, source: new, stream: run, payload: [iteration, commit, metric], projects: [run.json], phase: early}
+  - {type: goals.monitor_reviewed, source: new, stream: run, payload: [profile, iteration, notes, lane_hints, restart_sessions], projects: [run.json], phase: early}
+  - {type: goals.wait_scheduled, source: new, stream: run, payload: [until_ms], projects: [], phase: early}
+  - {type: goals.stop_requested, source: new, stream: run, payload: [reason, status], projects: [], phase: early}
+  - {type: goals.run_finished, source: new, stream: run, payload: [status, reason, iteration, best_commit, best_metric], projects: [run.json], phase: early}
+
+ephemeral:
+  - {method: turn/delta, feeds: [Chat.partial, Chat.partialBlocks], coalesce_ms: 33}
+  - {method: turn/status, feeds: [Chat.busy, Chat.tools, Chat.activity, Chat.currentTool]}
+  - {method: pool/state, feeds: [Activity]}
+  - {method: terminal/output, feeds: [TerminalView]}

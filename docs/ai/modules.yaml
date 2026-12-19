@@ -1,0 +1,395 @@
+# Zabot module map: current code -> target, with tables, events, QML contracts and phase.
+# Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
+# state: exists | partial | planned. Cited lines checked on 2026-12-18.
+version: 1
+updated: "2026-12-18"
+
+processes:
+  zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
+  ui: zabot executable (Qt Quick, frozen QML)
+  helper: small auxiliary binaries
+  common: library used by all of them
+
+modules:
+  - id: common
+    process: common
+    target: src/common/
+    state: partial
+    source: [src/core/Util.h]
+    responsibility: paths (from the manifest), JSON, ULID, logging, NDJSON JSON-RPC framing shared with ACP
+    target_classes: [Paths, Ulid, JsonRpcFramer, LogCategories]
+    phase: F0
+    notes: dataDir() switches to the manifest's identity.data (ADR-0002); ZABOT_DATA_DIR still applies.
+
+  - id: store
+    process: zabotd
+    target: src/core/store/
+    state: planned
+    source:
+      - "src/core/Chat.cpp: withChatDb (l. 519), loadMessagesForTopic, persistMessageRow, loadTopicsFromDb"
+      - "src/core/Bots.cpp, src/core/Features.cpp: QSqlDatabase opened per call"
+    responsibility: StoreWriter (single writer), read connections, EventLog (ev_events + outbox), per-module migrations, BlobStore, backup
+    target_classes: [Database, StoreWriter, EventLog, Migrator, BlobStore, BackupService]
+    tables: [ev_events, ev_migrations, ev_blobs, ev_blob_refs]
+    phase: F0
+    adr: [ADR-0007]
+
+  - id: store-legacy
+    process: helper
+    target: src/core/store/legacy/
+    state: planned
+    responsibility: zabotctl import-legacy (read-only access to zabot 0.6.x, INV-12)
+    phase: F0
+    adr: [ADR-0002]
+
+  - id: agents
+    process: zabotd
+    target: src/core/agents/
+    state: partial
+    source:
+      - "src/core/Bots.cpp: native agent catalog (add(...) from l. 49), launch resolution (l. 1160+; Node hardcoded at /opt/zabot on l. 1166)"
+      - "src/core/Features.cpp: SetupViewModel (accounts, login), RuntimesViewModel (npm installer), DraftsViewModel"
+    responsibility: native agent catalog, bots (bots/<id>.json), accounts, login, managed runtimes, bot creation from a description (via a native agent)
+    target_classes: [AgentCatalog, BotRegistry, AccountService, LoginService, RuntimeInstaller, DraftService]
+    tables: [ag_agents, ag_profiles, ag_accounts, bt_agent_options, bt_bots]
+    events: [agents.agent_changed, bots.definition_changed]
+    qml_contracts: [Bots, Setup, Runtimes, Drafts]
+    phase: F0
+    adr: [ADR-0004]
+
+  - id: acp
+    process: zabotd
+    target: src/core/acp/
+    state: exists
+    source: [src/core/AcpClient.h, src/core/AcpClient.cpp]
+    responsibility: "ACP v1 client, MCP-over-ACP, mediated terminal/* and fs/* (setFsRoots and the exited signal already exist)"
+    target_classes: [AcpClient, AcpSession, AgentLauncher, AcpTerminalHost, AcpFsGate]
+    tables: [ag_profiles, ex_transcript, ex_snapshots]
+    events: [execution.session_opened, execution.session_closed, execution.turn_started, execution.turn_ended]
+    phase: "F0 (move), F1 (terminal/fs: today terminal=false in src/core/AcpClient.cpp:74)"
+
+  - id: pool
+    process: zabotd
+    target: src/core/pool/
+    state: planned
+    source:
+      - "src/core/Chat.cpp: ChatViewModel::m_sessions (struct ChatSession), startAgentTurn, warm() stub (l. 1945)"
+    responsibility: AgentPool of warm ACP sessions per (agent, account, sandbox profile); pre-warming; limits and eviction
+    target_classes: [AgentPool, PoolKey, WarmPolicy]
+    events: [execution.session_opened]
+    qml_contracts: ["Chat.warm", "Chat.warming", "Chat.activeSessions"]
+    phase: F1
+    adr: [ADR-0005]
+    slos: [SLO-02, SLO-03, SLO-04]
+
+  - id: bus
+    process: zabotd
+    target: src/core/bus/
+    state: planned
+    source:
+      - "src/core/Chat.cpp: deliverToOrigin, flushDeliveries, updateRelayRow, answerOwnerText"
+    responsibility: AgentBus (push delivery between agents, per-recipient queues, dedupe), compact handoff
+    target_classes: [AgentBus, Envelope, HandoffComposer]
+    tables: [te_handoffs, rm_members]
+    events: [agents.message_sent, agents.message_delivered, agents.handoff]
+    phase: F1
+    adr: [ADR-0005]
+    slos: [SLO-02]
+
+  - id: router
+    process: zabotd
+    target: src/core/router/
+    state: planned
+    source:
+      - "ui/qml/features/bots/panels/settings/FallbackPage.qml: bot.fallback (fallback order already configurable)"
+      - "src/core/Features.cpp: UsageViewModel (quota windows per account)"
+    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, failover, circuit breaker)
+    target_classes: [AgentRouter, RoutingStrategy, CircuitBreaker, LatencyStats]
+    tables: [bt_bots, te_turn_metrics, te_task_usage]
+    events: [agents.failed_over]
+    phase: F1
+    adr: [ADR-0005]
+
+  - id: hub
+    process: zabotd
+    target: src/core/hub/
+    state: partial
+    source:
+      - "src/core/Chat.cpp: handleHubTool, hubToolSchemas (l. 297), browserToolSchemas (l. 194)"
+      - "src/core/Features.cpp: roomToolSchemas (l. 3515), channelToolSchemas (l. 6541)"
+    responsibility: HubServer (MCP), tool registry built from docs/protocol/schemas/hub-tools.schema.json, per-principal scopes, hub.sock for zabot-hub-bridge
+    target_classes: [HubServer, HubSocket, ToolRegistry, tools/*]
+    events: [hub.tool_called]
+    phase: "F0 (extract), F1 (task_*, board_*, handoff, hub.sock)"
+    adr: [ADR-0009]
+    slos: [SLO-01]
+
+  - id: orchestrator
+    process: zabotd
+    target: src/core/orchestrator/
+    state: planned
+    source: ["src/core/Features.cpp: ActivityViewModel (view of the active sessions)"]
+    responsibility: runs, tasks (DAG), Scheduler, ResumeManager, WorkflowTemplates, VerifyRunner
+    target_classes: [RunService, TaskGraph, Scheduler, ResumeManager, WorkflowTemplates, VerifyRunner]
+    tables: [or_runs, or_run_board, or_task_specs, or_task_deps, or_idempotency, id_principals, me_board, me_artifacts, me_results]
+    events: [orchestration.*, identity.*]
+    qml_contracts: [Activity]
+    phase: F1
+
+  - id: workspace
+    process: zabotd
+    target: src/core/workspace/
+    state: planned
+    responsibility: projects, WorktreeManager, CheckpointService, MergeService (merge-tree + update-ref CAS)
+    target_classes: [ProjectService, WorktreeManager, CheckpointService, MergeService]
+    tables: [pj_projects, ws_workspaces, ws_checkpoints, ws_merge_ops]
+    events: [workspaces.*]
+    qml_contracts: [EXT-2]
+    phase: F1
+    adr: [ADR-0008]
+
+  - id: scm
+    process: zabotd
+    target: src/core/scm/
+    state: planned
+    responsibility: PR, CI checks, review comments (gh/glab or REST via a connector)
+    target_classes: [GitHubProvider, GitLabProvider, CiWatcher]
+    tables: [scm_pull_requests, scm_checks]
+    events: [scm.*]
+    phase: "F1 (draft PR), F2 (CI and review)"
+
+  - id: policy
+    process: zabotd
+    target: src/core/policy/
+    state: partial
+    source:
+      - "src/core/Features.cpp: ApprovalsViewModel (l. 3374; stub rules in reloadRules, l. 3406)"
+      - "src/core/AppItems.cpp: AgentFoldersViewModel (agent-folders.json)"
+      - "bots/<id>.json: permissions"
+    responsibility: PolicyEngine, layered rules (managed > project > agent > session), approvals, MCP tool hash pinning
+    target_classes: [PolicyEngine, RuleStore, ManagedPolicy, ApprovalService, ToolPinning]
+    tables: [po_rules, po_approvals, po_tool_definitions]
+    events: [policy.*]
+    qml_contracts: [Approvals, AgentFolders]
+    phase: F1
+
+  - id: sandbox
+    process: zabotd
+    target: src/core/sandbox/
+    state: planned
+    responsibility: sandbox profiles, launch through zabot-sandbox, systemd scopes (StartTransientUnit), network proxy
+    target_classes: [SandboxProfile, SandboxLauncher, SystemdScope, NetProxy]
+    phase: "F1 (Landlock + scope), F2 (bwrap + proxy)"
+    adr: [ADR-0003]
+
+  - id: secrets
+    process: zabotd
+    target: src/core/secrets/
+    state: planned
+    source: ["src/core/Features.cpp: connectors/secrets.json (0600, plain text)"]
+    responsibility: SecretVault (libsecret, systemd-creds, file with explicit opt-in), just-in-time injection, redaction
+    target_classes: [SecretVault, LibsecretBackend, SystemdCredsBackend, Redactor]
+    phase: F2
+
+  - id: connectors
+    process: zabotd
+    target: src/core/connectors/
+    state: exists
+    source:
+      - "src/core/Features.cpp: ConnectorsViewModel, OAuth (DCR, PKCE, callback 127.0.0.1:47821)"
+      - "src/core/Chat.cpp: mcpListTools, mcpCallTool, mcpRequest, mcpHttpCall, mcpStdioCall, m_mcpToolCache"
+    responsibility: connector catalog, OAuth, warm MCP clients (gateway)
+    target_classes: [ConnectorService, OAuthFlow, McpClient, McpGateway]
+    qml_contracts: [Connectors]
+    phase: F0
+    adr: [ADR-0009]
+
+  - id: chat
+    process: zabotd
+    target: src/core/chat/
+    state: exists
+    source:
+      - "src/core/Chat.cpp: topics, messages, queue, pinned messages, drafts, cards, local-chat.json"
+      - "src/core/Features.cpp: SearchViewModel"
+    responsibility: topics, messages, send queue, cards, search (FTS5)
+    target_classes: [TopicService, MessageRepository, QueueService, SearchService]
+    tables: [bt_topics, bt_chat, bt_queue, bt_queue_state]
+    events: [execution.message_recorded]
+    qml_contracts: [Chat, Search]
+    phase: F0
+
+  - id: memory
+    process: zabotd
+    target: src/core/memory/
+    state: partial
+    source: ["src/core/Features.cpp: KnowledgeViewModel (knowledge.json)"]
+    responsibility: instructions, notes, skills, the run's board and artifacts
+    tables: [me_facts, me_notes, me_board, me_artifacts, me_results]
+    qml_contracts: [Knowledge, Store]
+    phase: F1
+
+  - id: rooms
+    process: zabotd
+    target: src/core/rooms/
+    state: exists
+    source: ["src/core/Features.cpp: RoomsViewModel (rooms.json, maxHandoffs 8)"]
+    responsibility: multi-agent rooms, turn policies (owner, rotation, pipeline, free), mail/files
+    tables: [rm_rooms, rm_members, rm_entries, rm_mail, rm_files]
+    events: [rooms.*]
+    qml_contracts: [Rooms]
+    phase: "F0 (migrate to rm_*), F1 (turn policies)"
+
+  - id: routines
+    process: zabotd
+    target: src/core/routines/
+    state: exists
+    source: ["src/core/Features.cpp: RoutinesViewModel (30 s timer at l. 1543, routine-runs.json)"]
+    responsibility: scheduling (cron and simple types), pre-check, event-triggered firing, pre-warming before firing
+    tables: [bt_routines, bt_runs, bt_dedup, bt_inbox]
+    events: [bots.run_planned, bots.run_started, bots.run_finished]
+    qml_contracts: [Routines]
+    phase: F0
+
+  - id: channels
+    process: zabotd
+    target: src/core/channels/
+    state: exists
+    source: ["src/core/Features.cpp: ChannelViewModel (WhatsApp/Telegram/Discord sidecars)"]
+    responsibility: SidecarHost (JSON per line), channel orchestrator, routing of incoming messages
+    tables: [bt_outbox]
+    qml_contracts: [WhatsApp, Telegram, Discord]
+    phase: F0
+
+  - id: usage
+    process: zabotd
+    target: src/core/usage/
+    state: exists
+    source: ["src/core/Features.cpp: UsageViewModel (Claude, Codex, Copilot, Cursor)"]
+    responsibility: usage and quota windows per account; feeds the AgentRouter
+    qml_contracts: [Usage]
+    phase: F0
+
+  - id: terminal
+    process: zabotd
+    target: src/core/terminal/
+    state: exists
+    source: ["src/core/Features.cpp: ConsolesViewModel (forkpty)"]
+    responsibility: PtyService (outlives the UI), ACP terminal/* terminals inside the sandbox
+    qml_contracts: [Consoles]
+    phase: "F0 (extract), F1 (ACP terminal/*), F2 (in zabotd)"
+
+  - id: updates
+    process: zabotd
+    target: src/core/updates/
+    state: exists
+    source: ["src/core/AppItems.cpp: UpdatesViewModel (APT, pkexec, update-rollback.json)"]
+    responsibility: check, download, drain, re-exec, rollback
+    events: [updates.drain_started, updates.restarted]
+    qml_contracts: [Updates]
+    phase: "F0 (extract), F2 (drain)"
+
+  - id: audit
+    process: zabotd
+    target: src/core/audit/
+    state: planned
+    responsibility: hash chain in ev_events, verification, exporters (JSONL, journald, OTLP)
+    phase: F2
+
+  - id: telemetry
+    process: zabotd
+    target: src/core/telemetry/
+    state: planned
+    responsibility: local metrics and spans (te_*), optional OTLP export
+    tables: [te_turn_metrics, te_task_usage, te_agent_history, te_handoffs]
+    phase: F1
+
+  - id: core-api
+    process: zabotd
+    target: src/core/CoreApi.h
+    state: planned
+    responsibility: asynchronous interface (commands + events with seq); InProcessCore
+    phase: F0
+    adr: [ADR-0001]
+
+  - id: daemon
+    process: zabotd
+    target: src/daemon/
+    state: planned
+    responsibility: zabotd main, RpcServer (core.sock), subscriptions, sd_notify/watchdog, D-Bus (Notifications, login1)
+    phase: F2
+    adr: [ADR-0001, ADR-0006]
+
+  - id: client
+    process: ui
+    target: src/client/
+    state: planned
+    responsibility: RpcConnection, RemoteCore, ClientStore (read cache fed by snapshot + events)
+    phase: "F0 (ClientStore with InProcessCore), F2 (RemoteCore)"
+
+  - id: ui-viewmodels
+    process: ui
+    target: src/ui/viewmodels/
+    state: partial
+    source: ["ViewModels currently in src/core/{Chat,Bots,Features,AppItems}.*"]
+    responsibility: the 28 context objects as proxies (same surface, INV-03)
+    qml_contracts: [App, Ui, Background, Updates, Attention, AgentFolders, Actions, Avatars, Markdown, Bots, Chat, Connectors, Setup, Routines, Drafts, Usage, Approvals, Rooms, Runtimes, Knowledge, Store, Search, Activity, Consoles, Browsers, WhatsApp, Telegram, Discord]
+    phase: F0
+
+  - id: ui-render
+    process: ui
+    target: src/ui/render/
+    state: exists
+    source: [src/core/ImageProviders.h, src/core/ImageProviders.cpp, src/core/MarkdownSupport.h, src/core/MarkdownSupport.cpp, "src/core/Chat.h: TerminalView"]
+    responsibility: image providers, Markdown, TerminalView (libvterm in F2)
+    phase: F0
+
+  - id: ui-qml
+    process: ui
+    target: ui/qml/
+    state: exists
+    responsibility: 140 frozen QML/JS files (INV-02) + ui/qml/features/tasks/ (new)
+    phase: "EXT-2 in F1, EXT-1 in F2"
+
+  - id: zabotctl
+    process: helper
+    target: src/tools/zabotctl/
+    state: partial
+    source: ["src/tools/zabotctl/main.cpp: goal subcommand (validate, run, resume, stop, status, list, clean)"]
+    responsibility: CLI (continuous goals, tasks, logs, backup, import-legacy, audit verify), ACP bridge for editors, MCP server
+    phase: "early (goal, ADR-0010), F0 (import-legacy), F2 (the rest)"
+
+  - id: goals
+    process: zabotd
+    target: src/core/goals/
+    state: exists
+    source:
+      - "src/core/goals/GoalSpec.*: reading and validation of goal.json (graph, roles, profiles)"
+      - "src/core/goals/GoalEngine.*: iterations, lanes, per-lane graph, measurement, CAS selection, monitor, stop"
+      - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, failure classification"
+      - "src/core/goals/RunStore.*: run.json, journal.jsonl, results.tsv"
+      - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
+      - "src/core/goals/Sandbox.*: bubblewrap policy for agents and commands (first step of zabot-sandbox, ADR-0003)"
+      - "bench/goals/: benchmark harness with real agents (scenarios, structures, report)"
+    responsibility: continuous goal (autonomous research and goal loop) — the orchestrator's first flow model
+    target_classes: [GoalSpec, GoalEngine, AgentSlot, RunStore, ProcessTask]
+    events: [goals.*]
+    phase: "early (ADR-0010); runs in zabotd in F2"
+    adr: [ADR-0010, ADR-0005, ADR-0008]
+    notes: "zabotgoals library (QtCore only) in CMake; uses AcpClient. State lives in the run's files until the F0 store (journal imported into ev_events)."
+
+
+  - id: zabot-sandbox
+    process: helper
+    target: src/tools/zabot-sandbox/
+    state: planned
+    responsibility: applies Landlock, seccomp, no_new_privs and (F2) bwrap namespaces; execve of the agent
+    phase: F1
+    adr: [ADR-0003]
+
+  - id: zabot-hub-bridge
+    process: helper
+    target: src/tools/zabot-hub-bridge/
+    state: planned
+    responsibility: stdio MCP server that forwards to hub.sock with the principal's token (fallback for MCP-over-ACP)
+    phase: F1
+    adr: [ADR-0009]

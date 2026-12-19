@@ -175,6 +175,8 @@ void AcpClient::handleNewSession(const QJsonObject &result)
     const QJsonArray configs = result.value("configOptions").toArray();
     emit configOptionsReady(configs.toVariantList(), result.value("modes").toObject().value("availableModes").toArray().toVariantList());
     m_configQueue.clear();
+    m_currentModel.clear();
+    m_modelConfigId.clear();
     for (const QJsonValue &cv : configs) {
         const QJsonObject c = cv.toObject();
         const QString id = c.value("id").toString();
@@ -188,9 +190,20 @@ void AcpClient::handleNewSession(const QJsonObject &result)
             }
             return false;
         };
-        if ((id == QLatin1String("model") || category == QLatin1String("model"))
-            && !m_requestedModel.isEmpty() && m_requestedModel != current && hasValue(m_requestedModel)) {
-            m_configQueue.append({ id, m_requestedModel });
+        if (id == QLatin1String("model") || category == QLatin1String("model")) {
+            m_modelConfigId = id;
+            m_currentModel = current;
+            if (!m_requestedModel.isEmpty() && m_requestedModel != current) {
+                if (hasValue(m_requestedModel)) {
+                    m_configQueue.append({ id, m_requestedModel });
+                } else if (m_strictModel) {
+                    emit configRejected(id, m_requestedModel, QStringLiteral("o agente não oferece o modelo \"%1\"").arg(m_requestedModel));
+                    return;
+                }
+            }
+        } else if ((id == QLatin1String("mode") || category == QLatin1String("mode"))
+                   && !m_requestedMode.isEmpty() && m_requestedMode != current && hasValue(m_requestedMode)) {
+            m_configQueue.append({ id, m_requestedMode });
         } else if ((category == QLatin1String("thought_level") || id.contains("effort") || id.contains("thought")
                     || id.contains("reasoning"))
                    && !m_requestedEffort.isEmpty() && m_requestedEffort != current && hasValue(m_requestedEffort)) {
@@ -225,7 +238,18 @@ void AcpClient::applyNextConfig()
         p.insert("sessionId", m_sessionId);
         p.insert("configId", item.first);
         p.insert("value", item.second);
-        sendRequest("session/set_config_option", p, [this](const QJsonObject &) { applyNextConfig(); });
+        sendRequest("session/set_config_option", p, [this, item](const QJsonObject &resp) {
+            if (resp.contains("error")) {
+                const QString message = resp.value("error").toObject().value("message").toString();
+                if (item.first == m_modelConfigId && m_strictModel) {
+                    emit configRejected(item.first, item.second.toString(), message);
+                    return;
+                }
+            } else if (item.first == m_modelConfigId) {
+                m_currentModel = item.second.toString();
+            }
+            applyNextConfig();
+        });
         return;
     }
     m_ready = true;
@@ -267,6 +291,8 @@ void AcpClient::flushPrompt()
             return;
         }
         const QJsonObject result = resp.value("result").toObject();
+        if (result.value("usage").isObject())
+            emit promptUsage(result.value("usage").toObject());
         emit promptFinished(result.value("stopReason").toString(QStringLiteral("end_turn")));
     });
 }
@@ -301,6 +327,42 @@ void AcpClient::setAcpMcpTools(const QString &serverName, const QJsonArray &tool
 {
     m_acpServerName = serverName;
     m_acpTools = tools;
+}
+
+void AcpClient::setFsRoots(const QStringList &roots)
+{
+    m_fsRoots.clear();
+    for (const QString &r : roots) {
+        const QString canon = QFileInfo(r).canonicalFilePath();
+        m_fsRoots << (canon.isEmpty() ? QDir::cleanPath(QFileInfo(r).absoluteFilePath()) : canon);
+    }
+}
+
+bool AcpClient::fsAllowed(const QString &path) const
+{
+    if (m_fsRoots.isEmpty())
+        return true;
+    if (!QFileInfo(path).isAbsolute())
+        return false;
+    // Resolve links through the nearest existing ancestor (the file may not exist yet).
+    QString probe = QDir::cleanPath(path);
+    QString suffix;
+    while (!probe.isEmpty() && !QFileInfo::exists(probe)) {
+        const int slash = probe.lastIndexOf('/');
+        if (slash <= 0)
+            return false;
+        suffix = probe.mid(slash) + suffix;
+        probe = probe.left(slash);
+    }
+    const QString canon = QFileInfo(probe).canonicalFilePath();
+    if (canon.isEmpty())
+        return false;
+    const QString resolved = QDir::cleanPath(canon + suffix);
+    for (const QString &root : m_fsRoots) {
+        if (resolved == root || resolved.startsWith(root + QLatin1Char('/')))
+            return true;
+    }
+    return false;
 }
 
 void AcpClient::completeMcpToolCall(const QString &token, bool ok, const QString &text,
@@ -513,6 +575,7 @@ void AcpClient::onFinished(int exitCode, QProcess::ExitStatus status)
         m_promptActive = false;
         emit failed(QStringLiteral("O agente encerrou inesperadamente (código %1).").arg(exitCode));
     }
+    emit exited(exitCode);
 }
 
 void AcpClient::handleMessage(const QJsonObject &msg)
@@ -550,6 +613,10 @@ void AcpClient::handleRequest(const QJsonObject &msg)
     }
     if (method == QLatin1String("fs/read_text_file")) {
         const QString path = params.value("path").toString();
+        if (!fsAllowed(path)) {
+            sendError(id, -32603, QStringLiteral("Acesso negado fora do diretório de trabalho: %1").arg(path));
+            return;
+        }
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) {
             sendError(id, -32603, QStringLiteral("Não foi possível ler o arquivo: %1").arg(path));
@@ -569,6 +636,10 @@ void AcpClient::handleRequest(const QJsonObject &msg)
     }
     if (method == QLatin1String("fs/write_text_file")) {
         const QString path = params.value("path").toString();
+        if (!fsAllowed(path)) {
+            sendError(id, -32603, QStringLiteral("Escrita negada fora do diretório de trabalho: %1").arg(path));
+            return;
+        }
         const QString content = params.value("content").toString();
         QDir().mkpath(QFileInfo(path).absolutePath());
         QFile f(path);

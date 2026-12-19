@@ -1,0 +1,39 @@
+{
+  "description": "Algorithm speed: naive count_primes(~1e6) (~7 s) against a reference sieve. Metric v3 (ratio): each round times the candidate and a reference odd-only bytearray sieve back to back in fresh interpreters (import + call, random N in [1e6, 1.2e6]); the metric is the median time ratio, robust to host load. Reference-level code scores ~1.0, Muse's wheel-6 sieve 0.73-0.87, DeepSeek's Lehmer 0.87-0.92, the naive baseline ~1500. v1 (in-process reload) was gamed; v2 (absolute ms) swung 2x with host load.",
+  "goal": {
+    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, at most 2.0 times as slow as the reference sieve in bench/reference_primes.py (ratio=, median over 7 interleaved rounds), keeping results correct.",
+    "metric": {
+      "command": "python3 bench/measure.py",
+      "pattern": "^ratio=([\\d.]+)$",
+      "direction": "minimize",
+      "target": 2.0,
+      "min_delta": 0.02,
+      "timeout_s": 120
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.4
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, at most 0.8 times the time of the reference odd-only sieve (ratio=, median over 7 interleaved rounds), keeping results correct and without embedded tables of answers.",
+    "metric": {
+      "target": 0.8,
+      "min_delta": 0.01
+    },
+    "loop": {
+      "max_iterations": 6
+    }
+  }
+}

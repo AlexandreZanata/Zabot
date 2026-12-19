@@ -1,0 +1,27 @@
+{
+  "description": "Follow exact rules: lower value.txt from 30 to 15, at most 3 per experiment. Measures loop overhead, latency and rule following.",
+  "goal": {
+    "description": "Lower the number in value.txt from 30 to 15 or less.",
+    "metric": {
+      "command": "sh bench/measure.sh",
+      "pattern": "value=(-?\\d+)",
+      "direction": "minimize",
+      "target": 15,
+      "timeout_s": 30
+    },
+    "verify": {
+      "command": "sh bench/verify.sh",
+      "timeout_s": 30
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 12,
+    "max_hours": 0.4
+  },
+  "check": "test -f value.txt"
+}

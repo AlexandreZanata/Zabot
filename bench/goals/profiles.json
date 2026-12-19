@@ -1,0 +1,108 @@
+{
+  "_comment": "Native agent profiles used by the benchmarks. Real profiles speak ACP through `opencode acp`; the model is pinned (the engine refuses a model the agent does not offer).",
+  "ds": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "tier": "main",
+    "name": "DeepSeek V4.1 Flash 1214 (Go)"
+  },
+  "muse": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode-go/muse-ember-1.1",
+    "tier": "main",
+    "name": "Muse Ember 1.1 (Go)"
+  },
+  "ds-free": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode/deepseek-v4.1-flash-free",
+    "tier": "free",
+    "name": "DeepSeek V4.1 Flash Free"
+  },
+  "muse-free": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode/muse-ember-1.1-free",
+    "tier": "free",
+    "name": "Muse Ember 1.1 Free"
+  },
+  "iceman": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode-go/iceman-contributor-free",
+    "tier": "free",
+    "name": "Iceman Contributor Free (Go)"
+  },
+  "savant": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode-go/subq-savant-1.4-free",
+    "tier": "free",
+    "name": "SubQ Savant 1.4 Free (Go)"
+  },
+  "missing-model": {
+    "agent": "opencode",
+    "command": "opencode",
+    "args": [
+      "acp"
+    ],
+    "model": "opencode-go/model-that-does-not-exist",
+    "tier": "test",
+    "name": "Missing model (must be refused)"
+  },
+  "fake-crash": {
+    "agent": "fake",
+    "command": "@python",
+    "args": [
+      "@fake",
+      "--mode",
+      "crash"
+    ],
+    "tier": "test",
+    "name": "Agent that crashes (fake ACP)"
+  },
+  "fake-quota": {
+    "agent": "fake",
+    "command": "@python",
+    "args": [
+      "@fake",
+      "--mode",
+      "quota"
+    ],
+    "tier": "test",
+    "name": "Agent out of quota (fake ACP)"
+  },
+  "fake-improve": {
+    "agent": "fake",
+    "command": "@python",
+    "args": [
+      "@fake",
+      "--mode",
+      "improve",
+      "--step",
+      "3"
+    ],
+    "tier": "test",
+    "name": "Agent that improves by 3 (fake ACP)"
+  }
+}

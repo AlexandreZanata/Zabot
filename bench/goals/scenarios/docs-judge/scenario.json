@@ -1,0 +1,36 @@
+{
+  "description": "Subjective metric with a judge agent (another model): document statistics_utils.py (docstrings with testable examples) and write README.md. Protected tests guarantee behaviour does not change.",
+  "goal": {
+    "description": "Document statistics_utils.py excellently: module docstring, docstrings for every function (parameters, return value, errors and passing doctest examples) and a README.md with installation, usage and examples.",
+    "metric": {
+      "judge": "judge",
+      "rubric": "Give a score from 0 to 10. Add up: module docstring (1); complete docstrings on all 5 functions with parameters, return value and exceptions (3); correct, useful doctest examples in every function (2); README.md with purpose, usage and examples (2); clarity and precision in English (2). Do not score above 6 if the README is missing or any function lacks a docstring.",
+      "direction": "maximize",
+      "target": 8.5,
+      "timeout_s": 600
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 5,
+    "max_hours": 0.4
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Document statistics_utils.py to a publishable standard: module docstring, docstrings for every function (parameters, return value, errors and passing doctest examples, including edge cases) and a README.md with installation, usage, examples and the formulas used.",
+    "metric": {
+      "target": 9.5
+    },
+    "loop": {
+      "max_iterations": 5
+    }
+  }
+}

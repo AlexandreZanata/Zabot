@@ -1,0 +1,46 @@
+# Zabot
+
+> Enterprise programming orchestrator for developers, native to Linux (C++17, Qt 6.8.3, QML). It orchestrates native agents (Claude Code, Codex, Gemini CLI, OpenCode…) via ACP, with rotation among agents, agent↔agent interaction in milliseconds, and one git worktree and one sandbox per task.
+
+Documentation in English, written first for AI agents; the product UI is in PT-BR. Start with AGENTS.md and docs/ai/manifest.yaml. Inviolable rules have IDs INV-nn; decisions, ADR-nnnn.
+
+## Essentials
+
+- [AGENTS.md](AGENTS.md): entry point, context routing, rules, commands and definition of done
+- [Manifest](docs/ai/manifest.yaml): product constants (identity, paths, binaries, SLO targets, decisions)
+- [Principles and invariants](docs/architecture/principles-and-invariants.md): P-nn and INV-nn with how to verify them
+- [Overview](docs/architecture/overview.md): processes, who talks to whom, path from the monolith to zabotd
+
+## Architecture
+
+- [Native agents and rotation](docs/architecture/native-agents-and-rotation.md): warm pool, bus, router, latency targets
+- [Orchestrator](docs/architecture/orchestrator.md): runs, tasks, DAG, scheduler, resume, worktrees, PR/CI
+- [Continuous goal](docs/architecture/continuous-goals.md): autonomous research and goal loop (zabotctl goal), graph, lanes, roles, monitor
+- [Security](docs/architecture/security.md): sandbox, policies, vault, audit, offline
+- [Persistence](docs/architecture/persistence.md): SQLite with a single writer, events, migrations, blobs
+- [UI and QML contracts](docs/architecture/ui-and-qml-contracts.md): 28 context objects, ClientStore, extension points
+- [Linux and distribution](docs/architecture/linux-and-distribution.md): systemd --user, D-Bus, deb/RPM, updates and rollback
+- [Observability and quality](docs/architecture/observability-and-quality.md): logs, tracing, tests, QML protection
+
+## Machine-readable contracts
+
+- [Modules](docs/ai/modules.yaml): module → current code → target → tables → events → phase
+- [Events](docs/ai/events.yaml): catalog of durable and ephemeral events
+- [core-rpc protocol](docs/protocol/core-rpc.md): JSON-RPC 2.0 between UI/CLI and zabotd
+- [core-rpc schema](docs/protocol/schemas/core-rpc.schema.json)
+- [Hub tools](docs/protocol/hub-tools.md): MCP tools exposed to agents
+- [Hub tools schema](docs/protocol/schemas/hub-tools.schema.json)
+- [Continuous goal spec schema](docs/protocol/schemas/goal-spec.schema.json) and [example](docs/examples/optimization-goal/goal.json)
+- [Benchmarks](docs/benchmarks/README.md): continuous-goal runs with real agents (method, reports, lessons); harness in [bench/goals](bench/goals/README.md)
+
+## Decisions and plan
+
+- [ADRs](docs/adr/README.md): accepted decisions (zabotd, identity, sandbox, native agents, rotation, IPC, SQLite, worktrees, MCP gateway, continuous goal)
+- [Phases](docs/plan/phases.md): F0–F3 with acceptance criteria AC-Fx-nn
+- [Risks and alternatives](docs/plan/risks-and-alternatives.md)
+
+## Optional
+
+- [Playbooks](docs/ai/playbooks/): step-by-step recipes for common changes
+- [Glossary](docs/ai/glossary.md): terms PT ↔ code ↔ table
+- [Current state](docs/baseline/current-state.md) and [status](docs/status.md): what already exists and has been verified
