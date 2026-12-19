@@ -55,11 +55,18 @@ supersedes: null
        discarded (`rebase_conflict` when the merge conflicted, `not_better` otherwise).
      - When both the combination and the standalone candidate beat the current best, the better one is kept
        (`via: rebased` or `replaced`).
+     - A candidate that fails `goal.verify` on its own tree is not dropped while `best` has moved: it cannot be kept
+       as it is, but its combination with the new best is still measured and verified (the new best may hold what
+       its tree lacks, e.g. another lane's fix for a failing test).
+     - A combination that could not be measured (failure or stop) ends the replays and never erases an earlier,
+       measured combination of the same attempt.
    - A failed CAS now means that the ref was moved **outside** the engine (`cas_conflict`); the candidate is discarded
      as before.
 4. **Goal and stop.** When a kept candidate meets the goal and `loop.stop_on_goal` is true, the run ends at once: the
    other lanes' in-flight work is cancelled and recorded as `stopped`. On any stop, a candidate that is already measured
-   and waiting in the proposal queue is still proposed (without a new rebase measurement); unmeasured work is not.
+   and waiting in the proposal queue is still proposed (without a new rebase measurement); unmeasured work is not. If
+   such a candidate meets the goal, the run ends as `goal_met`. An attempt cut short by a stop counts neither toward the
+   lane's backoff nor toward the stall alert.
 5. **Limits and pacing are per lane.**
    - `loop.max_iterations` caps each lane's attempts, so the total budget is unchanged (`lanes × max_iterations`
      attempts); the run ends with `limit_reached` once every lane has used its budget.
@@ -116,8 +123,9 @@ supersedes: null
     keeps several improvements before the slow lane finishes its first attempt; the slow candidate, still better,
     conflicts and is kept as `replaced`; `best` stays linear; a slow candidate that is not better is discarded as
     `rebase_conflict`;
-  - `test_async_lanes_rebase_and_remeasure` — lanes that change different files: the slow candidate is rebased onto
-    the moved best, measured again and kept as `rebased`, and `best` holds both changes;
+  - `test_async_lanes_rebase_and_remeasure` — lanes that change different files: the slow candidate fails
+    `goal.verify` on its own tree, is rebased onto the moved best, measured and verified again and kept as `rebased`,
+    and `best` holds both changes;
   - `test_async_lanes_stop_and_resume` — per-lane counters in `run.json`, every `iteration_started` has its
     `iteration_finished`, and resume continues each lane's count (also from a `run.json` without `lanes[]`).
 - The ADR-0010 tests keep passing (single-lane behaviour is unchanged).

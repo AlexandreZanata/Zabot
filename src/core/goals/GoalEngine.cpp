@@ -626,6 +626,10 @@ void GoalEngine::startLanes()
         finishRun(m_stopStatus, m_stopReason);
         return;
     }
+    if (m_spec.stopOnGoal && m_state.iteration > 0 && goalReached()) {
+        finishRun(QStringLiteral("goal_met"), QStringLiteral("o melhor já atinge a meta"));
+        return;
+    }
     for (int k = 0; k < m_lanes.size() && !m_finished; ++k)
         startAttempt(k);
 }
@@ -715,6 +719,7 @@ void GoalEngine::startAttempt(int k)
     l.commit.clear();
     l.metric.reset();
     l.verified = false;
+    l.verifyFailed = false;
     l.summary.clear();
     l.agentsUsed.clear();
     l.measureTag.clear();
@@ -722,6 +727,7 @@ void GoalEngine::startAttempt(int k)
     l.rebasedBase.clear();
     l.rebasedMetric.reset();
     l.rebasedVerified = false;
+    l.rebasedVerifyFailed = false;
     l.rebases = 0;
     l.rebaseConflict = false;
     m_state.iteration = qMax(m_state.iteration, l.iteration);
@@ -1245,10 +1251,19 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
     }
     verifyCandidate(k, laneAlive(k), [this, k, next](bool ok, const QString &err) {
         if (!ok) {
-            if (m_stopRequested)
+            Lane &l = m_lanes[k];
+            if (m_stopRequested) {
                 failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
-            else
+            } else if (l.base != m_state.bestCommit) {
+                // Built on an older best: the newer best may hold what this tree lacks (e.g. another lane fixed a
+                // test). The candidate cannot be kept as it is, but its combination with the new best is still
+                // measured and verified (ADR-0012).
+                l.verifyFailed = true;
+                say(QStringLiteral("  faixa %1: a verificação falhou sobre o melhor antigo; tentando combinar com o novo melhor.").arg(k + 1));
+                next();
+            } else {
                 failLane(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou (%1)").arg(err));
+            }
             return;
         }
         m_lanes[k].verified = true;
@@ -1351,10 +1366,6 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
     persist();
     releaseProposal(k);
 
-    if (m_stopRequested) {
-        finishIfIdle();
-        return;
-    }
     if (kept && goalReached()) {
         QJsonObject g;
         g.insert("iteration", l.iteration);
@@ -1365,10 +1376,20 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
         say(m_spec.lanes > 1 ? QStringLiteral("Meta atingida na iteração %1 da faixa %2: %3.").arg(l.iteration).arg(k + 1).arg(fmtMetric(m_state.bestMetric))
                              : QStringLiteral("Meta atingida na iteração %1: %2.").arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
         if (m_spec.stopOnGoal) {
-            // The other lanes' work in progress is cancelled and recorded as stopped (ADR-0012).
-            beginShutdown(QStringLiteral("goal_met"), QStringLiteral("meta atingida"));
-            return;
+            if (m_stopRequested) {
+                // A candidate proposed while stopping met the goal: the run ends as goal_met, not stopped.
+                m_stopStatus = QStringLiteral("goal_met");
+                m_stopReason = QStringLiteral("meta atingida");
+            } else {
+                // The other lanes' work in progress is cancelled and recorded as stopped (ADR-0012).
+                beginShutdown(QStringLiteral("goal_met"), QStringLiteral("meta atingida"));
+                return;
+            }
         }
+    }
+    if (m_stopRequested) {
+        finishIfIdle();
+        return;
     }
     if (m_spec.monitorEveryIterations > 0
         && m_state.attempts % (m_spec.monitorEveryIterations * qMax(1, m_spec.lanes)) == 0)
@@ -1458,8 +1479,10 @@ void GoalEngine::propose(int k)
         keepCandidate(k, pick->commit, pick->metric, pick->verified, pick->via);
         return;
     }
-    if (!l.rebasedCommit.isEmpty() && l.rebasedMetric && improves(*l.rebasedMetric) && !l.rebasedVerified && m_spec.verify)
+    if (l.rebasedVerifyFailed)
         discardCandidate(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou após combinar com o melhor"));
+    else if (l.verifyFailed)
+        discardCandidate(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou e a combinação com o melhor não foi possível"));
     else if (l.rebaseConflict)
         discardCandidate(k, QStringLiteral("rebase_conflict"),
                          QStringLiteral("conflito ao combinar com o melhor atual, e sozinho não o supera"));
@@ -1481,6 +1504,10 @@ void GoalEngine::rebaseCandidate(int k)
              [this, k, alive, onto](const ProcessResult &rm) {
         if (!alive())
             return;
+        if (m_stopRequested) {
+            propose(k);  // while stopping, only what is already measured is proposed
+            return;
+        }
         Lane &l = m_lanes[k];
         const QString tree = QString::fromUtf8(rm.output).section(QLatin1Char('\n'), 0, 0).trimmed();
         if (rm.started && rm.exitCode == 1) {
@@ -1506,6 +1533,10 @@ void GoalEngine::rebaseCandidate(int k)
                  [this, k, alive, onto, tree](const ProcessResult &rt) {
             if (!alive())
                 return;
+            if (m_stopRequested) {
+                propose(k);
+                return;
+            }
             Lane &l = m_lanes[k];
             if (rt.ok() && QString::fromUtf8(rt.output).trimmed() == tree) {
                 l.rebases = kMaxRebases;  // the change is already in best: nothing new to measure
@@ -1518,6 +1549,10 @@ void GoalEngine::rebaseCandidate(int k)
                      [this, k, alive, onto](const ProcessResult &rc) {
                 if (!alive())
                     return;
+                if (m_stopRequested) {
+                    propose(k);
+                    return;
+                }
                 Lane &l = m_lanes[k];
                 const QString combined = QString::fromUtf8(rc.output).section(QLatin1Char('\n'), 0, 0).trimmed();
                 if (!rc.ok() || !isObjectId(combined)) {
@@ -1540,14 +1575,19 @@ void GoalEngine::rebaseCandidate(int k)
                 // Other lanes may propose while this one measures the combination.
                 releaseProposal(k);
                 l.measureTag = QStringLiteral("-rebase%1").arg(l.rebases);
-                auto requeue = [this, k, combined, onto](std::optional<double> metric, bool verified) {
+                auto requeue = [this, k, combined, onto](std::optional<double> metric, bool verified, bool verifyFailed) {
                     Lane &lr = m_lanes[k];
-                    lr.rebasedCommit = combined;
-                    lr.rebasedBase = onto;
-                    lr.rebasedMetric = metric;
-                    lr.rebasedVerified = verified;
-                    if (!metric)
+                    if (!metric) {
+                        // Not measured (failure or stop): no more replays, and an earlier measured combination, if
+                        // any, stays the one to compare.
                         lr.rebases = kMaxRebases;
+                    } else {
+                        lr.rebasedCommit = combined;
+                        lr.rebasedBase = onto;
+                        lr.rebasedMetric = metric;
+                        lr.rebasedVerified = verified;
+                        lr.rebasedVerifyFailed = verifyFailed;
+                    }
                     queueProposal(k);
                 };
                 resetLane(k, combined, [this, k, alive, combined, onto, requeue](bool ok, const QString &err) {
@@ -1556,7 +1596,7 @@ void GoalEngine::rebaseCandidate(int k)
                     if (!ok || m_stopRequested) {
                         if (!ok)
                             say(QStringLiteral("  faixa %1: não foi possível preparar a combinação (%2).").arg(k + 1).arg(oneLine(err, 160)));
-                        requeue(std::nullopt, false);
+                        requeue(std::nullopt, false, false);
                         return;
                     }
                     const Lane &lm = m_lanes[k];
@@ -1566,15 +1606,25 @@ void GoalEngine::rebaseCandidate(int k)
                             return;
                         if (!metric) {
                             say(QStringLiteral("  faixa %1: medição da combinação falhou: %2").arg(k + 1).arg(oneLine(merr, 160)));
-                            requeue(std::nullopt, false);
+                            requeue(std::nullopt, false, false);
                             return;
                         }
                         say(QStringLiteral("  faixa %1: métrica da combinação %2.").arg(k + 1).arg(fmtMetric(metric)));
-                        if (!m_spec.verify || !improves(*metric) || m_stopRequested) {
-                            requeue(metric, false);
+                        if (!m_spec.verify || !improves(*metric)) {
+                            requeue(metric, false, false);
                             return;
                         }
-                        verifyCandidate(k, alive, [requeue, metric](bool ok, const QString &) { requeue(metric, ok); });
+                        if (m_stopRequested) {
+                            requeue(std::nullopt, false, false);  // unverified: not proposed while stopping
+                            return;
+                        }
+                        verifyCandidate(k, alive, [this, requeue, metric](bool ok, const QString &) {
+                            // A verification cancelled by a stop is not a failed verification.
+                            if (!ok && m_stopRequested)
+                                requeue(std::nullopt, false, false);
+                            else
+                                requeue(metric, ok, !ok);
+                        });
                     });
                 });
             });

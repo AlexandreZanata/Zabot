@@ -89,6 +89,7 @@ private:
         QString commit;
         std::optional<double> metric;
         bool verified = false;
+        bool verifyFailed = false;  // goal.verify ran on the candidate's own tree (built on an older best) and failed
         QString summary;
         QStringList agentsUsed;
         QString measureTag;  // suffix of the measurement logs ("" or "-rebase<n>")
@@ -97,6 +98,7 @@ private:
         QString rebasedBase;
         std::optional<double> rebasedMetric;
         bool rebasedVerified = false;
+        bool rebasedVerifyFailed = false;
         int rebases = 0;
         bool rebaseConflict = false;
     };

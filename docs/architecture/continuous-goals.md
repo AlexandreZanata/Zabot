@@ -87,6 +87,8 @@ flowchart TD
   - **Conflict** (both changed the same lines) or a combination that is not better: the candidate as it was measured
     is compared with the current best. If it still beats it, it is kept as a new commit on top of `best` with exactly
     the measured tree (`via: replaced`); otherwise it is discarded (`rebase_conflict` or `not_better`).
+  - A candidate that fails `goal.verify` on its own tree while `best` has moved is still combined with the new best,
+    which may hold what it lacked (another lane's fix); only the combination can then be kept.
   - When both the combination and the candidate alone beat `best`, the better one is kept. `best` is always a linear
     chain of measured (and verified) commits.
 

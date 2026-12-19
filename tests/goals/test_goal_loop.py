@@ -618,14 +618,16 @@ def test_async_lanes_fast_lane_does_not_wait():
 
 def test_async_lanes_rebase_and_remeasure():
     # Lanes that change different files: the slow candidate is replayed onto the moved best (three-way merge),
-    # measured again and kept as "rebased", so best holds both lanes' changes.
+    # measured again and kept as "rebased", so best holds both lanes' changes. The verification needs value.txt ≤ 19,
+    # which only the fast lane provides: the slow candidate fails it on its own (older) tree, but its combination with
+    # the new best passes.
     c = Ctx("rebase")
     c.init_repo(20, files={"other.txt": "10\n"},
                 bench='#!/bin/sh\necho "value=$(( $(cat value.txt) + $(cat other.txt) ))"\n')
     c.spec(
         goal={"description": "Reduzir value.txt + other.txt.",
               "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 15},
-              "verify": {"command": "test $(cat other.txt) -ge 0 && echo verificado"}},
+              "verify": {"command": "test $(cat value.txt) -le 19 && test $(cat other.txt) -ge 0 && echo verificado"}},
         agents={"rapido": c.agent("improve", 1, floor=15), "lento": c.agent("improve", 10, delay=4, file="other.txt")},
         roles={"pesquisador": {"agents": ["rapido", "lento"], "assign": "spread"}},
         graph={"lanes": 2, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua a soma."}]},
@@ -640,6 +642,7 @@ def test_async_lanes_rebase_and_remeasure():
     slow = lane_events(c, "goals.candidate_kept", 2)
     check(len(slow) == 1 and slow[0]["payload"]["via"] == "rebased", f"candidato lento: {slow}")
     check(slow[0]["payload"]["commit"] == rebased[-1]["payload"]["commit"], "o commit mantido não é o combinado")
+    check(not lane_events(c, "goals.lane_failed", 2), "o candidato lento falhou na verificação sem tentar a combinação")
     first = lane_events(c, "goals.iteration_finished", 2)[0]["seq"]
     check(len([e for e in lane_events(c, "goals.candidate_kept", 1) if e["seq"] < first]) >= 3,
           "a faixa rápida devia melhorar o best várias vezes antes da lenta terminar")
