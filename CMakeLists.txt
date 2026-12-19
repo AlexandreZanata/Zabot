@@ -7,6 +7,7 @@ set(CMAKE_AUTOMOC ON)
 
 option(ZABOT_BUILD_APP "Build the QML app (needs WebEngine, PDF, WebChannel and Positioning)" ON)
 option(ZABOT_BUILD_TESTS "Build the tests and register them with CTest" ON)
+option(ZABOT_WARNINGS_AS_ERRORS "Compile src/core/goals and src/tools with -Wall -Wextra -Wpedantic -Werror (used by CI)" OFF)
 
 if(ZABOT_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Svg Sql Network WebEngineQuick PdfQuick)
@@ -41,6 +42,16 @@ target_link_libraries(zabotgoals PUBLIC Qt6::Core)
 qt_add_executable(zabotctl src/tools/zabotctl/main.cpp)
 target_link_libraries(zabotctl PRIVATE zabotgoals)
 install(TARGETS zabotctl RUNTIME DESTINATION bin)
+
+# Strict warnings only for the code that is clean today (goal engine and tools); the monolith and
+# AcpClient.cpp are not covered. Set per source file so moc output and other sources keep the defaults.
+if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    file(GLOB ZABOT_STRICT_SOURCES CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/goals/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*/*.cpp)
+    set_source_files_properties(${ZABOT_STRICT_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror")
+endif()
 
 if(ZABOT_BUILD_APP)
 
