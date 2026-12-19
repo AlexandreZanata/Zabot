@@ -1,0 +1,3 @@
+# Python packages for tools/check_docs.py (pinned so the CI result does not drift).
+PyYAML==6.0.2
+jsonschema==4.23.0

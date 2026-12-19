@@ -2,7 +2,7 @@
 id: plan-phases
 title: Phased build plan
 status: current
-updated: 2026-12-18
+updated: 2026-12-19
 related: [ADR-0001, ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0007, ADR-0008, ADR-0009]
 ---
 
@@ -27,7 +27,7 @@ Each phase delivers a usable product. Acceptance criteria have `AC-Fx-nn` IDs ci
 7. **Tests and CI:**
    - `fake-acp-agent`, `fake-sidecar`;
    - QML surface audit, reference screenshots;
-   - validation of the YAML/JSON files in `docs/`;
+   - validation of the YAML/JSON files in `docs/` **[exists]** (`tools/check_docs.py` in the `goals` workflow);
    - grep for forbidden patterns.
 
 | ID | Acceptance criterion |
