@@ -85,7 +85,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 - **Goal engine and `zabotctl` only** (qtbase is enough): configure with `-DZABOT_BUILD_APP=OFF`.
-- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`.
+- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`; `test_bench_probe.py` covers the benchmark harness's quota probe with the same fake.
 - **CI:** [`.github/workflows/goals.yml`](.github/workflows/goals.yml) runs on every PR and every push to `main`: it builds the goal engine and `zabotctl` with qtbase only and `-DZABOT_WARNINGS_AS_ERRORS=ON` (`-Wall -Wextra -Wpedantic -Werror` on `src/core/goals` and `src/tools`), runs `ctest` with bwrap, and runs [`tools/check_docs.py`](tools/check_docs.py) (relative links, frontmatter, JSON Schemas, the example spec, `docs/ai/*.yaml`). The full QML app is not built in CI.
 - **Docs check locally:** `pip install -r tools/requirements-docs.txt && python3 tools/check_docs.py`.
 - **Benchmarks with real agents** (manual, spends provider quota): `bench/goals/run_bench.py`, see [`bench/goals/README.md`](bench/goals/README.md).

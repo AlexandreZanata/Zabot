@@ -3,7 +3,7 @@
   "goal": {
     "description": "Make importing primes.py plus one count_primes(n) call, for n around 1_000_000, cost at most 2.0 times the reference sieve in bench/reference_primes.py (ratio=, median over 7 interleaved rounds; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
     "metric": {
-      "command": "python3 bench/measure.py",
+      "command": "sh bench/nocache.sh python3 bench/measure.py",
       "pattern": "^ratio=([\\d.]+)$",
       "direction": "minimize",
       "target": 2.0,
@@ -11,7 +11,7 @@
       "timeout_s": 120
     },
     "verify": {
-      "command": "python3 -m unittest discover -s tests -q",
+      "command": "sh bench/nocache.sh python3 -m unittest discover -s tests -q",
       "timeout_s": 120
     }
   },

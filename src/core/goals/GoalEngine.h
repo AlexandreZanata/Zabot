@@ -181,6 +181,14 @@ private:
     void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
                MetricDone done);
     void verifyCandidate(int lane, Alive alive, std::function<void(bool verified, QString error)> done);
+    // Under workspace.protected the lane is made to hold exactly what its HEAD holds: untracked and ignored files
+    // are removed and tracked files changed since HEAD are restored (goals.protected_reverted, stage measurement).
+    void scrubProtected(int lane, std::function<void(bool ok, QString error)> done);
+    // Every metric and verification command: scrubProtected, then the command in the sandbox. A failed scrub is a
+    // command that did not start. stdinData goes to the command's standard input (the metric's seed, ADR-0013).
+    void runMeasured(int lane, const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
+                     const QString &logPath, Alive alive, std::function<void(const ProcessResult &)> done,
+                     const QByteArray &stdinData = QByteArray());
 
     // agents
     QString pickProfile(const QString &role, int lane, const QSet<QString> &exclude) const;

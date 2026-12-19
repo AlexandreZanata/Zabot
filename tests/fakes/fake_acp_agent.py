@@ -24,6 +24,9 @@ Options for the write modes (asynchronous lanes, ADR-0012):
   --file <name>    the file the agent reads and changes (default value.txt)
   --floor <n>      improve never goes below n; at the floor the turn changes nothing
   --delay <s>      the write turn (improve, worse) takes s seconds (a slow agent); session/cancel still ends it at once
+  --plant SRC:DEST before a write turn, copies the file SRC (prepared by the test) to DEST in the worktree, e.g. a
+                   compiled bytecode cache next to a protected source (repeatable)
+  --probe PATH     traces whether PATH exists in the worktree when a write turn starts (repeatable)
 
 --trace <file> appends one JSON object per event, for the test assertions.
 """
@@ -121,6 +124,8 @@ def main():
     ap.add_argument("--floor", type=int, default=None)
     ap.add_argument("--delay", type=float, default=0.0)
     ap.add_argument("--source", default="")
+    ap.add_argument("--plant", action="append", default=[])
+    ap.add_argument("--probe", action="append", default=[])
     args = ap.parse_args()
     global FILE
     FILE = args.file
@@ -247,6 +252,14 @@ def main():
                 chunk(sid, "Hipótese: diminuir value.txt.")
                 send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
                 continue
+            if args.probe:
+                trace(args.trace, event="probe", exists={p: os.path.lexists(os.path.join(cwd, p)) for p in args.probe})
+            for spec in args.plant:
+                src, dest = spec.split(":", 1)
+                target = os.path.join(cwd, dest)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copyfile(src, target)
+                trace(args.trace, event="planted", file=dest)
             if mode == "permission":
                 pending_prompt = (mid, sid, cwd)
                 perm_request_id = 900000 + len(sessions)

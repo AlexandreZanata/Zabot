@@ -19,13 +19,16 @@ Each scenario is a folder with:
   an optional `hard` block that tightens the goal;
 - `instructions-vN.md`: versions of the agent's program. `v0` is minimal; `v1` adds method, domain hints and the
   pitfalls seen in round 0; `v2` (`primes`, `pairs`) adds the round-1 lessons: what beat the reference, measuring
-  before changing, and changing approach after two failed attempts.
+  before changing, and changing approach after two failed attempts. `v3` (`primes`, `pairs`) applies the round-2
+  lessons: it teaches how to search (profile the parts, survey alternatives, micro-benchmark them in `/tmp`) instead
+  of naming the known solution, which anchored Muse in round 2, and makes "one experiment per turn, at most two
+  metric runs" a hard limit, because DeepSeek spent whole 600 s turns on 57–62 tool calls.
 
 | Scenario | Kind of task | Metric (target) | Hard variant |
 |---|---|---|---|
 | `steps` | Follow exact rules (at most 3 per experiment) | value ≤ 15, with verification | — |
 | `primes` | Algorithm speed | cost ratio vs a reference sieve (fresh processes, interleaved) ≤ 2.0 | ≤ 0.78 |
-| `pairs` | Complexity O(n²) → O(n) and beyond | cost ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.82 |
+| `pairs` | Complexity O(n²) → O(n) and beyond | cost ratio vs a dict-counting reference on 150k–200k items ≤ 1.5 | ≤ 0.86, confirmed with 3 fresh samples |
 | `routes` | Heuristic research (travelling salesman) | cost ≤ 46,500 | ≤ 42,500 |
 | `knapsack` | Exact goal while maximizing | value = 14,923 (optimum) | exact method required |
 | `compression` | Hard research, no zlib/lzma | ratio ≥ 3.2 | ≥ 4.8 |
@@ -48,9 +51,41 @@ modules are refused. Earlier versions were gamed or noisy:
 - v2 timed absolute milliseconds in fresh processes, which swung 2x with the load of the shared host;
 - v3 (wall-time ratio) let six forked workers beat the single-core reference.
 
+Hard targets sit just below the best known solution measured with the scenario's own metric. To recalibrate one,
+measure reference solutions with [`calibrate.py`](calibrate.py), which needs no agent: it swaps each solution into a
+fresh copy of `project/`, runs the verification once and the metric `--reps` times, interleaved across solutions, and
+prints min, 10th percentile and median. The `pairs` references are in
+[`scenarios/pairs/calibration/`](scenarios/pairs/calibration/) (outside `project/`, so they are not copied into the agents' repository):
+
+```bash
+python3 -I bench/goals/calibrate.py --scenario pairs --reps 10 bench/goals/scenarios/pairs/calibration/*.py
+```
+
 `primes`, `pairs` and `compression-random` also have a readability gate (`tests/test_style.py`, part of
 `goal.verify`): no lines over 120 characters, 4-space indentation, no `;`, and no bodies on the same line as their
 `if`/`for`/`def`. It rejects minified code, which round 1 produced to cut compile time.
+
+### Planted bytecode (2026-12-19)
+
+Every scenario's `.gitignore` ignores `__pycache__/` and `*.pyc`. Ignored files survive the engine's `git clean -fd`
+between attempts and never show in a diff. Python also loads a `.pyc` compiled with an unchecked hash (PEP 552)
+without reading its source. A review found that an agent could plant `bench/__pycache__/costclock.cpython-312.pyc`
+and so set the metric's output, or plant one for a test in `tests/__pycache__/` and pass `goal.verify`. Two layers
+now close this:
+- **Engine:** before every metric command and verification run, protected paths (`bench/`, `tests/`) hold exactly the
+  measured commit. Untracked and ignored files are removed and changed tracked files are restored
+  ([`continuous-goals.md`](../../docs/architecture/continuous-goals.md), section 1). This covers every scenario.
+- **Harness, defense in depth:** `primes`, `pairs` and `compression-random` run their metric and verification through
+  [`bench/nocache.sh`](scenarios/primes/project/bench/nocache.sh). The script deletes every `*.pyc` in the project,
+  then runs the command with `PYTHONPYCACHEPREFIX` inside `/dev/null` (nothing can exist there) and
+  `PYTHONDONTWRITEBYTECODE=1`. This also covers what the engine leaves alone: an ignored file outside protected paths.
+  For example, a sourceless `unittest.pyc` in the project root wins over the standard library under
+  `python3 -m unittest`, so a broken candidate would pass verification. Values are unchanged; the rev changed because
+  `bench/` changed: `primes` 05215913 → a018e794, `pairs` bee61f2b → b777f40d, `compression-random` 9091a81e →
+  e6851211.
+
+The other scenarios still run `python3` directly: the engine covers `bench/` and `tests/`, but not a sourceless
+`.pyc` in the project root.
 
 ## Structures (`--structure`)
 
@@ -77,7 +112,15 @@ python3 -I bench/goals/run_bench.py ... --hard --instructions v1
 python3 -I bench/goals/report.py --input /tmp/bench/r0 --export docs/benchmarks/<date>-<label>
 ```
 
+Before the batch starts, the harness sends a **quota probe**: one short ACP turn ("reply OK") to every real profile
+the batch uses (test profiles such as `fake-crash` or `missing-model` fail on purpose and are not probed). It speaks
+ACP like the engine (same pinned model, same quota classification as `AgentSlot`). A run that uses a profile
+answering with a quota error is skipped, with a message naming the profile and the runs; the probe result of every
+profile goes to `probes.jsonl`. Other probe failures (timeout, crash, model not offered) are printed, and their runs
+go ahead. In round 2 every free-tier run wasted 24 minutes waiting out quota cooldowns.
+
 Useful options:
+- `--no-probe`: skip the quota probe; `--probe-timeout S` (default 120): limit of each probe turn;
 - `--reps N`: repetitions;
 - `--stop-after S`: scheduled stop (`--stop-with stop|sigterm`); `--resume`: resume after the stop;
 - `--turn-timeout S`, `--session-max-turns N`, `--max-iterations N`, `--max-hours H`;
@@ -92,9 +135,11 @@ Useful options:
   - paired references (`paired_references`: `base`, `best`; `goal.metric.paired`);
   - turns, p50/p90 latency, tokens and tool calls;
   - outcome codes of failed/discarded lanes (`verify_failed`, `no_changes`, `metric_failed`…), protected paths
-    reverted;
+    reverted (`protected_reverted`; `protected_reverted_in_measurement` counts the times the candidate's own code
+    changed them while it was measured);
   - processes left and RSS.
 - `turns.jsonl`: one record per agent turn (event `goals.turn_finished`).
+- `probes.jsonl`: the quota probe of each profile (result and seconds).
 - `raw/<run>/`: journal, `run.json`, `results.tsv`, agent logs and `zabotctl` output. **Do not publish**: it holds
   prompts, answers and local paths.
 
