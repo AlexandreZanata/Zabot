@@ -496,7 +496,8 @@ def test_paired_measurement_ignores_lucky_inputs():
         t = c.trace_dir
         noisy = (f"n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
                  f"if [ \"$n\" = 3 ]; then echo \"$ZABOT_GOAL_SEED\" > {t}/easy-seed; fi; "
-                 f"v=$(cat value.txt); if [ \"$ZABOT_GOAL_SEED\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
+                 f"v=$(cat value.txt); "
+                 f"if [ \"$ZABOT_GOAL_SEED\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
                  f"echo \"$n $ZABOT_GOAL_SEED $v\" >> {t}/runs; echo value=$v")
         c.spec(goal={"description": "Reduzir value.txt.",
                      "metric": dict({"command": noisy, "pattern": "value=(-?[0-9.]+)", "direction": "minimize",
@@ -546,24 +547,28 @@ def test_paired_measurement_ignores_lucky_inputs():
                            f"depois da confirmação): {seen}")
     by_call = {n: seed for n, seed, _v in seen}
     # the reference runs (5, 6 and 9, 10) reuse the candidate's seeds (3, 4 and 7, 8), in order
-    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]] == refs[0]["seeds"], f"sementes da 1ª referência: {seen}")
-    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]] == refs[1]["seeds"], f"sementes da 2ª referência: {seen}")
+    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]] == refs[0]["seeds"],
+          f"sementes da 1ª referência: {seen}")
+    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]] == refs[1]["seeds"],
+          f"sementes da 2ª referência: {seen}")
     fresh = [by_call[n] for n in (1, 2, 3, 4, 7, 8, 11)]
     check(len(set(fresh)) == len(fresh), f"medições que não são referência deviam ter sementes novas: {seen}")
-    conf = [(x["metric"], x["confirm_metric"], x["confirmed"]) for x in (e["payload"] for e in c.events("goals.goal_confirmation"))]
+    conf = [(e["payload"]["metric"], e["payload"]["confirm_metric"], e["payload"]["confirmed"])
+            for e in c.events("goals.goal_confirmation")]
     check(conf == [(17, 17, True)], f"confirmação: {conf}")
     logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
     check("lane-1-metric-ref.log" in logs and "lane-1-metric-ref-2.log" in logs, f"logs da referência: {logs}")
     reasons = [h.get("reason", "") for h in st["history"] if h.get("status") == "discarded"]
-    check(any("nas mesmas entradas" in r for r in reasons), f"o histórico devia explicar a comparação pareada: {reasons}")
+    check(any("nas mesmas entradas" in r for r in reasons),
+          f"o histórico devia explicar a comparação pareada: {reasons}")
     prompts = [t for t in c.traces() if t["event"] == "prompt"]
     check(prompts and all(t.get("paired_note") for t in prompts), "os agentes deviam saber que a medição é pareada")
     check_attempts_closed(c)
 
 
 def test_paired_measurement_with_async_lanes():
-    # ADR-0012 + ADR-0013: a candidate whose base is no longer the best is compared with the current best measured on the
-    # candidate's own seeds, while its proposal is held. Same lanes as test_async_lanes_fast_lane_does_not_wait.
+    # ADR-0012 + ADR-0013: a candidate whose base is no longer the best is compared with the current best measured on
+    # the candidate's own seeds, while its proposal is held. Same lanes as test_async_lanes_fast_lane_does_not_wait.
     c = Ctx("pareamento-faixas")
     c.init_repo(20)
     c.spec(
