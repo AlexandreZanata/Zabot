@@ -403,6 +403,9 @@ class Run:
             "rep": self.rep, "at": dt.datetime.now().isoformat(timespec="seconds"),
             "status": state.get("status"), "exit_code": code, "stop_reason": state.get("stop_reason", ""),
             "wall_s": round(wall, 1), "iterations": state.get("iteration"),
+            "attempts": state.get("stats", {}).get("attempts"),
+            "kept_via": {v: sum(1 for e in ev("candidate_kept") if e["payload"].get("via") == v)
+                         for v in ("direct", "rebased", "replaced")},
             "kept": state.get("stats", {}).get("kept"), "discarded": state.get("stats", {}).get("discarded"),
             "failed_lanes": state.get("stats", {}).get("failed_lanes"),
             "baseline": base[0]["payload"].get("metric") if base else None,

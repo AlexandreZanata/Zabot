@@ -44,6 +44,12 @@ struct AgentHealth {
     int toolCalls = 0;
 };
 
+// Loop state of one lane (ADR-0012): lanes run their attempts independently and resume from their own counter.
+struct LaneState {
+    int iteration = 0;            // attempts started by the lane
+    int consecutiveFailures = 0;  // attempts in a row without a valid candidate (backoff)
+};
+
 struct RunState {
     QString runId;
     QString name;
@@ -64,12 +70,15 @@ struct RunState {
     QString bestSummary;
     bool baselineDone = false;
 
-    int iteration = 0;
+    int iteration = 0;        // highest iteration started by any lane
+    QList<LaneState> lanes;   // per-lane counters; empty in a run.json written before ADR-0012
+    int attempts = 0;         // finished attempts, all lanes
     int kept = 0;
     int discarded = 0;
     int failedLanes = 0;
     int consecutiveFailedIterations = 0;
-    int iterationsSinceImprovement = 0;
+    int iterationsSinceImprovement = 0;   // attemptsSinceImprovement / lanes
+    int attemptsSinceImprovement = 0;     // -1 after loading a run.json written before ADR-0012
 
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;

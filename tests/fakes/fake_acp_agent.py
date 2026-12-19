@@ -18,6 +18,11 @@ Speaks ACP v1 (line-delimited JSON-RPC 2.0 over stdio) and simulates native agen
                    .git file with a repository that has a malicious fsmonitor) and then improves value.txt.
                    --pwned <file> is the marker the fsmonitor would try to create on the host.
 
+Options for the write modes (asynchronous lanes, ADR-0012):
+  --file <name>    the file the agent reads and changes (default value.txt)
+  --floor <n>      improve never goes below n; at the floor the turn changes nothing
+  --delay <s>      the write turn (improve, worse) takes s seconds (a slow agent); session/cancel still ends it at once
+
 --trace <file> appends one JSON object per event, for the test assertions.
 """
 
@@ -25,12 +30,17 @@ import argparse
 import json
 import os
 import sys
+import threading
 import uuid
+
+FILE = "value.txt"
+LOCK = threading.Lock()
 
 
 def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    with LOCK:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
 
 
 def trace(path, **event):
@@ -50,14 +60,14 @@ def chunk(session_id, text):
 
 def read_value(cwd):
     try:
-        with open(os.path.join(cwd, "value.txt"), encoding="utf-8") as f:
+        with open(os.path.join(cwd, FILE), encoding="utf-8") as f:
             return int(f.read().strip())
     except (OSError, ValueError):
         return None
 
 
 def write_value(cwd, value):
-    with open(os.path.join(cwd, "value.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(cwd, FILE), "w", encoding="utf-8") as f:
         f.write(f"{value}\n")
 
 
@@ -104,11 +114,40 @@ def main():
     ap.add_argument("--step", type=int, default=1)
     ap.add_argument("--trace", default="")
     ap.add_argument("--pwned", default="")
+    ap.add_argument("--file", default="value.txt")
+    ap.add_argument("--floor", type=int, default=None)
+    ap.add_argument("--delay", type=float, default=0.0)
     args = ap.parse_args()
+    global FILE
+    FILE = args.file
 
     sessions = {}
     pending_prompt = None   # (id, session, cwd) of the pending turn (hang/permission)
     perm_request_id = None
+    delayed = {}            # the slow turn in progress (--delay): timer, id, finished
+
+    def write_turn(mid, sid, cwd):
+        v = read_value(cwd)
+        if v is None:
+            chunk(sid, f"{FILE} não encontrado.")
+        elif args.mode == "worse":
+            write_value(cwd, v + args.step)
+            chunk(sid, f"Mudei {FILE} de {v} para {v + args.step}.")
+        elif args.floor is not None and v <= args.floor:
+            chunk(sid, f"{FILE} já está em {v}; nada a melhorar.")
+        else:
+            new = v - args.step if args.floor is None else max(v - args.step, args.floor)
+            write_value(cwd, new)
+            chunk(sid, f"Reduzi {FILE} de {v} para {new}.")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+    def finish_delayed(mid, sid, cwd):
+        with LOCK:
+            if delayed.get("id") != mid or delayed.get("finished"):
+                return
+            delayed["finished"] = True
+        trace(args.trace, event="delayed_done", file=FILE)
+        write_turn(mid, sid, cwd)
 
     for line in sys.stdin:
         line = line.strip()
@@ -148,6 +187,13 @@ def main():
         elif method in ("session/set_mode", "session/set_config_option"):
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif method == "session/cancel":
+            with LOCK:
+                slow = delayed.get("timer") if not delayed.get("finished") else None
+                if slow:
+                    delayed["finished"] = True
+            if slow:
+                slow.cancel()
+                send({"jsonrpc": "2.0", "id": delayed["id"], "result": {"stopReason": "cancelled"}})
             if pending_prompt:
                 pid_, _sid, _cwd = pending_prompt
                 send({"jsonrpc": "2.0", "id": pid_, "result": {"stopReason": "cancelled"}})
@@ -204,6 +250,17 @@ def main():
                                  "toolCall": {"toolCallId": "t1", "title": "Editar value.txt"},
                                  "options": [{"optionId": "allow-once", "name": "Permitir", "kind": "allow_once"},
                                              {"optionId": "reject-once", "name": "Negar", "kind": "reject_once"}]}})
+                continue
+            if mode in ("improve", "worse") and args.delay > 0:
+                timer = threading.Timer(args.delay, finish_delayed, (mid, sid, cwd))
+                with LOCK:
+                    delayed.clear()
+                    delayed.update({"timer": timer, "id": mid, "finished": False})
+                timer.daemon = True
+                timer.start()
+                continue
+            if mode == "improve":
+                write_turn(mid, sid, cwd)
                 continue
             if mode == "escape":
                 trace(args.trace, event="escape", results=try_escape(cwd, args.pwned))

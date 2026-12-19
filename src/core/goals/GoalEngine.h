@@ -54,6 +54,9 @@ signals:
     void finished(int exitCode);
 
 private:
+    using Alive = std::function<bool()>;
+    using MetricDone = std::function<void(std::optional<double>, QString)>;
+
     struct NodeRun {
         enum class St { Pending, Running, Done, Failed } st = St::Pending;
         QString output;
@@ -63,38 +66,61 @@ private:
         bool timedOut = false;  // a writing turn of this node hit its time limit (partial work may be salvaged)
         QSet<QString> tried;
     };
+    // A lane is an independent loop of attempts (ADR-0012): reset to best → graph → commit → measure → propose.
     struct Lane {
         int index = 0;
         QString dir;     // worktree root
         QString cwd;     // project directory inside the worktree
+        // loop state (kept across attempts)
+        int iteration = 0;            // attempts started by this lane; (iteration, lane) identifies an attempt
+        int consecutiveFailures = 0;  // attempts in a row without a valid candidate (backoff)
+        quint64 gen = 0;              // attempt generation: callbacks of an older attempt are ignored
+        bool active = false;          // an attempt is in progress (graph, measurement or proposal)
+        bool capped = false;          // loop.max_iterations reached
+        // current attempt
+        QString base;                       // best commit the attempt started from
+        std::optional<double> baseMetric;   // best metric when the attempt started
         QVector<NodeRun> nodes;
         bool failed = false;
         QString failReason;
         QString failKind;  // stable reason code (see events.yaml: goals.lane_failed.kind)
-        bool finished = false;
+        bool settled = false;  // laneDone already ran for this attempt
         int running = 0;
-        bool changed = false;
         QString commit;
         std::optional<double> metric;
         bool verified = false;
+        bool verifyFailed = false;  // goal.verify ran on the candidate's own tree (built on an older best) and failed
         QString summary;
         QStringList agentsUsed;
+        QString measureTag;  // suffix of the measurement logs ("" or "-rebase<n>")
+        // the candidate replayed onto a newer best (three-way merge), measured again
+        QString rebasedCommit;
+        QString rebasedBase;
+        std::optional<double> rebasedMetric;
+        bool rebasedVerified = false;
+        bool rebasedVerifyFailed = false;
+        int rebases = 0;
+        bool rebaseConflict = false;
     };
+    enum class Outcome { Kept, Discarded, Failed };
 
     // setup
     void prepare();
     void ensureWorktrees(int lane, std::function<void(bool, QString)> done);
-    void resetLane(int lane, std::function<void(bool, QString)> done);
+    void resetLane(int lane, const QString &commit, std::function<void(bool, QString)> done);
+    void initLanes();
     void runBaseline();
 
-    // iteration
-    void startIteration();
+    // lane loop
+    void startLanes();
+    void startAttempt(int lane);
+    void scheduleLane(int lane, int delayS, const QString &why);
     void scheduleNodes(int lane);
     void startAgentNode(int lane, int node);
     void onAgentTurn(quint64 gen, int lane, int node, const TurnResult &r);
     bool salvageNode(int lane, int node);
     void retryOrFailNode(int lane, int node, const TurnResult &r);
-    void reportStall(int iteration);
+    void reportStall(int lane);
     void startCommandNode(int lane, int node);
     void finalizeLane(int lane);
     void commitLane(int lane, std::function<void()> next);
@@ -102,16 +128,30 @@ private:
     void verifyLane(int lane, std::function<void()> next);
     void failLane(int lane, const QString &kind, const QString &reason);
     void laneDone(int lane);
-    void concludeIteration();
-    void scheduleNext(int delayS, const QString &why);
+    void finishAttempt(int lane, Outcome outcome);
+    void recordHistory(const Lane &l, const QString &status, const QString &reason, const QString &commit,
+                       const std::optional<double> &metric);
+    bool anyActive() const;
+    void finishIfIdle();
+
+    // proposals (serialized; compare-and-swap on best)
+    void queueProposal(int lane);
+    void pumpProposals();
+    void releaseProposal(int lane);
+    void propose(int lane);
+    void rebaseCandidate(int lane);
+    void keepCandidate(int lane, const QString &commit, const std::optional<double> &metric, bool verified,
+                       const QString &via);
+    void discardCandidate(int lane, const QString &kind, const QString &reason);
 
     // measurement
-    void measure(int lane, const QString &laneDir, const QString &cwd, const QString &candidateCommit,
-                 std::function<void(std::optional<double>, QString)> done);
-    void measureOnce(int lane, const QString &laneDir, const QString &cwd, const QString &candidateCommit, int sample,
-                 std::function<void(std::optional<double>, QString)> done);
-    void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried,
-               std::function<void(std::optional<double>, QString)> done);
+    void measure(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                 const QString &candidateCommit, Alive alive, MetricDone done);
+    void measureOnce(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                     const QString &candidateCommit, int sample, Alive alive, MetricDone done);
+    void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
+               MetricDone done);
+    void verifyCandidate(int lane, Alive alive, std::function<void(bool verified, QString error)> done);
 
     // agents
     QString pickProfile(const QString &role, int lane, const QSet<QString> &exclude) const;
@@ -135,9 +175,15 @@ private:
     QString monitorPrompt() const;
 
     // utilities
+    bool beats(double candidate, const std::optional<double> &reference) const;
     bool improves(double candidate) const;
+    bool qualifies(const std::optional<double> &metric, bool verified) const;
+    bool better(double a, double b) const;
     bool goalReached() const;
     QString fmtMetric(const std::optional<double> &m) const;
+    int laneIteration(int lane) const;
+    QString laneLog(int lane, const QString &what) const;
+    Alive laneAlive(int lane) const;
     QProcessEnvironment commandEnv(int lane) const;
     SandboxPolicy agentSandbox(const AgentProfile &profile, const QString &cwd) const;
     ProcessTask *shell(const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
@@ -147,6 +193,7 @@ private:
     void persist();
     void event(const QString &type, const QJsonObject &payload);
     void say(const QString &line);
+    void beginShutdown(const QString &status, const QString &reason);
     void finishRun(const QString &status, const QString &reason);
     void onControlChanged();
 
@@ -157,16 +204,17 @@ private:
     std::unique_ptr<RunStore> m_store;
     std::unique_ptr<QLockFile> m_lock;
     QFileSystemWatcher m_watcher;
-    QTimer m_waitTimer;
     QTimer m_monitorTimer;
     QTimer m_deadlineTimer;
     QTimer m_forceStopTimer;
-    std::function<void()> m_waitAction;
 
-    QVector<Lane> m_lanes;
-    QHash<int, QByteArray> m_laneGitLink;  // expected contents of each worktree's .git file
-    quint64 m_gen = 0;
-    bool m_inIteration = false;
+    QVector<Lane> m_lanes;              // created once (initLanes); never resized afterwards
+    QVector<QTimer *> m_laneTimers;     // per-lane wait before the next attempt (pause, backoff, cooldown)
+    QList<int> m_proposals;             // lanes with a measured candidate, in arrival order
+    int m_proposing = -1;               // lane whose proposal is being decided (-1 = none)
+    bool m_rebaseUnavailable = false;   // git without merge-tree --merge-base (< 2.40)
+    quint64 m_gen = 0;                  // baseline generation
+    bool m_baselineRunning = false;
     bool m_preparing = false;
 
     QHash<QString, AgentSlot *> m_slots;

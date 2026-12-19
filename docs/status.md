@@ -219,10 +219,13 @@
 ## Continuous goal — `zabotctl goal` (2026-12-18)
 
 - **Engine:** `src/core/goals/` (`zabotgoals` library, QtCore only) and the `src/tools/zabotctl/` CLI. They follow ADR-0010; guide in [`architecture/continuous-goals.md`](architecture/continuous-goals.md).
+- **Asynchronous lanes (2026-12-19, ADR-0012, proposed):** each lane proposes its candidate to `best` as soon as it is
+  measured and starts its next attempt; candidates from an older best are replayed onto the new best and measured
+  again, or kept with their measured tree when they conflict but are still better.
 - **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
 - **CI (2026-12-19):** [`.github/workflows/goals.yml`](../.github/workflows/goals.yml) builds the engine and `zabotctl` with `-Werror` on `src/core/goals` and `src/tools`, runs `tst_goalspec` and `test_goal_loop.py`, and runs `tools/check_docs.py`, on every PR and push to `main`.
 - **`tst_goalspec`:** 9/9 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values).
-- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 16 scenarios pass:
+- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 19 scenarios pass:
   - goal reached with 2 lanes, graph and monitor;
   - rotation after a crash and quota exhaustion;
   - protected paths;
@@ -237,10 +240,17 @@
   - binary files rejected by default;
   - metric samples aggregated (median, min);
   - CLI guards, including refusal of the 0.6.x directory;
-  - validation of the example by `zabotctl` and JSON Schema.
+  - validation of the example by `zabotctl` and JSON Schema;
+  - asynchronous lanes: a fast lane keeps several improvements while a slow lane works on its first attempt; the slow
+    candidate is kept as `replaced` (conflict, still better) or discarded as `rebase_conflict`;
+  - asynchronous lanes on different files: the slow candidate is rebased onto the moved best, measured and verified
+    again, and `best` holds both changes;
+  - per-lane iteration counters through stop and resume (also from a `run.json` without `lanes`), with every attempt
+    closed in the journal.
 - **Real native agents:** 149 benchmark runs with OpenCode 2.5.1 over ACP (two OpenCode Go models and four free
   models), with the sandbox on. Method, results and lessons: [`benchmarks/`](benchmarks/README.md).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
-  - runs longer than one hour (the longest soak was 45 minutes).
+  - runs longer than one hour (the longest soak was 45 minutes);
+  - asynchronous lanes with real agents (no new benchmark round yet; the fake agent covers the behaviour).

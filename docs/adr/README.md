@@ -15,5 +15,6 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0009](0009-mcp-gateway-in-core.md) | MCP gateway in the core | accepted | 2026-12-18 |
 | [0010](0010-continuous-goals.md) | Continuous goal: autonomous loop driven by an instruction file | accepted | 2026-12-18 |
 | [0011](0011-english-documentation.md) | English documentation; product UI stays PT-BR | accepted | 2026-12-18 |
+| [0012](0012-asynchronous-goal-lanes.md) | Asynchronous lanes in the continuous-goal engine (amends ADR-0010, item 3) | proposed | 2026-12-19 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.

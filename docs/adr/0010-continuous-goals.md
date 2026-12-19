@@ -9,6 +9,9 @@ supersedes: null
 
 # ADR-0010 — Continuous goal: autonomous loop driven by an instructions file
 
+> Item 3 (iteration and selection) and the backoff of item 5 are amended by
+> [ADR-0012](0012-asynchronous-goal-lanes.md): lanes run asynchronously and propose to `best` one by one.
+
 ## Context
 - The product owner asked for autonomous research as the **first agent model**. It generalizes to **any goal**:
   - the developer writes an **instructions file** and a verifiable goal;

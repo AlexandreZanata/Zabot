@@ -24,6 +24,8 @@ void sequence(QObject *context, const QString &cwd, const QList<QStringList> &st
 
 // Commit arguments with the engine's fixed identity (internal commits on zabot/goal/*).
 QStringList commitArgs(const QString &message);
+// commit-tree arguments with the same identity: a commit of <tree> on top of <parent>, without touching a worktree.
+QStringList commitTreeArgs(const QString &tree, const QString &parent, const QString &message);
 
 QStringList splitZ(const QByteArray &output);
 

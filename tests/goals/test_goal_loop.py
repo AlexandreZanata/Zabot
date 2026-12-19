@@ -51,9 +51,11 @@ class Ctx:
         return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True,
                               capture_output=True, text=True).stdout
 
-    def init_repo(self, value=20):
+    def init_repo(self, value=20, files=None, bench='#!/bin/sh\necho "value=$(cat value.txt)"\n'):
         self.write("value.txt", f"{value}\n")
-        self.write("bench.sh", '#!/bin/sh\necho "value=$(cat value.txt)"\n')
+        for rel, text in (files or {}).items():
+            self.write(rel, text)
+        self.write("bench.sh", bench)
         os.chmod(os.path.join(self.repo, "bench.sh"), 0o755)
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "teste")
@@ -69,9 +71,15 @@ class Ctx:
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def agent(self, mode, step=1, agent="fake"):
-        return {"agent": agent, "command": sys.executable,
-                "args": ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]}
+    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None):
+        args = ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]
+        if delay:
+            args += ["--delay", str(delay)]
+        if floor is not None:
+            args += ["--floor", str(floor)]
+        if file:
+            args += ["--file", file]
+        return {"agent": agent, "command": sys.executable, "args": args}
 
     def spec(self, **over):
         s = {
@@ -134,6 +142,27 @@ class Ctx:
     def best_file(self, rel, run_id="r1"):
         ref = self.state(run_id)["best_ref"]
         return self.git("show", f"{ref}:{rel}")
+
+
+def lane_events(c, type_, lane, run_id="r1"):
+    return [e for e in c.events(type_, run_id) if e["payload"].get("lane") == lane]
+
+
+def check_attempts_closed(c, run_id="r1"):
+    # Journal consistency: every attempt that started also finished, exactly once (ADR-0012).
+    started = [(e["payload"]["lane"], e["payload"]["iteration"]) for e in c.events("goals.iteration_started", run_id)]
+    finished = [(e["payload"]["lane"], e["payload"]["iteration"]) for e in c.events("goals.iteration_finished", run_id)]
+    check(len(started) == len(set(started)), f"tentativa iniciada duas vezes: {started}")
+    check(sorted(started) == sorted(finished), f"tentativas abertas no diário: {sorted(set(started) - set(finished))}")
+
+
+def check_best_is_linear(c, run_id="r1"):
+    # Every kept commit is in best's history and sits on the best it replaced: best is a linear chain.
+    best = c.state(run_id)["best_ref"]
+    for e in c.events("goals.candidate_kept", run_id):
+        commit, prev = e["payload"]["commit"], e["payload"]["previous_commit"]
+        c.git("merge-base", "--is-ancestor", commit, best)
+        check(c.git("rev-parse", commit + "^").strip() == prev, f"{commit[:12]} não descende do melhor anterior {prev[:12]}")
 
 
 def check(cond, msg):
@@ -544,6 +573,146 @@ def test_broken_baseline_metric_fails_fast():
     c.run_goal("r2", expect=4)  # with an optional baseline the loop goes on (and here hits the declared limit)
     check(c.state("r2")["iteration"] == 2, "o loop não seguiu com a linha de base opcional")
     check([t for t in c.traces() if t["event"] == "prompt"], "com baseline opcional os agentes deviam trabalhar")
+
+
+def test_async_lanes_fast_lane_does_not_wait():
+    # ADR-0012: a slow lane does not hold the others. Lane 1 (fast) improves value.txt several times while lane 2
+    # (slow) works on its first attempt; lane 2's candidate then conflicts with the moved best (same line), but it is
+    # still better than everything kept meanwhile, so it is kept as "replaced". Lane 3 (slow, small step) also
+    # conflicts and is not better: discarded as rebase_conflict.
+    c = Ctx("assincrono")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 1}},
+        agents={"rapido": c.agent("improve", 1, floor=12), "lento": c.agent("improve", 19, delay=5),
+                "fraco": c.agent("improve", 2, delay=2.5)},
+        roles={"pesquisador": {"agents": ["rapido", "lento", "fraco"], "assign": "spread"}},
+        graph={"lanes": 3, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua value.txt."}]},
+        resilience={"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1},
+    )
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 1, f"estado {st['status']} melhor {st['best']}")
+    check(int(c.best_file("value.txt")) == 1, "value.txt no best")
+    seq_slow_done = lane_events(c, "goals.iteration_finished", 2)[0]["seq"]
+    fast_kept_before = [e for e in lane_events(c, "goals.candidate_kept", 1) if e["seq"] < seq_slow_done]
+    check(len(fast_kept_before) >= 3,
+          f"a faixa rápida devia melhorar o best várias vezes antes da lenta terminar: {len(fast_kept_before)}")
+    fast_iters_before = [e for e in lane_events(c, "goals.iteration_started", 1) if e["seq"] < seq_slow_done]
+    check(max(e["payload"]["iteration"] for e in fast_iters_before) >= 4, "a faixa rápida esperou pela lenta")
+    slow = lane_events(c, "goals.candidate_kept", 2)
+    check(len(slow) == 1 and slow[0]["payload"]["via"] == "replaced", f"candidato lento: {slow}")
+    base = lane_events(c, "goals.iteration_started", 2)[0]["payload"]["base_commit"]
+    check(slow[0]["payload"]["base_commit"] == base and slow[0]["payload"]["previous_commit"] != base,
+          "o melhor devia ter avançado durante a tentativa lenta")
+    weak = [e["payload"]["kind"] for e in lane_events(c, "goals.candidate_discarded", 3)]
+    check("rebase_conflict" in weak, f"candidato fraco e em conflito: {weak}")
+    check(lane_events(c, "goals.goal_met", 2), "a meta devia vir da faixa lenta")
+    check_best_is_linear(c)
+    check_attempts_closed(c)
+    lanes = st["lanes"]
+    check(len(lanes) == 3 and lanes[0]["iteration"] > lanes[1]["iteration"], f"contadores por faixa: {lanes}")
+    check(st["iteration"] == max(l["iteration"] for l in lanes), "iteration do run.json não é a mais alta das faixas")
+
+
+def test_async_lanes_rebase_and_remeasure():
+    # Lanes that change different files: the slow candidate is replayed onto the moved best (three-way merge),
+    # measured again and kept as "rebased", so best holds both lanes' changes. The verification needs value.txt ≤ 19,
+    # which only the fast lane provides: the slow candidate fails it on its own (older) tree, but its combination with
+    # the new best passes.
+    c = Ctx("rebase")
+    c.init_repo(20, files={"other.txt": "10\n"},
+                bench='#!/bin/sh\necho "value=$(( $(cat value.txt) + $(cat other.txt) ))"\n')
+    c.spec(
+        goal={"description": "Reduzir value.txt + other.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 15},
+              "verify": {"command": "test $(cat value.txt) -le 19 && test $(cat other.txt) -ge 0 && echo verificado"}},
+        agents={"rapido": c.agent("improve", 1, floor=15), "lento": c.agent("improve", 10, delay=4, file="other.txt")},
+        roles={"pesquisador": {"agents": ["rapido", "lento"], "assign": "spread"}},
+        graph={"lanes": 2, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua a soma."}]},
+        resilience={"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1},
+    )
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 15, f"estado {st['status']} melhor {st['best']}")
+    check(int(c.best_file("value.txt")) == 15 and int(c.best_file("other.txt")) == 0, "best sem as duas mudanças")
+    rebased = lane_events(c, "goals.candidate_rebased", 2)
+    check(rebased, "o candidato lento não foi combinado com o melhor")
+    slow = lane_events(c, "goals.candidate_kept", 2)
+    check(len(slow) == 1 and slow[0]["payload"]["via"] == "rebased", f"candidato lento: {slow}")
+    check(slow[0]["payload"]["commit"] == rebased[-1]["payload"]["commit"], "o commit mantido não é o combinado")
+    check(not lane_events(c, "goals.lane_failed", 2), "o candidato lento falhou na verificação sem tentar a combinação")
+    first = lane_events(c, "goals.iteration_finished", 2)[0]["seq"]
+    check(len([e for e in lane_events(c, "goals.candidate_kept", 1) if e["seq"] < first]) >= 3,
+          "a faixa rápida devia melhorar o best várias vezes antes da lenta terminar")
+    # the combination was measured again (its own metric log) and verified
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check(any(n.startswith("lane-2-metric-rebase") for n in logs), f"sem medição da combinação: {logs}")
+    check(any(n.startswith("lane-2-verify-rebase") for n in logs), f"sem verificação da combinação: {logs}")
+    check_best_is_linear(c)
+    check_attempts_closed(c)
+
+
+def test_async_lanes_stop_and_resume():
+    # Per-lane counters survive stop/resume; every attempt that started is closed in the journal; a run.json
+    # written before ADR-0012 (no "lanes") resumes every lane from "iteration".
+    c = Ctx("retomar-faixas")
+    c.init_repo(20)
+    c.spec(agents={"rapido": c.agent("worse", 1), "lento": c.agent("worse", 1, delay=1.5)},
+           roles={"pesquisador": {"agents": ["rapido", "lento"], "assign": "spread"}},
+           graph={"lanes": 2, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Mude value.txt."}]})
+
+    def run_until(cmd, pred, what):
+        proc = subprocess.Popen([ZABOTCTL, "goal", *cmd, "--accept-unsandboxed"], env=c.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            wait_for(pred, 60, what)
+            c.ctl("stop", "r1", "--reason", "teste", check=0)
+            code = proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        check(code == 3, f"{what}: código {code}")
+
+    def lane_iters():
+        return {k: max([e["payload"]["iteration"] for e in lane_events(c, "goals.iteration_started", k)] or [0])
+                for k in (1, 2)}
+
+    run_until(["run", c.spec_path, "--run-id", "r1"], lambda: lane_iters()[1] >= 5 and lane_iters()[2] >= 2,
+              "faixa 1 na iteração 5 e faixa 2 na 2")
+    st = c.state()
+    saved = [l["iteration"] for l in st["lanes"]]
+    check(saved[0] > saved[1] and st["iteration"] == saved[0], f"contadores salvos: {st['lanes']} / {st['iteration']}")
+    check(st["stats"]["attempts"] == len(c.events("goals.iteration_finished")), "stats.attempts")
+    check_attempts_closed(c)
+
+    n = len(c.journal())
+    run_until(["resume", "r1"], lambda: all(lane_events(c, "goals.iteration_started", k)[-1]["seq"] > n for k in (1, 2)),
+              "as duas faixas retomadas")
+    after = [e for e in c.journal()[n:] if e["type"] == "goals.iteration_started"]
+    for k in (1, 2):
+        first = [e["payload"]["iteration"] for e in after if e["payload"]["lane"] == k][0]
+        check(first == saved[k - 1] + 1, f"faixa {k} retomou na iteração {first}, esperado {saved[k - 1] + 1}")
+    check_attempts_closed(c)
+
+    # run.json from before ADR-0012: no per-lane state, so every lane resumes after the run's iteration
+    path = os.path.join(c.run_dir(), "run.json")
+    with open(path, encoding="utf-8") as f:
+        old = json.load(f)
+    old.pop("lanes", None)
+    for k in ("attempts", "attempts_since_improvement"):
+        old["stats"].pop(k, None)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+    n = len(c.journal())
+    run_until(["resume", "r1"], lambda: all(lane_events(c, "goals.iteration_started", k)[-1]["seq"] > n for k in (1, 2)),
+              "retomada de um run.json antigo")
+    after = [e for e in c.journal()[n:] if e["type"] == "goals.iteration_started"]
+    for k in (1, 2):
+        first = [e["payload"]["iteration"] for e in after if e["payload"]["lane"] == k][0]
+        check(first == old["iteration"] + 1, f"faixa {k} (run.json antigo) retomou em {first}, esperado {old['iteration'] + 1}")
+    check_attempts_closed(c)
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
