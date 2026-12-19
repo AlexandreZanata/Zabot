@@ -168,6 +168,13 @@
               "type": "integer",
               "minimum": 1,
               "default": 1800
+            },
+            "repair_turns": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3,
+              "default": 0,
+              "description": "0 = off. Otherwise a candidate that improves the metric but fails this command on the current best gets up to this many repair turns: the agent of the last writing agent node sees the command's output and fixes the candidate, which is then committed, measured and verified again from scratch (ADR-0014). Needs a writing agent node."
             }
           }
         }

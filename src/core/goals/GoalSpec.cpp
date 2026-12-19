@@ -309,10 +309,11 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
 
     if (goal.contains("verify")) {
         const QJsonObject v = r.object(goal, "verify", "goal", false);
-        r.unknownKeys(v, { "command", "timeout_s" }, QStringLiteral("goal.verify"));
+        r.unknownKeys(v, { "command", "timeout_s", "repair_turns" }, QStringLiteral("goal.verify"));
         VerifySpec vs;
         vs.command = r.str(v, "command", "goal.verify", true);
         vs.timeoutS = r.integer(v, "timeout_s", "goal.verify", 1800, 1, 7 * 24 * 3600);
+        vs.repairTurns = r.integer(v, "repair_turns", "goal.verify", 0, 0, 3);
         spec.verify = vs;
     }
 
@@ -528,6 +529,15 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
                 }
             }
         }
+    }
+
+    // goal.verify.repair_turns (ADR-0014): the repair goes to the agent of a writing agent node.
+    if (spec.verify && spec.verify->repairTurns > 0) {
+        bool writer = false;
+        for (const NodeSpec &n : std::as_const(spec.nodes))
+            writer = writer || (n.type == NodeType::Agent && n.access == NodeAccess::Write && !n.role.isEmpty());
+        if (!writer)
+            r.error(QStringLiteral("goal.verify.repair_turns exige uma etapa de agente com escrita (access \"write\")."));
     }
 
     // --- loop ---

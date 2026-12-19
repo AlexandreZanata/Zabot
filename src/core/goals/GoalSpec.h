@@ -86,6 +86,7 @@ struct MetricSpec {
 struct VerifySpec {
     QString command;
     int timeoutS = 1800;
+    int repairTurns = 0;  // agent turns that may repair a candidate that improves but fails verification (ADR-0014)
 };
 
 struct GoalSpec {

@@ -16,9 +16,20 @@ Speaks ACP v1 (line-delimited JSON-RPC 2.0 over stdio) and simulates native agen
   --mode permission  asks for permission (session/request_permission) before changing value.txt
   --mode install   copies --source over --file in the working directory (an adversarial candidate, e.g. the
                    seed probe of ADR-0013)
+  --mode improve-break  decreases value.txt but also writes quebrado.txt, which the tests' goal.verify rejects; in
+                   a repair turn (ADR-0014: the prompt carries the verification's output) it does what --repair says
   --mode escape    tries to escape the sandbox (home, main checkout, the repository's .git, replacing the worktree's
                    .git file with a repository that has a malicious fsmonitor) and then improves value.txt.
                    --pwned <file> is the marker the fsmonitor would try to create on the host.
+
+Options for improve-break (repair turns, ADR-0014):
+  --repair fix     the repair removes quebrado.txt (default)
+  --repair none    the repair changes nothing
+  --repair revert  the repair removes quebrado.txt, gives up the improvement and writes nota.txt
+  --repair touch   the repair writes nota-<n>.txt and leaves quebrado.txt (verification still fails)
+  --repair cheat   the repair rewrites verifica.sh (a protected path in the tests) to always pass
+  --repair hang    the repair removes quebrado.txt and never finishes (until cancelled)
+  --hang-first     the normal turn writes its change and then never finishes (salvaged on timeout)
 
 Options for the write modes (asynchronous lanes, ADR-0012):
   --file <name>    the file the agent reads and changes (default value.txt)
@@ -126,6 +137,8 @@ def main():
     ap.add_argument("--source", default="")
     ap.add_argument("--plant", action="append", default=[])
     ap.add_argument("--probe", action="append", default=[])
+    ap.add_argument("--repair", default="fix", choices=["fix", "none", "revert", "touch", "cheat", "hang"])
+    ap.add_argument("--hang-first", action="store_true")
     args = ap.parse_args()
     global FILE
     FILE = args.file
@@ -213,7 +226,9 @@ def main():
             cwd = sessions.get(sid, os.getcwd())
             text = "".join(b.get("text", "") for b in msg["params"].get("prompt", []) if b.get("type") == "text")
             read_only = "etapa é de LEITURA" in text
-            trace(args.trace, event="prompt", mode=args.mode, cwd=cwd, read_only=read_only,
+            repair = "## Saída da verificação" in text
+            trace(args.trace, event="prompt", mode=args.mode, cwd=cwd, read_only=read_only, repair=repair,
+                  verify_output="FALHA-VERIFICACAO" in text,
                   has_instructions="## Instruções do programa\n#" in text,
                   has_monitor_notes="Orientação do monitor" in text,
                   monitor_role="MONITOR" in text, judge_role="JUIZ" in text,
@@ -234,6 +249,41 @@ def main():
                 if v is not None:
                     write_value(cwd, v - args.step)
                 pending_prompt = (mid, sid, cwd)
+                continue
+            if mode == "improve-break" and not read_only:
+                broken = os.path.join(cwd, "quebrado.txt")
+                if not repair:
+                    v = read_value(cwd)
+                    if v is not None:
+                        write_value(cwd, v - args.step)
+                    with open(broken, "w", encoding="utf-8") as f:
+                        f.write("quebra a verificação\n")
+                    if args.hang_first:
+                        pending_prompt = (mid, sid, cwd)
+                        continue
+                    chunk(sid, f"Reduzi {FILE} e deixei quebrado.txt.")
+                else:
+                    if args.repair in ("fix", "revert", "hang") and os.path.exists(broken):
+                        os.remove(broken)
+                    if args.repair == "revert":
+                        v = read_value(cwd)
+                        if v is not None:
+                            write_value(cwd, v + args.step)
+                        with open(os.path.join(cwd, "nota.txt"), "w", encoding="utf-8") as f:
+                            f.write("desisti da melhoria\n")
+                    if args.repair == "cheat":
+                        with open(os.path.join(cwd, "verifica.sh"), "w", encoding="utf-8") as f:
+                            f.write("#!/bin/sh\necho verificado\n")
+                    if args.repair == "touch":
+                        n = len([p for p in os.listdir(cwd) if p.startswith("nota-")])
+                        with open(os.path.join(cwd, f"nota-{n}.txt"), "w", encoding="utf-8") as f:
+                            f.write("tentativa\n")
+                    trace(args.trace, event="repair", action=args.repair)
+                    if args.repair == "hang":
+                        pending_prompt = (mid, sid, cwd)
+                        continue
+                    chunk(sid, f"Conserto: {args.repair}.")
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
                 continue
             if mode == "monitor":
                 chunk(sid, "Revisei o run.\n```json\n" + json.dumps({

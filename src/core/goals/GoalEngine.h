@@ -64,6 +64,7 @@ private:
         QString slotKey;
         int attempts = 0;
         bool timedOut = false;  // a writing turn of this node hit its time limit (partial work may be salvaged)
+        bool salvaged = false;  // the node ended with profile's partial work after a timeout (salvageNode)
         QSet<QString> tried;
     };
     // A lane is an independent loop of attempts (ADR-0012): reset to best → graph → commit → measure → propose.
@@ -120,6 +121,11 @@ private:
         QHash<QString, BestRef> bestRefs;
         QHash<QString, double> confirmedValues;  // paired: the goal confirmation's fresh value, stored when kept
         int bestReferences = 0;                  // proposal-time references of this attempt (log names)
+        // goal.verify.repair_turns (ADR-0014): repair turns used by this attempt, the output of the last
+        // verification and the candidate commit the current repair started from
+        int repairs = 0;
+        QString verifyOutput;
+        QString repairedFrom;
     };
     enum class Outcome { Kept, Discarded, Failed };
 
@@ -181,6 +187,11 @@ private:
     void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
                MetricDone done);
     void verifyCandidate(int lane, Alive alive, std::function<void(bool verified, QString error)> done);
+    // goal.verify.repair_turns (ADR-0014): gives the candidate's agent one turn to make the verification pass; the
+    // repaired tree is then committed, measured and verified again. False when no repair can run.
+    bool requestRepair(int lane, const QString &reason);
+    void onRepairTurn(quint64 gen, int lane, int node, const QString &profile, const QString &reason,
+                      const TurnResult &r);
     // Under workspace.protected the lane is made to hold exactly what its HEAD holds: untracked and ignored files
     // are removed and tracked files changed since HEAD are restored (goals.protected_reverted, stage measurement).
     void scrubProtected(int lane, std::function<void(bool ok, QString error)> done);
@@ -209,6 +220,9 @@ private:
     QString historyBlock(int maxRows) const;
     QString monitorBlock(int lane) const;
     QString agentPrompt(int lane, int node, AgentSlot *slot, const QString &slotKey);
+    QString repairPrompt(int lane, int node, AgentSlot *slot, const QString &slotKey);
+    QString instructionsBlock(AgentSlot *slot, const QString &slotKey);
+    QString rulesBlock(int lane, const NodeSpec &node) const;
     QString monitorPrompt() const;
 
     // utilities

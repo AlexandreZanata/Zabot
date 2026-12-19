@@ -374,7 +374,7 @@ modules:
     target_classes: [GoalSpec, GoalEngine, AgentSlot, RunStore, ProcessTask]
     events: [goals.*]
     phase: "early (ADR-0010); runs in zabotd in F2"
-    adr: [ADR-0010, ADR-0012, ADR-0013, ADR-0005, ADR-0008]
+    adr: [ADR-0010, ADR-0012, ADR-0013, ADR-0014, ADR-0005, ADR-0008]
     notes: "zabotgoals library (QtCore only) in CMake; uses AcpClient. State lives in the run's files until the F0 store (journal imported into ev_events)."
 
 

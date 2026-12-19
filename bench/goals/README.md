@@ -128,6 +128,8 @@ Useful options:
 - `--reps N`: repetitions;
 - `--stop-after S`: scheduled stop (`--stop-with stop|sigterm`); `--resume`: resume after the stop;
 - `--turn-timeout S`, `--session-max-turns N`, `--max-iterations N`, `--max-hours H`;
+- `--verify-repairs N` (0–3, default 0): `goal.verify.repair_turns` for the scenarios that have a verification
+  (ADR-0014);
 - `--no-stop-on-goal`: soak.
 
 ## Output
@@ -136,6 +138,8 @@ Useful options:
   - status and goal; time to goal, iterations (the highest lane iteration), attempts (all lanes), best result;
   - how kept candidates entered `best` (`kept_via`: `direct`, `rebased`, `replaced`; ADR-0012);
   - goal confirmations (`goal_confirmations`: `confirmed`, `unconfirmed`; `goal.metric.confirm_samples`);
+  - repair turns (`verify_repairs`: the budget `turns`, `requested`, and `kept` for kept candidates that needed one;
+    `goal.verify.repair_turns`, ADR-0014);
   - paired references (`paired_references`: `base`, `best`; `goal.metric.paired`);
   - turns, p50/p90 latency, tokens and tool calls;
   - outcome codes of failed/discarded lanes (`verify_failed`, `no_changes`, `metric_failed`…), protected paths

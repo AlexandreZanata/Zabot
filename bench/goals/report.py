@@ -230,6 +230,10 @@ def notes(r, manual):
     if f.get("failed") or f.get("exited"):
         errors = "; ".join(sorted(set(e[:90] for e in r.get("agent_errors", []))))[:240]
         n.append(f"{(f.get('failed') or 0) + (f.get('exited') or 0)} turn(s) failed ({errors}).")
+    vr = r.get("verify_repairs") or {}
+    if vr.get("requested"):
+        n.append(f"{vr['requested']} repair turn(s) after a failed verification; {vr.get('kept', 0)} repaired "
+                 "candidate(s) kept.")
     if r.get("salvaged"):
         n.append(f"{r['salvaged']} timed-out turn(s) had their partial work measured instead of discarded.")
     if r.get("stalled_alerts"):

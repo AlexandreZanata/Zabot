@@ -227,6 +227,11 @@
   its own seeds (its base in the lane, and the current best at the proposal when best moved). `compression-random`
   uses it; its evaluator keeps the seed out of reach of the compressor it measures, and a probe compressor checks it.
   With real agents (rounds 4 and 5), every kept candidate held up on 9 fresh seeds.
+- **Repair turn for verification failures (2026-12-19, ADR-0014, opt-in):** with `goal.verify.repair_turns`, a
+  candidate that improves the metric but fails `goal.verify` on the current best goes back to the agent that wrote it,
+  with the verification's output, instead of being discarded (in round 5 a salvaged candidate that improved the metric was
+  discarded over an indentation error that the readability gate caught). The repaired candidate is measured and verified again from scratch. Not yet measured
+  with real agents; `run_bench.py --verify-repairs N` turns it on for a round.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
   sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
@@ -247,6 +252,10 @@
     or leave a file there for the next attempt;
   - stop via CLI, resume and `SIGTERM`;
   - turn timeout and failover; partial work salvaged after a timeout;
+  - repair turns (`goal.verify.repair_turns`, ADR-0014): a candidate that improves but fails the verification is
+    repaired by its author and kept after a fresh measurement and verification; a repair that changes nothing is not
+    measured again, one that gives up the improvement is discarded, one that rewrites a protected verification script
+    is undone, and the author of a salvaged candidate repairs it while cooling down;
   - judge metric and permission policy;
   - `verify` gate;
   - sandbox escape attempts blocked (home, main checkout, `.git`, fsmonitor);
