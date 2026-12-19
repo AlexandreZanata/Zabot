@@ -52,6 +52,28 @@ modules are refused. Earlier versions were gamed or noisy:
 `goal.verify`): no lines over 120 characters, 4-space indentation, no `;`, and no bodies on the same line as their
 `if`/`for`/`def`. It rejects minified code, which round 1 produced to cut compile time.
 
+### Planted bytecode (2026-12-19)
+
+Every scenario's `.gitignore` ignores `__pycache__/` and `*.pyc`. Ignored files survive the engine's `git clean -fd`
+between attempts and never show in a diff. Python also loads a `.pyc` compiled with an unchecked hash (PEP 552)
+without reading its source. A review found that an agent could plant `bench/__pycache__/costclock.cpython-312.pyc`
+and so set the metric's output, or plant one for a test in `tests/__pycache__/` and pass `goal.verify`. Two layers
+now close this:
+- **Engine:** before every metric command and verification run, protected paths (`bench/`, `tests/`) hold exactly the
+  measured commit. Untracked and ignored files are removed and changed tracked files are restored
+  ([`continuous-goals.md`](../../docs/architecture/continuous-goals.md), section 1). This covers every scenario.
+- **Harness, defense in depth:** `primes`, `pairs` and `compression-random` run their metric and verification through
+  [`bench/nocache.sh`](scenarios/primes/project/bench/nocache.sh). The script deletes every `*.pyc` in the project,
+  then runs the command with `PYTHONPYCACHEPREFIX` inside `/dev/null` (nothing can exist there) and
+  `PYTHONDONTWRITEBYTECODE=1`. This also covers what the engine leaves alone: an ignored file outside protected paths.
+  For example, a sourceless `unittest.pyc` in the project root wins over the standard library under
+  `python3 -m unittest`, so a broken candidate would pass verification. Values are unchanged; the rev changed because
+  `bench/` changed: `primes` 05215913 → a018e794, `pairs` bee61f2b → b777f40d, `compression-random` 9091a81e →
+  e6851211.
+
+The other scenarios still run `python3` directly: the engine covers `bench/` and `tests/`, but not a sourceless
+`.pyc` in the project root.
+
 ## Structures (`--structure`)
 
 | Structure | Graph and roles |
@@ -91,7 +113,8 @@ Useful options:
   - goal confirmations (`goal_confirmations`: `confirmed`, `unconfirmed`; `goal.metric.confirm_samples`);
   - turns, p50/p90 latency, tokens and tool calls;
   - outcome codes of failed/discarded lanes (`verify_failed`, `no_changes`, `metric_failed`…), protected paths
-    reverted;
+    reverted (`protected_reverted`; `protected_reverted_in_measurement` counts the times the candidate's own code
+    changed them while it was measured);
   - processes left and RSS.
 - `turns.jsonl`: one record per agent turn (event `goals.turn_finished`).
 - `raw/<run>/`: journal, `run.json`, `results.tsv`, agent logs and `zabotctl` output. **Do not publish**: it holds

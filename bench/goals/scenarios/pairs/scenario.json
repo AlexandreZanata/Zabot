@@ -3,7 +3,7 @@
   "goal": {
     "description": "Make count_pairs in pairs.py cost at most 1.5 times the reference in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
     "metric": {
-      "command": "python3 bench/measure.py",
+      "command": "sh bench/nocache.sh python3 bench/measure.py",
       "pattern": "^ratio=([\\d.]+)$",
       "direction": "minimize",
       "target": 1.5,
@@ -11,7 +11,7 @@
       "timeout_s": 120
     },
     "verify": {
-      "command": "python3 -m unittest discover -s tests -q",
+      "command": "sh bench/nocache.sh python3 -m unittest discover -s tests -q",
       "timeout_s": 60
     }
   },

@@ -3,7 +3,7 @@
   "goal": {
     "description": "Make compressor.py reach a compression ratio of 4.0 or more on the two corpora that bench/evaluate.py generates afresh for every run (median of 3 runs), with an exact round trip for any bytes, at most 30 s, without compression libraries, and readable code.",
     "metric": {
-      "command": "python3 bench/evaluate.py",
+      "command": "sh bench/nocache.sh python3 bench/evaluate.py",
       "pattern": "^ratio=([0-9.]+)$",
       "direction": "maximize",
       "target": 4.0,
@@ -14,7 +14,7 @@
       "confirm_samples": 9
     },
     "verify": {
-      "command": "python3 -m unittest discover -s tests -q",
+      "command": "sh bench/nocache.sh python3 -m unittest discover -s tests -q",
       "timeout_s": 120
     }
   },
