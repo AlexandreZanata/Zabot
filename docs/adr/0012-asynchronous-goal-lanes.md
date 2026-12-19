@@ -10,6 +10,9 @@ supersedes: null
 # ADR-0012 — Asynchronous lanes in the continuous-goal engine
 
 > Amends ADR-0010, item 3 (iteration and selection) and the backoff of item 5. The rest of ADR-0010 stands.
+>
+> With `goal.metric.paired`, the comparisons of item 3 are made on the candidate's own random inputs
+> ([ADR-0013](0013-paired-goal-measurement.md)).
 
 ## Context
 - ADR-0010 runs the lanes of a continuous goal in **synchronous iterations**: an iteration ends only when every lane
