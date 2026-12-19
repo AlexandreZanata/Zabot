@@ -1,7 +1,7 @@
 # Zabot AI-first manifest: single source of the product constants.
 # Rule (INV-14): if you change a value here, update the pages that cite it in the same PR.
 manifest_version: 1
-updated: "2026-12-18"
+updated: "2026-12-19"
 
 product:
   name: Zabot
@@ -160,6 +160,8 @@ commands:
   tests: ctest --test-dir build --output-on-failure
   goal_engine_only: cmake -S . -B build-goals -DCMAKE_PREFIX_PATH=<Qt>/6.8.3/gcc_64 -DZABOT_BUILD_APP=OFF && cmake --build build-goals -j4 && ctest --test-dir build-goals
   continuous_goals: zabotctl goal run <goal.json>
+  docs_check: python3 tools/check_docs.py  # needs tools/requirements-docs.txt
+  ci_workflow: .github/workflows/goals.yml
   goal_benchmarks: python3 -I bench/goals/run_bench.py --zabotctl <build>/zabotctl --out <dir> --scenario <name> --structure solo:ds
 
 docs:

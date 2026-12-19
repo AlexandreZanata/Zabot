@@ -2,7 +2,7 @@
 id: arch-principles
 title: Principles and invariants
 status: current
-updated: 2026-12-18
+updated: 2026-12-19
 related: [ADR-0001, ADR-0003, ADR-0004, ADR-0005, ADR-0007, ADR-0009]
 ---
 
@@ -43,7 +43,7 @@ related: [ADR-0001, ADR-0003, ADR-0004, ADR-0005, ADR-0007, ADR-0009]
 | INV-11 | The schema only changes through **per-module migrations** (`ev_migrations`), in expand/contract style, with a backup first. Version N-1 of the app can still read the database. | Test that opens the migrated database with the N-1 binary. |
 | INV-12 | The zabot 0.6.x data directory (`~/.local/share/zabot`) is **read-only** for the new product; the import uses `mode=ro`. | Importer test with the legacy directory mounted read-only. |
 | INV-13 | The product UI and user-facing messages (app, CLI and engine output) are in PT-BR. Documentation, code identifiers, code comments, commit messages, events and tables are in English (ADR-0011). | Review, plus a docs-language lint [planned: F0] (ADR-0011). |
-| INV-14 | Docs and catalogs (`docs/ai/*.yaml`, `docs/protocol/schemas/*.json`) change in the **same PR** as the behavior. | PR checklist; schema validation in CI. |
+| INV-14 | Docs and catalogs (`docs/ai/*.yaml`, `docs/protocol/schemas/*.json`) change in the **same PR** as the behavior. | PR checklist; `tools/check_docs.py` in CI (`goals` workflow) checks the schemas, the example spec, the catalogs and the links. |
 | INV-15 | Tests use a temporary `ZABOT_DATA_DIR`. No secrets, phone numbers, QR codes or personal data in fixtures, logs or docs. | Scanning in CI; review. |
 
 ## When an invariant gets in the way
