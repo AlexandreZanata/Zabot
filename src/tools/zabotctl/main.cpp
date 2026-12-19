@@ -326,10 +326,19 @@ void printState(const QString &dir, const RunState &s)
     out() << "run: " << s.runId << "\n"
           << "  estado: " << s.status << (pid != 0 ? QStringLiteral(" (ativo, pid %1)").arg(pid) : QString())
           << (s.stopReason.isEmpty() ? QString() : QStringLiteral(" — ") + s.stopReason) << "\n"
-          << "  iteração: " << s.iteration << " · mantidos " << s.kept << " · descartados " << s.discarded
-          << " · faixas com falha " << s.failedLanes << "\n"
+          << "  iteração: " << s.iteration << " · tentativas " << s.attempts << " · mantidos " << s.kept
+          << " · descartados " << s.discarded << " · faixas com falha " << s.failedLanes << "\n";
+    if (s.lanes.size() > 1) {
+        // Lanes run at their own pace (ADR-0012): show where each one is.
+        QStringList perLane;
+        for (int k = 0; k < s.lanes.size(); ++k)
+            perLane << QStringLiteral("%1 → iteração %2").arg(k + 1).arg(s.lanes.at(k).iteration);
+        out() << "  faixas: " << perLane.join(QStringLiteral(" · ")) << "\n";
+    }
+    out()
           << "  melhor: " << (s.bestMetric ? QString::number(*s.bestMetric, 'g', 10) : QStringLiteral("—"))
-          << " em " << s.bestCommit.left(12) << " (iteração " << s.bestIteration << ")\n"
+          << " em " << s.bestCommit.left(12) << " (iteração " << s.bestIteration
+          << (s.lanes.size() > 1 && s.bestLane >= 0 ? QStringLiteral(", faixa %1").arg(s.bestLane + 1) : QString()) << ")\n"
           << "  branch: " << QString(s.bestRef).remove(QStringLiteral("refs/heads/")) << " em " << s.repoRoot << "\n"
           << "  atualizado: " << fmtTime(s.updatedAtMs) << "\n";
     if (!s.monitorNotes.isEmpty())
