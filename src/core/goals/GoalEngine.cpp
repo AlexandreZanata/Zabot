@@ -461,6 +461,11 @@ void GoalEngine::resetLane(int lane, const QString &commit, std::function<void(b
     QList<QStringList> steps{ { QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--hard"), commit } };
     if (m_spec.cleanUntracked)
         steps.append({ QStringLiteral("clean"), QStringLiteral("-q"), QStringLiteral("-fd") });
+    // Ignored files survive "clean -fd" (build caches stay); under protected paths nothing outside the commit may
+    // stay, whatever workspace.clean says (see scrubProtected).
+    if (!m_spec.protectedPaths.isEmpty())
+        steps.append(QStringList{ QStringLiteral("clean"), QStringLiteral("-q"), QStringLiteral("-ffdx"), QStringLiteral("--") }
+                     + m_spec.protectedPaths);
     git::sequence(this, dir, steps, [this, lane, dir, commit, done](bool ok, const QString &err) {
         if (ok) {
             done(true, QString());
@@ -593,9 +598,9 @@ void GoalEngine::runBaseline()
                     && (m_spec.metric.direction == Direction::Minimize ? *metric <= *m_spec.metric.target
                                                                        : *metric >= *m_spec.metric.target);
             if (m_spec.verify && meetsTarget) {
-                track(shell(m_spec.verify->command, cwd, m_spec.verify->timeoutS * 1000, commandEnv(0),
-                            m_runDir + QStringLiteral("/logs/baseline-verify.log"),
-                            [conclude](const ProcessResult &r) { conclude(r.ok()); }));
+                runMeasured(0, m_spec.verify->command, cwd, m_spec.verify->timeoutS * 1000, commandEnv(0),
+                            m_runDir + QStringLiteral("/logs/baseline-verify.log"), alive,
+                            [conclude](const ProcessResult &r) { conclude(r.ok()); });
             } else {
                 conclude(false);
             }
@@ -1276,13 +1281,13 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
 void GoalEngine::verifyCandidate(int k, Alive alive, std::function<void(bool, QString)> done)
 {
     const Lane &l = m_lanes[k];
-    track(shell(m_spec.verify->command, l.cwd, m_spec.verify->timeoutS * 1000, commandEnv(k),
-                laneLog(k, QStringLiteral("verify") + l.measureTag),
+    runMeasured(k, m_spec.verify->command, l.cwd, m_spec.verify->timeoutS * 1000, commandEnv(k),
+                laneLog(k, QStringLiteral("verify") + l.measureTag), alive,
                 [alive, done](const ProcessResult &r) {
         if (!alive())
             return;
         done(r.ok(), r.describe());
-    }));
+    });
 }
 
 void GoalEngine::laneDone(int k)
@@ -1882,7 +1887,7 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
     const QString tag = (k >= 0 && k < m_lanes.size()) ? m_lanes[k].measureTag : QString();
     const QString log = laneLog(k, sample > 0 ? QStringLiteral("metric%1-%2").arg(tag).arg(sample + 1)
                                               : QStringLiteral("metric") + tag);
-    track(shell(m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, commandEnv(k), log,
+    runMeasured(k, m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, commandEnv(k), log, alive,
                 [this, alive, done](const ProcessResult &r) {
         if (!alive())
             return;
@@ -1906,7 +1911,92 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
             return;
         }
         done(v, QString());
-    }));
+    });
+}
+
+void GoalEngine::scrubProtected(int k, std::function<void(bool, QString)> done)
+{
+    // The commit being measured is the lane's HEAD: resetLane or commitLane put it there, and HEAD lives in the
+    // repository metadata, which no sandboxed process can write (checkLaneGitLink restores the link to it).
+    checkLaneGitLink(k);
+    if (m_spec.protectedPaths.isEmpty()) {  // never a clean without pathspec: it would take the build caches
+        done(true, QString());
+        return;
+    }
+    const QString dir = m_runDir + QStringLiteral("/lanes/%1").arg(k + 1);
+    auto failed = [](const QString &what, const ProcessResult &r) {
+        return QStringLiteral("git %1: %2 — %3").arg(what, r.describe(), oneLine(QString::fromUtf8(r.output), 200));
+    };
+    // -x: ignored files too (a bytecode cache next to a protected source); -ff: also a nested repository.
+    const QStringList cleanArgs = QStringList{ QStringLiteral("clean"), QStringLiteral("-q"), QStringLiteral("-ffdx"),
+                                               QStringLiteral("--") } + m_spec.protectedPaths;
+    git::run(this, dir, cleanArgs, [this, k, dir, failed, done](const ProcessResult &rc) {
+        if (!rc.ok()) {
+            done(false, failed(QStringLiteral("clean"), rc));
+            return;
+        }
+        const QStringList diffArgs = QStringList{ QStringLiteral("diff"), QStringLiteral("--name-only"), QStringLiteral("-z"),
+                                                  QStringLiteral("--no-renames"), QStringLiteral("HEAD"), QStringLiteral("--") }
+                + m_spec.protectedPaths;
+        git::run(this, dir, diffArgs, [this, k, dir, failed, done](const ProcessResult &rd) {
+            if (!rd.ok()) {
+                done(false, failed(QStringLiteral("diff"), rd));
+                return;
+            }
+            // Tracked files changed after the commit: by code that an earlier metric or verification run executed
+            // (the agent's own changes were already undone before the commit, in commitLane).
+            const QStringList changed = git::splitZ(rd.output);
+            if (changed.isEmpty()) {
+                done(true, QString());
+                return;
+            }
+            git::run(this, dir, QStringList{ QStringLiteral("checkout"), QStringLiteral("-q"), QStringLiteral("HEAD"),
+                                             QStringLiteral("--") } + changed,
+                     [this, k, changed, failed, done](const ProcessResult &ro) {
+                if (!ro.ok()) {
+                    done(false, failed(QStringLiteral("checkout"), ro));
+                    return;
+                }
+                if (!m_finished) {
+                    QJsonObject p;
+                    p.insert("iteration", laneIteration(k));
+                    p.insert("lane", k + 1);
+                    p.insert("paths", QJsonArray::fromStringList(changed));
+                    p.insert("stage", QStringLiteral("measurement"));
+                    event(QStringLiteral("goals.protected_reverted"), p);
+                    say(QStringLiteral("  faixa %1: caminhos protegidos alterados durante a medição foram restaurados (%2).")
+                            .arg(k + 1).arg(oneLine(changed.join(QStringLiteral(", ")), 160)));
+                }
+                done(true, QString());
+            });
+        });
+    });
+}
+
+void GoalEngine::runMeasured(int k, const QString &command, const QString &cwd, int timeoutMs,
+                             const QProcessEnvironment &env, const QString &logPath, Alive alive,
+                             std::function<void(const ProcessResult &)> done)
+{
+    // A stop requested while the protected paths are scrubbed cancels the command as if it had already started;
+    // one started while stopping (a goal confirmation that is still proposed) runs as before.
+    const bool stopping = m_stopRequested;
+    scrubProtected(k, [this, command, cwd, timeoutMs, env, logPath, alive, stopping, done](bool ok, const QString &err) {
+        if (!alive())
+            return;
+        ProcessResult r;
+        if (!ok) {
+            r.error = QStringLiteral("não foi possível limpar os caminhos protegidos (%1)").arg(err);
+            done(r);
+            return;
+        }
+        if (m_stopRequested && !stopping) {
+            r.started = true;
+            r.cancelled = true;
+            done(r);
+            return;
+        }
+        track(shell(command, cwd, timeoutMs, env, logPath, done));
+    });
 }
 
 void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried,

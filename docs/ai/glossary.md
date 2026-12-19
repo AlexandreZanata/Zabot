@@ -54,9 +54,9 @@ The **PT-BR** column is the term as the product UI shows it (the UI stays in PT-
 | Lane | Faixa | `Lane`, `graph.lanes` | `goals/<run_id>/lanes/<k>` | Parallel experiment of an iteration, with its own worktree and branch |
 | Best | Melhor | `bestRef` | `zabot/goal/<run_id>/best` | Branch that only advances by CAS when a candidate beats the best and passes verify |
 | Monitor | Monitor | `monitor.role` | `goals.monitor_reviewed` | Agent that reviews the run from time to time and gives guidance; it neither stops nor changes the goal |
-| Protected path | Caminho protegido | `workspace.protected` | `goals.protected_reverted` | File the agents may not change (benchmark, tests); it is restored before measuring |
+| Protected path | Caminho protegido | `workspace.protected` | `goals.protected_reverted` | File the agents may not change (benchmark, tests); before every metric command and verification run it holds exactly the measured commit (changed files restored, untracked and ignored files removed) |
 | Reason code | Código de motivo | `Lane::failKind`, `kind` | `goals.lane_failed`, `goals.candidate_discarded` | Stable English code for why a lane failed or a candidate was discarded (`verify_failed`, `not_better`, `no_changes`…); the `reason` text stays PT-BR |
 | Baseline gate | Linha de base | `goal.metric.baseline` | `goals.baseline_measured` | The metric must work on the starting commit, or the run ends with `setup_failed` before any agent turn |
-| Metric gaming | Exploração da métrica | prompt rule, `workspace.binary_files`, `bench/goals/` metric v3 | `best.diff` (raw, unpublished) | Improving the measurement instead of the task (import-time tables, caches across samples, embedded answers) |
+| Metric gaming | Exploração da métrica | prompt rule, `workspace.binary_files`, `bench/goals/` metric v3 | `best.diff` (raw, unpublished) | Improving the measurement instead of the task (import-time tables, caches across samples, embedded answers, bytecode planted where the metric imports it) |
 | Benchmark scenario | Cenário de benchmark | `bench/goals/scenarios/<name>/` | `runs.jsonl`, `metric_rev` | Repository + goal + instructions used to measure agents and the engine; `hard` tightens the target |
 | Extension point | Ponto de extensão | `EXT-1`, `EXT-2` | `Main.qml`, `ToolsPanel.qml` | The only edits allowed in the frozen QML |

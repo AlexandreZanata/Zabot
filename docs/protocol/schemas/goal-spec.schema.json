@@ -526,11 +526,12 @@
           "items": {
             "type": "string"
           },
-          "description": "Paths relative to the repository root that agents may not modify (always includes .zabot/)."
+          "description": "Paths relative to the repository root that agents may not modify (always includes .zabot/). Before every metric command and verification run they hold exactly the measured commit: changed tracked files are restored and untracked and git-ignored files are removed."
         },
         "clean": {
           "type": "boolean",
-          "default": true
+          "default": true,
+          "description": "Remove untracked files (not git-ignored ones, such as build caches) from a lane when an attempt starts. Protected paths are always cleaned of untracked and ignored files."
         },
         "binary_files": {
           "enum": [

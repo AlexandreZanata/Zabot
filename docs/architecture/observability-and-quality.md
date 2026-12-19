@@ -35,7 +35,7 @@ related: [INV-02, INV-03, INV-04, INV-10, INV-15, SLO-01, SLO-07]
 | Fake sidecar | `tests/fakes/fake-sidecar/` (formalizes `ZABOT_TEST_SIDECAR_PROGRAM`) | WhatsApp/Telegram/Discord channels | F0 |
 | Sandbox | `tests/integration/sandbox/` | Writing outside the worktree, reading `~/.ssh`, network outside the allowlist: all denied | F1 |
 | Offscreen/Xvfb UI | Qt Quick Test + `FakeCore` (`tests/ui/`) | Main pages × dark/light theme × scale 1.0/1.25, with fixed fonts and screenshot comparison with tolerance | F0 |
-| Continuous goal | `tests/goals/tst_goalspec.cpp` (QTest) and `tests/goals/test_goal_loop.py` with `tests/fakes/fake_acp_agent.py` | `goal.json` validation; the goal loop end to end (lanes, failover, stop/resume, timeouts, sandbox escape) | exists, in CI (`goals`) |
+| Continuous goal | `tests/goals/tst_goalspec.cpp` (QTest) and `tests/goals/test_goal_loop.py` with `tests/fakes/fake_acp_agent.py` | `goal.json` validation; the goal loop end to end (lanes, failover, stop/resume, timeouts, sandbox escape, protected paths and planted bytecode) | exists, in CI (`goals`) |
 | Real agents | Nightly, optional | Claude Code, Codex, OpenCode and Gemini with test accounts; the `ZABOT_TEST_*` hooks become test cases | F1 |
 
 General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
