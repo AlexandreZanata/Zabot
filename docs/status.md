@@ -239,6 +239,8 @@
   - stall alert (`goals.stalled`) at 3 and 6 iterations without improvement;
   - binary files rejected by default;
   - metric samples aggregated (median, min);
+  - goal confirmation (`goal.metric.confirm_samples`): a lucky measurement that meets the target is measured again,
+    kept with the fresh value or discarded as `unconfirmed`, and the goal is met only by a confirmed value;
   - CLI guards, including refusal of the 0.6.x directory;
   - validation of the example by `zabotctl` and JSON Schema;
   - asynchronous lanes: a fast lane keeps several improvements while a slow lane works on its first attempt; the slow

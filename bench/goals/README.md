@@ -88,6 +88,7 @@ Useful options:
 - `runs.jsonl`: one summary per run:
   - status and goal; time to goal, iterations (the highest lane iteration), attempts (all lanes), best result;
   - how kept candidates entered `best` (`kept_via`: `direct`, `rebased`, `replaced`; ADR-0012);
+  - goal confirmations (`goal_confirmations`: `confirmed`, `unconfirmed`; `goal.metric.confirm_samples`);
   - turns, p50/p90 latency, tokens and tool calls;
   - outcome codes of failed/discarded lanes (`verify_failed`, `no_changes`, `metric_failed`…), protected paths
     reverted;
