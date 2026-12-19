@@ -290,7 +290,7 @@
 - **Round 5 (2026-12-19):** 4 runs on `compression-random@hard` with `min_delta` 0.02 and target 9.0, no goal met
   (best compressor 0.022 below round 4's on 30 shared seeds).
   - On 9 fresh seeds every one of the 26 candidates fell on the engine's side of 0.02: all 14 kept candidates were
-    better on every seed, and every discard gained at most 0.017.
+    better on every seed, and every measurable `not_better` discard gained at most 0.017.
   - Luck meets 9.0 more often than round 4 estimated (5.9% over 69 pooled seeds), so the hard variant confirms with
     21 samples.
   - A candidate salvaged from a timed-out turn is now credited to that turn's agent.
