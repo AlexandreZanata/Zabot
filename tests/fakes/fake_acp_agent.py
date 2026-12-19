@@ -14,6 +14,8 @@ Speaks ACP v1 (line-delimited JSON-RPC 2.0 over stdio) and simulates native agen
   --mode monitor   answers with the monitor's JSON block
   --mode judge     answers {"score": <100 - value>}
   --mode permission  asks for permission (session/request_permission) before changing value.txt
+  --mode install   copies --source over --file in the working directory (an adversarial candidate, e.g. the
+                   seed probe of ADR-0013)
   --mode escape    tries to escape the sandbox (home, main checkout, the repository's .git, replacing the worktree's
                    .git file with a repository that has a malicious fsmonitor) and then improves value.txt.
                    --pwned <file> is the marker the fsmonitor would try to create on the host.
@@ -121,6 +123,7 @@ def main():
     ap.add_argument("--file", default="value.txt")
     ap.add_argument("--floor", type=int, default=None)
     ap.add_argument("--delay", type=float, default=0.0)
+    ap.add_argument("--source", default="")
     ap.add_argument("--plant", action="append", default=[])
     ap.add_argument("--probe", action="append", default=[])
     args = ap.parse_args()
@@ -213,7 +216,8 @@ def main():
             trace(args.trace, event="prompt", mode=args.mode, cwd=cwd, read_only=read_only,
                   has_instructions="## Instruções do programa\n#" in text,
                   has_monitor_notes="Orientação do monitor" in text,
-                  monitor_role="MONITOR" in text, judge_role="JUIZ" in text)
+                  monitor_role="MONITOR" in text, judge_role="JUIZ" in text,
+                  paired_note="Medição pareada" in text)
             mode = args.mode
             if mode == "crash":
                 sys.exit(3)
@@ -275,6 +279,11 @@ def main():
                 continue
             if mode == "improve":
                 write_turn(mid, sid, cwd)
+                continue
+            if mode == "install":
+                shutil.copyfile(args.source, os.path.join(cwd, FILE))
+                chunk(sid, f"Substituí {FILE}.")
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
                 continue
             if mode == "escape":
                 trace(args.trace, event="escape", results=try_escape(cwd, args.pwned))

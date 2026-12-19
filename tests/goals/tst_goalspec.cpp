@@ -155,6 +155,8 @@ private slots:
         QCOMPARE(spec->metric.samples, 1);
         QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Median);
         QCOMPARE(spec->metric.confirmSamples, 0);
+        QVERIFY(!spec->metric.paired);
+        QVERIFY(!spec->metricLabel().contains(QStringLiteral("pareada")));
 
         QJsonObject o = validSpec();
         QJsonObject goal = o.value("goal").toObject();
@@ -163,6 +165,7 @@ private slots:
         metric.insert("aggregate", "min");
         metric.insert("baseline", "optional");
         metric.insert("confirm_samples", 3);
+        metric.insert("paired", true);
         goal.insert("metric", metric);
         o.insert("goal", goal);
         o.insert("workspace", QJsonObject{ { "binary_files", "allow" } });
@@ -173,6 +176,8 @@ private slots:
         QCOMPARE(spec->metric.samples, 5);
         QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Min);
         QCOMPARE(spec->metric.confirmSamples, 3);
+        QVERIFY(spec->metric.paired);
+        QVERIFY(spec->metricLabel().contains(QStringLiteral("pareada")));
         QVERIFY(!spec->metric.baselineRequired);
         QVERIFY(!spec->rejectBinaryFiles);
         QVERIFY(!spec->salvageOnTimeout);
@@ -188,14 +193,33 @@ private slots:
         metric.insert("confirm_samples", 26);
         metric.insert("aggregate", "p90");
         metric.insert("baseline", "maybe");
+        metric.insert("paired", "yes");
         goal.insert("metric", metric);
         o.insert("goal", goal);
         o.insert("workspace", QJsonObject{ { "binary_files", "sometimes" } });
         QStringList errors;
         QVERIFY(!load(o, &errors).has_value());
         const QString all = errors.join('\n');
-        for (const char *key : { "samples", "confirm_samples", "aggregate", "baseline", "binary_files" })
+        for (const char *key : { "samples", "confirm_samples", "aggregate", "baseline", "binary_files", "paired" })
             QVERIFY2(all.contains(QLatin1String(key)), qPrintable(all));
+    }
+
+    void pairedNeedsCommandMetric()
+    {
+        // A judge agent has no seeds to share: paired measurement is for command metrics only (ADR-0013).
+        QJsonObject o = validSpec();
+        QJsonObject goal = o.value("goal").toObject();
+        goal.insert("metric", QJsonObject{ { "judge", "pesquisador" }, { "direction", "maximize" }, { "paired", true } });
+        o.insert("goal", goal);
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        const QString all = errors.join('\n');
+        QVERIFY2(all.contains(QStringLiteral("paired")) && all.contains(QStringLiteral("comando")), qPrintable(all));
+
+        goal.insert("metric", QJsonObject{ { "judge", "pesquisador" }, { "direction", "maximize" }, { "paired", false } });
+        o.insert("goal", goal);
+        errors.clear();
+        QVERIFY2(load(o, &errors).has_value(), qPrintable(errors.join('\n')));
     }
 
     void extractsJson()

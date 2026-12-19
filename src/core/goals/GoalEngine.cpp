@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 
@@ -75,6 +76,29 @@ bool isObjectId(const QString &s)
 {
     static const QRegularExpression re(QStringLiteral("^[0-9a-f]{40}([0-9a-f]{24})?$"));
     return re.match(s).hasMatch();
+}
+
+// One 64-bit seed per metric sample (ADR-0013), from the system CSPRNG and drawn only when the measurement starts,
+// after the candidate's code is committed: an agent cannot know the inputs its code will be measured on, and 64 bits
+// cannot be searched for from the inputs a metric derives from them.
+QVector<quint64> drawSeeds(int samples)
+{
+    QVector<quint64> seeds;
+    for (int i = 0; i < qMax(1, samples); ++i)
+        seeds.append(QRandomGenerator::system()->generate64());
+    return seeds;
+}
+
+// The journal names a set of seeds by this digest, never by the seeds: a later measurement on the same seeds (the
+// current best at the proposal) runs code under test that might read the journal. SHA-256 of the decimal seeds
+// joined by ",".
+QString seedsDigest(const QVector<quint64> &seeds)
+{
+    QStringList parts;
+    for (quint64 s : seeds)
+        parts << QString::number(s);
+    return QString::fromLatin1(
+        QCryptographicHash::hash(parts.join(QLatin1Char(',')).toLatin1(), QCryptographicHash::Sha256).toHex());
 }
 
 } // namespace
@@ -737,6 +761,13 @@ void GoalEngine::startAttempt(int k)
     l.rebaseConflict = false;
     l.confirmed.clear();
     l.unconfirmed = false;
+    l.seeds.clear();
+    l.baseRef.reset();
+    l.rebasedSeeds.clear();
+    l.rebasedBaseRef.reset();
+    l.bestRefs.clear();
+    l.confirmedValues.clear();
+    l.bestReferences = 0;
     m_state.iteration = qMax(m_state.iteration, l.iteration);
     m_state.lanes[k].iteration = l.iteration;
 
@@ -1227,8 +1258,10 @@ void GoalEngine::measureLane(int k, std::function<void()> next)
         return;
     }
     const Alive alive = laneAlive(k);
-    const Lane &l = m_lanes[k];
-    measure(k, l.dir, l.cwd, l.base, l.commit, alive, [this, k, alive, next](std::optional<double> metric, const QString &err) {
+    Lane &l = m_lanes[k];
+    l.seeds = drawSeeds(m_spec.metric.samples);
+    measureSamples(k, l.dir, l.cwd, l.base, l.commit, l.seeds, alive,
+                   [this, k, alive, next](std::optional<double> metric, const QString &err) {
         if (!alive())
             return;
         if (!metric) {
@@ -1240,7 +1273,40 @@ void GoalEngine::measureLane(int k, std::function<void()> next)
         }
         m_lanes[k].metric = metric;
         say(QStringLiteral("  faixa %1: métrica %2.").arg(k + 1).arg(fmtMetric(metric)));
-        next();
+        if (!m_spec.metric.paired) {
+            next();
+            return;
+        }
+        // goal.metric.paired (ADR-0013): the commit the attempt started from, measured on the candidate's seeds, outside
+        // the proposal queue; then the worktree goes back to the candidate (for goal.verify).
+        if (m_stopRequested) {
+            failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            return;
+        }
+        const Lane &lp = m_lanes[k];
+        measureReference(k, lp.base, lp.commit, *metric, lp.seeds, QStringLiteral("base"), QStringLiteral("-ref"), alive,
+                         [this, k, alive, next](std::optional<double> ref, const QString &rerr) {
+            if (!alive())
+                return;
+            if (!ref) {
+                if (m_stopRequested)
+                    failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+                else
+                    failLane(k, QStringLiteral("metric_failed"),
+                             QStringLiteral("medição pareada do ponto de partida indisponível: %1").arg(rerr));
+                return;
+            }
+            m_lanes[k].baseRef = ref;
+            resetLane(k, m_lanes[k].commit, [this, k, alive, next](bool ok, const QString &e) {
+                if (!alive())
+                    return;
+                if (!ok) {
+                    failLane(k, QStringLiteral("git_failed"), QStringLiteral("não foi possível voltar ao candidato: %1").arg(e));
+                    return;
+                }
+                next();
+            });
+        });
     });
 }
 
@@ -1248,7 +1314,9 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
 {
     // Verification only matters for a candidate that beats the current best; a candidate that does not is either
     // discarded or replayed onto a newer best and verified there (ADR-0012).
-    if (!m_spec.verify || !improves(*m_lanes[k].metric)) {
+    // Paired (ADR-0013): whether the candidate improves is known only against its base on the same seeds.
+    const Lane &lv = m_lanes[k];
+    if (!m_spec.verify || !improvesOn(*lv.metric, lv.baseRef, m_state.bestMetric)) {
         next();
         return;
     }
@@ -1453,11 +1521,12 @@ void GoalEngine::propose(int k)
 {
     Lane &l = m_lanes[k];
     const QString best = m_state.bestCommit;
+    const bool paired = m_spec.metric.paired;
     // best moved while the lane worked: first replay the candidate's change onto the new best and measure the
     // combination (only for a candidate that improved on its own base; never while stopping).
     const bool stale = l.base != best && l.rebasedBase != best;
     if (stale && !m_stopRequested && !m_rebaseUnavailable && !l.rebaseConflict && l.rebases < kMaxRebases
-        && l.metric && beats(*l.metric, l.baseMetric)) {
+        && l.metric && improvesOn(*l.metric, l.baseRef, l.baseMetric)) {
         rebaseCandidate(k);
         return;
     }
@@ -1467,23 +1536,80 @@ void GoalEngine::propose(int k)
     // current best with the same (measured) tree ("replaced"). The better of the two wins.
     struct Option {
         QString commit;
+        QString base;                    // the commit it was built on (and, paired, measured against)
         std::optional<double> metric;
+        std::optional<double> baseRef;   // paired: the base on the option's seeds
+        QVector<quint64> seeds;
+        bool verified = false;
+        QString onBest;                  // how it enters best when its base is the current best
+    };
+    const Option options[] = {
+        { l.commit, l.base, l.metric, l.baseRef, l.seeds, l.verified, QStringLiteral("direct") },
+        { l.rebasedCommit, l.rebasedBase, l.rebasedMetric, l.rebasedBaseRef, l.rebasedSeeds, l.rebasedVerified,
+          QStringLiteral("rebased") },
+    };
+    auto eligible = [&](const Option &o) {
+        return !o.commit.isEmpty() && o.metric && (o.verified || !m_spec.verify)
+               && (!paired || improvesOn(*o.metric, o.baseRef, std::nullopt));
+    };
+
+    // goal.metric.paired (ADR-0013): an option whose base is no longer the best is compared with the current best
+    // measured on the option's own seeds. The proposal stays with this lane meanwhile, so best cannot move.
+    bool stopPending = false;  // an option still needs a reference, and a stop prevents measuring it
+    QString referenceError;
+    if (paired) {
+        for (const Option &o : options) {
+            if (!eligible(o) || o.base == best)
+                continue;
+            const auto it = l.bestRefs.constFind(o.commit);
+            if (it != l.bestRefs.cend() && it->best == best) {
+                if (!it->value)
+                    referenceError = it->error;
+                continue;
+            }
+            if (m_stopRequested) {
+                stopPending = true;
+                continue;
+            }
+            measureBestReference(k, o.commit, o.seeds, *o.metric);
+            return;
+        }
+    }
+
+    struct Pick {
+        QString commit;
+        std::optional<double> metric;
+        std::optional<double> reference;  // paired: the current best on the option's seeds
+        double gain = 0;                  // paired: by how much it beats that reference; otherwise its own value
         bool verified = false;
         QString via;
     };
-    std::optional<Option> pick;
-    auto consider = [&](const QString &commit, const QString &onto, const std::optional<double> &metric, bool verified,
-                        const QString &onBest) {
-        if (commit.isEmpty() || !qualifies(metric, verified))
-            return;
-        const QString via = onto == best ? onBest : QStringLiteral("replaced");
-        if (pick && !better(*metric, *pick->metric)
-            && !(*metric == *pick->metric && pick->via == QLatin1String("replaced") && via != QLatin1String("replaced")))
-            return;
-        pick = Option{ commit, metric, verified, via };
-    };
-    consider(l.commit, l.base, l.metric, l.verified, QStringLiteral("direct"));
-    consider(l.rebasedCommit, l.rebasedBase, l.rebasedMetric, l.rebasedVerified, QStringLiteral("rebased"));
+    std::optional<Pick> pick;
+    for (const Option &o : options) {
+        if (!eligible(o))
+            continue;
+        std::optional<double> reference;
+        if (paired) {
+            if (o.base == best) {
+                reference = o.baseRef;
+            } else {
+                const auto it = l.bestRefs.constFind(o.commit);
+                if (it != l.bestRefs.cend() && it->best == best)
+                    reference = it->value;
+            }
+            if (!reference || !beats(*o.metric, *reference))
+                continue;
+        } else if (!improves(*o.metric)) {
+            continue;
+        }
+        const double value = paired ? *o.metric - *reference : *o.metric;
+        const double gain = m_spec.metric.direction == Direction::Minimize ? -value : value;
+        const QString via = o.base == best ? o.onBest : QStringLiteral("replaced");
+        if (pick && !(gain > pick->gain)
+            && !(gain == pick->gain && pick->via == QLatin1String("replaced") && via != QLatin1String("replaced")))
+            continue;
+        pick = Pick{ o.commit, o.metric, reference, gain, o.verified, via };
+    }
     // goal.metric.confirm_samples: a candidate that meets the target is measured again with fresh runs before it is
     // kept; the proposal stays with this lane meanwhile, so best cannot move.
     if (pick && m_spec.metric.confirmSamples > 0 && hitsTarget(*pick->metric) && !l.confirmed.contains(pick->commit)) {
@@ -1492,7 +1618,20 @@ void GoalEngine::propose(int k)
         return;
     }
     if (pick) {
-        keepCandidate(k, pick->commit, pick->metric, pick->verified, pick->via);
+        // Paired: the improvement was decided on common seeds; what is stored is the confirmation's fresh value, if any.
+        const auto confirmedValue = l.confirmedValues.constFind(pick->commit);
+        const std::optional<double> stored = confirmedValue != l.confirmedValues.cend()
+                ? std::optional<double>(*confirmedValue) : pick->metric;
+        keepCandidate(k, pick->commit, stored, pick->verified, pick->via, pick->reference);
+        return;
+    }
+    if (stopPending) {
+        failProposal(k, QStringLiteral("stopped"), QStringLiteral("parada pedida antes da medição pareada com o melhor atual"));
+        return;
+    }
+    if (!referenceError.isEmpty()) {
+        failProposal(k, QStringLiteral("metric_failed"),
+                     QStringLiteral("medição pareada do melhor atual indisponível: %1").arg(referenceError));
         return;
     }
     if (l.unconfirmed)
@@ -1505,8 +1644,50 @@ void GoalEngine::propose(int k)
     else if (l.rebaseConflict)
         discardCandidate(k, QStringLiteral("rebase_conflict"),
                          QStringLiteral("conflito ao combinar com o melhor atual, e sozinho não o supera"));
-    else
+    else if (!paired)
         discardCandidate(k, QStringLiteral("not_better"), QStringLiteral("não superou o melhor"));
+    else {
+        // Paired: say what the candidate lost to, on its own seeds (its base, or the best it was compared with).
+        std::optional<double> reference = l.baseRef;
+        QString lostTo = l.base == best ? QStringLiteral("o melhor") : QStringLiteral("o ponto de partida");
+        const auto it = l.bestRefs.constFind(l.commit);
+        if (l.base != best && it != l.bestRefs.cend() && it->best == best && it->value) {
+            reference = it->value;
+            lostTo = QStringLiteral("o melhor");
+        }
+        discardCandidate(k, QStringLiteral("not_better"),
+                         reference ? QStringLiteral("não superou %1 nas mesmas entradas (%2 contra %3)")
+                                             .arg(lostTo, fmtMetric(l.metric), fmtMetric(reference))
+                                   : QStringLiteral("não superou o melhor nas mesmas entradas"),
+                         reference);
+    }
+}
+
+void GoalEngine::measureBestReference(int k, const QString &commit, const QVector<quint64> &seeds, double candidateMetric)
+{
+    Lane &l = m_lanes[k];
+    const QString best = m_state.bestCommit;
+    const Alive alive = laneAlive(k);
+    ++l.bestReferences;
+    measureReference(k, best, commit, candidateMetric, seeds, QStringLiteral("best"),
+                     QStringLiteral("-best%1").arg(l.bestReferences), alive,
+                     [this, k, alive, commit, best](std::optional<double> value, const QString &err) {
+        if (!alive())
+            return;
+        // Cancelled by a stop: nothing is known, and propose() ends the attempt as stopped.
+        if (value || !m_stopRequested)
+            m_lanes[k].bestRefs.insert(commit, Lane::BestRef{ best, value, err });
+        propose(k);
+    });
+}
+
+void GoalEngine::failProposal(int k, const QString &kind, const QString &reason)
+{
+    Lane &l = m_lanes[k];
+    l.failed = true;
+    l.failKind = kind;
+    l.failReason = reason;
+    finishAttempt(k, Outcome::Failed);
 }
 
 void GoalEngine::confirmCandidate(int k, const QString &commit, const QString &baseCommit, double measured)
@@ -1522,10 +1703,7 @@ void GoalEngine::confirmCandidate(int k, const QString &commit, const QString &b
         Lane &lc = m_lanes[k];
         if (!fresh && m_stopRequested) {
             // A stop cancelled the confirmation: nothing is known about the candidate's real score.
-            lc.failed = true;
-            lc.failKind = QStringLiteral("stopped");
-            lc.failReason = QStringLiteral("parada pedida durante a confirmação da meta");
-            finishAttempt(k, Outcome::Failed);
+            failProposal(k, QStringLiteral("stopped"), QStringLiteral("parada pedida durante a confirmação da meta"));
             return;
         }
         const bool confirmed = fresh && hitsTarget(*fresh);
@@ -1545,12 +1723,17 @@ void GoalEngine::confirmCandidate(int k, const QString &commit, const QString &b
                       : QStringLiteral("  faixa %1: meta NÃO confirmada: %2 na medição nova (antes %3).")
                             .arg(k + 1).arg(fresh ? fmtMetric(fresh) : oneLine(err, 160), fmtMetric(measured)));
         // The fresh value replaces the first one: a measurement picked because it met the target is biased in the
-        // candidate's favour, and later candidates must beat what this one really scores.
-        if (commit == lc.rebasedCommit)
+        // candidate's favour, and later candidates must beat what this one really scores. Paired (ADR-0013): the
+        // improvement was already decided on common seeds, so the fresh value is only what is stored.
+        const bool paired = m_spec.metric.paired;
+        if (paired && fresh) {
+            lc.confirmedValues.insert(commit, *fresh);
+        } else if (commit == lc.rebasedCommit) {
             lc.rebasedMetric = fresh;
-        else
+        } else {
             lc.metric = fresh;
-        if (!fresh || !improves(*fresh))
+        }
+        if (!fresh || (!paired && !improves(*fresh)))
             lc.unconfirmed = true;
         propose(k);
     };
@@ -1563,7 +1746,7 @@ void GoalEngine::confirmCandidate(int k, const QString &commit, const QString &b
         }
         Lane &lm = m_lanes[k];
         lm.measureTag = QStringLiteral("-confirm");
-        measureSamples(k, lm.dir, lm.cwd, baseCommit, commit, m_spec.metric.confirmSamples, alive, settle);
+        measureSamples(k, lm.dir, lm.cwd, baseCommit, commit, drawSeeds(m_spec.metric.confirmSamples), alive, settle);
     });
 }
 
@@ -1652,7 +1835,9 @@ void GoalEngine::rebaseCandidate(int k)
                 // Other lanes may propose while this one measures the combination.
                 releaseProposal(k);
                 l.measureTag = QStringLiteral("-rebase%1").arg(l.rebases);
-                auto requeue = [this, k, combined, onto](std::optional<double> metric, bool verified, bool verifyFailed) {
+                const QVector<quint64> seeds = drawSeeds(m_spec.metric.samples);
+                auto requeue = [this, k, combined, onto, seeds](std::optional<double> metric, std::optional<double> ref,
+                                                                bool verified, bool verifyFailed) {
                     Lane &lr = m_lanes[k];
                     if (!metric) {
                         // Not measured (failure or stop): no more replays, and an earlier measured combination, if
@@ -1662,45 +1847,78 @@ void GoalEngine::rebaseCandidate(int k)
                         lr.rebasedCommit = combined;
                         lr.rebasedBase = onto;
                         lr.rebasedMetric = metric;
+                        lr.rebasedSeeds = seeds;
+                        lr.rebasedBaseRef = ref;
                         lr.rebasedVerified = verified;
                         lr.rebasedVerifyFailed = verifyFailed;
                     }
                     queueProposal(k);
                 };
-                resetLane(k, combined, [this, k, alive, combined, onto, requeue](bool ok, const QString &err) {
+                resetLane(k, combined, [this, k, alive, combined, onto, seeds, requeue](bool ok, const QString &err) {
                     if (!alive())
                         return;
                     if (!ok || m_stopRequested) {
                         if (!ok)
                             say(QStringLiteral("  faixa %1: não foi possível preparar a combinação (%2).").arg(k + 1).arg(oneLine(err, 160)));
-                        requeue(std::nullopt, false, false);
+                        requeue(std::nullopt, std::nullopt, false, false);
                         return;
                     }
                     const Lane &lm = m_lanes[k];
-                    measure(k, lm.dir, lm.cwd, onto, combined, alive,
-                            [this, k, alive, requeue](std::optional<double> metric, const QString &merr) {
+                    measureSamples(k, lm.dir, lm.cwd, onto, combined, seeds, alive,
+                                   [this, k, alive, combined, onto, seeds, requeue](std::optional<double> metric, const QString &merr) {
                         if (!alive())
                             return;
                         if (!metric) {
                             say(QStringLiteral("  faixa %1: medição da combinação falhou: %2").arg(k + 1).arg(oneLine(merr, 160)));
-                            requeue(std::nullopt, false, false);
+                            requeue(std::nullopt, std::nullopt, false, false);
                             return;
                         }
                         say(QStringLiteral("  faixa %1: métrica da combinação %2.").arg(k + 1).arg(fmtMetric(metric)));
-                        if (!m_spec.verify || !improves(*metric)) {
-                            requeue(metric, false, false);
+                        auto verifyStep = [this, k, alive, requeue, metric](std::optional<double> ref) {
+                            if (!m_spec.verify || !improvesOn(*metric, ref, m_state.bestMetric)) {
+                                requeue(metric, ref, false, false);
+                                return;
+                            }
+                            if (m_stopRequested) {
+                                requeue(std::nullopt, std::nullopt, false, false);  // unverified: not proposed while stopping
+                                return;
+                            }
+                            verifyCandidate(k, alive, [this, requeue, metric, ref](bool ok, const QString &) {
+                                // A verification cancelled by a stop is not a failed verification.
+                                if (!ok && m_stopRequested)
+                                    requeue(std::nullopt, std::nullopt, false, false);
+                                else
+                                    requeue(metric, ref, ok, !ok);
+                            });
+                        };
+                        if (!m_spec.metric.paired) {
+                            verifyStep(std::nullopt);
                             return;
                         }
                         if (m_stopRequested) {
-                            requeue(std::nullopt, false, false);  // unverified: not proposed while stopping
+                            requeue(std::nullopt, std::nullopt, false, false);  // not compared: not proposed while stopping
                             return;
                         }
-                        verifyCandidate(k, alive, [this, requeue, metric](bool ok, const QString &) {
-                            // A verification cancelled by a stop is not a failed verification.
-                            if (!ok && m_stopRequested)
-                                requeue(std::nullopt, false, false);
-                            else
-                                requeue(metric, ok, !ok);
+                        // goal.metric.paired (ADR-0013): the best the change was replayed onto, on the combination's seeds.
+                        measureReference(k, onto, combined, *metric, seeds, QStringLiteral("base"),
+                                         m_lanes[k].measureTag + QStringLiteral("-ref"), alive,
+                                         [this, k, alive, combined, requeue, verifyStep](std::optional<double> ref, const QString &) {
+                            if (!alive())
+                                return;
+                            if (!ref) {
+                                requeue(std::nullopt, std::nullopt, false, false);
+                                return;
+                            }
+                            resetLane(k, combined, [this, k, alive, requeue, verifyStep, ref](bool ok, const QString &e) {
+                                if (!alive())
+                                    return;
+                                if (!ok) {
+                                    say(QStringLiteral("  faixa %1: não foi possível voltar à combinação (%2).").arg(k + 1).arg(oneLine(e, 160)));
+                                    requeue(std::nullopt, std::nullopt, false, false);
+                                    return;
+                                }
+                                verifyStep(ref);
+                            });
                         });
                     });
                 });
@@ -1710,24 +1928,21 @@ void GoalEngine::rebaseCandidate(int k)
 }
 
 void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional<double> &metric, bool verified,
-                               const QString &via)
+                               const QString &via, const std::optional<double> &reference)
 {
     const QString oldBest = m_state.bestCommit;
     const Alive alive = laneAlive(k);
-    auto cas = [this, k, alive, oldBest, metric, verified, via](const QString &newCommit) {
+    auto cas = [this, k, alive, oldBest, metric, verified, via, reference](const QString &newCommit) {
         // Advance best by CAS: only if nobody moved it since this proposal was decided.
         git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.bestRef, newCommit, oldBest },
-                 [this, k, alive, oldBest, newCommit, metric, verified, via](const ProcessResult &r) {
+                 [this, k, alive, oldBest, newCommit, metric, verified, via, reference](const ProcessResult &r) {
             if (!alive())
                 return;
             Lane &l = m_lanes[k];
             if (!r.ok()) {
                 say(QStringLiteral("  faixa %1: CAS do melhor falhou (%2); candidato descartado.")
                         .arg(k + 1).arg(oneLine(QString::fromUtf8(r.output), 160)));
-                l.failed = true;
-                l.failKind = QStringLiteral("cas_conflict");
-                l.failReason = QStringLiteral("conflito ao avançar o melhor (CAS)");
-                finishAttempt(k, Outcome::Failed);
+                failProposal(k, QStringLiteral("cas_conflict"), QStringLiteral("conflito ao avançar o melhor (CAS)"));
                 return;
             }
             const std::optional<double> previous = m_state.bestMetric;
@@ -1743,6 +1958,11 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
                 how = QStringLiteral("combinada com o melhor");
             else if (via == QLatin1String("replaced"))
                 how = QStringLiteral("substituiu o melhor");
+            if (reference) {
+                // Paired (ADR-0013): values of different measurements are not comparable; say what it beat.
+                const QString vs = QStringLiteral("melhor nas mesmas entradas: %1").arg(fmtMetric(reference));
+                how = how.isEmpty() ? vs : how + QStringLiteral("; ") + vs;
+            }
             recordHistory(l, QStringLiteral("kept"), how, newCommit, metric);
             QJsonObject p;
             p.insert("iteration", l.iteration);
@@ -1754,6 +1974,8 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
             p.insert("metric", *metric);
             if (previous)
                 p.insert("previous_metric", *previous);
+            if (reference)
+                p.insert("reference_metric", *reference);
             p.insert("agents", QJsonArray::fromStringList(l.agentsUsed));
             event(QStringLiteral("goals.candidate_kept"), p);
             say(QStringLiteral("  faixa %1: MANTIDA — %2 → %3 (%4)%5.")
@@ -1776,18 +1998,15 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
             return;
         const QString replaced = QString::fromUtf8(rc.output).section(QLatin1Char('\n'), 0, 0).trimmed();
         if (!rc.ok() || !isObjectId(replaced)) {
-            Lane &l = m_lanes[k];
-            l.failed = true;
-            l.failKind = QStringLiteral("git_failed");
-            l.failReason = QStringLiteral("commit sobre o melhor falhou: %1").arg(oneLine(QString::fromUtf8(rc.output), 200));
-            finishAttempt(k, Outcome::Failed);
+            failProposal(k, QStringLiteral("git_failed"),
+                         QStringLiteral("commit sobre o melhor falhou: %1").arg(oneLine(QString::fromUtf8(rc.output), 200)));
             return;
         }
         cas(replaced);
     });
 }
 
-void GoalEngine::discardCandidate(int k, const QString &kind, const QString &reason)
+void GoalEngine::discardCandidate(int k, const QString &kind, const QString &reason, const std::optional<double> &reference)
 {
     const Lane &l = m_lanes[k];
     ++m_state.discarded;
@@ -1802,6 +2021,8 @@ void GoalEngine::discardCandidate(int k, const QString &kind, const QString &rea
         if (l.rebasedMetric)
             p.insert("rebased_metric", *l.rebasedMetric);
     }
+    if (reference)
+        p.insert("reference_metric", *reference);
     p.insert("reason", reason);
     p.insert("kind", kind);
     event(QStringLiteral("goals.candidate_discarded"), p);
@@ -1816,22 +2037,24 @@ void GoalEngine::discardCandidate(int k, const QString &kind, const QString &rea
 void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                          const QString &candidateCommit, Alive alive, MetricDone done)
 {
-    measureSamples(k, laneDir, cwd, baseCommit, candidateCommit, m_spec.metric.samples, alive, done);
+    measureSamples(k, laneDir, cwd, baseCommit, candidateCommit, drawSeeds(m_spec.metric.samples), alive, done);
 }
 
 void GoalEngine::measureSamples(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                                const QString &candidateCommit, int samples, Alive alive, MetricDone done)
+                                const QString &candidateCommit, const QVector<quint64> &seeds, Alive alive, MetricDone done)
 {
+    const int samples = int(seeds.size());
     if (samples <= 1 || !m_spec.metric.judgeRole.isEmpty()) {
-        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, 0, alive, done);
+        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, 0, seeds.value(0), alive, done);
         return;
     }
     // Noisy metrics (timings on a shared host) kept lucky single samples in the benchmarks (2026-12-18);
     // goal.metric.samples runs the command several times and aggregates (median by default).
     auto values = std::make_shared<QVector<double>>();
     auto step = std::make_shared<std::function<void()>>();
-    *step = [this, k, laneDir, cwd, baseCommit, candidateCommit, samples, values, step, alive, done]() {
-        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, values->size(), alive,
+    *step = [this, k, laneDir, cwd, baseCommit, candidateCommit, seeds, samples, values, step, alive, done]() {
+        const int sample = int(values->size());
+        measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, sample, seeds.at(sample), alive,
                     [this, samples, values, step, alive, done](std::optional<double> v, const QString &err) {
             if (!alive()) {
                 *step = nullptr;  // break the self-reference
@@ -1870,7 +2093,7 @@ void GoalEngine::measureSamples(int k, const QString &laneDir, const QString &cw
 }
 
 void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                             const QString &candidateCommit, int sample, Alive alive, MetricDone done)
+                             const QString &candidateCommit, int sample, quint64 seed, Alive alive, MetricDone done)
 {
     if (!m_spec.metric.judgeRole.isEmpty()) {
         // The judge sees the candidate's own change: from the best its attempt started from (or the best it was
@@ -1887,6 +2110,10 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
     const QString tag = (k >= 0 && k < m_lanes.size()) ? m_lanes[k].measureTag : QString();
     const QString log = laneLog(k, sample > 0 ? QStringLiteral("metric%1-%2").arg(tag).arg(sample + 1)
                                               : QStringLiteral("metric") + tag);
+    // Metrics with random inputs derive them from the seed, so a reference can be measured on the same inputs
+    // (goal.metric.paired, ADR-0013). The seed goes only to the command's standard input, a pipe the metric drains before
+    // any code under test runs: an environment variable stays readable in /proc/<pid>/environ of the processes that
+    // inherit it, the code under test included.
     runMeasured(k, m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, commandEnv(k), log, alive,
                 [this, alive, done](const ProcessResult &r) {
         if (!alive())
@@ -1911,7 +2138,7 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
             return;
         }
         done(v, QString());
-    });
+    }, QByteArray::number(seed) + '\n');
 }
 
 void GoalEngine::scrubProtected(int k, std::function<void(bool, QString)> done)
@@ -1975,12 +2202,13 @@ void GoalEngine::scrubProtected(int k, std::function<void(bool, QString)> done)
 
 void GoalEngine::runMeasured(int k, const QString &command, const QString &cwd, int timeoutMs,
                              const QProcessEnvironment &env, const QString &logPath, Alive alive,
-                             std::function<void(const ProcessResult &)> done)
+                             std::function<void(const ProcessResult &)> done, const QByteArray &stdinData)
 {
     // A stop requested while the protected paths are scrubbed cancels the command as if it had already started;
     // one started while stopping (a goal confirmation that is still proposed) runs as before.
     const bool stopping = m_stopRequested;
-    scrubProtected(k, [this, command, cwd, timeoutMs, env, logPath, alive, stopping, done](bool ok, const QString &err) {
+    scrubProtected(k, [this, command, cwd, timeoutMs, env, logPath, alive, stopping, done, stdinData](bool ok,
+                                                                                                     const QString &err) {
         if (!alive())
             return;
         ProcessResult r;
@@ -1995,7 +2223,7 @@ void GoalEngine::runMeasured(int k, const QString &command, const QString &cwd, 
             done(r);
             return;
         }
-        track(shell(command, cwd, timeoutMs, env, logPath, done));
+        track(shell(command, cwd, timeoutMs, env, logPath, done, stdinData));
     });
 }
 
@@ -2045,6 +2273,55 @@ void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int a
             return;
         }
         done(std::nullopt, r.ok() ? QStringLiteral("o juiz não devolveu {\"score\": n}") : r.error);
+    });
+}
+
+void GoalEngine::measureReference(int k, const QString &reference, const QString &candidate, double candidateMetric,
+                                  const QVector<quint64> &seeds, const QString &against, const QString &tag, Alive alive,
+                                  MetricDone done)
+{
+    // goal.metric.paired (ADR-0013): the reference runs the same metric on the candidate's seeds, in the same order, so
+    // what both programs are measured on is the same; only the difference between them is left to the noise.
+    auto report = [this, k, reference, candidate, candidateMetric, seeds, against, done](std::optional<double> value,
+                                                                                         const QString &err) {
+        QJsonObject p;
+        p.insert("iteration", laneIteration(k));
+        p.insert("lane", k + 1);
+        p.insert("commit", candidate);
+        p.insert("metric", candidateMetric);
+        p.insert("reference_commit", reference);
+        if (value)
+            p.insert("reference_metric", *value);
+        else
+            p.insert("error", oneLine(err, 300));
+        p.insert("against", against);
+        p.insert("seeds_digest", seedsDigest(seeds));
+        p.insert("samples", int(seeds.size()));
+        event(QStringLiteral("goals.reference_measured"), p);
+        const QString what = against == QLatin1String("best") ? QStringLiteral("melhor atual") : QStringLiteral("ponto de partida");
+        say(value ? QStringLiteral("  faixa %1: %2 %3 nas mesmas entradas: %4 (candidato %5).")
+                            .arg(k + 1).arg(what, reference.left(12), fmtMetric(value), fmtMetric(candidateMetric))
+                  : QStringLiteral("  faixa %1: a medição do %2 %3 nas mesmas entradas falhou: %4")
+                            .arg(k + 1).arg(what, reference.left(12), oneLine(err, 160)));
+        done(value, err);
+    };
+    resetLane(k, reference, [this, k, reference, seeds, tag, alive, report](bool ok, const QString &err) {
+        if (!alive())
+            return;
+        if (!ok) {
+            report(std::nullopt, err);
+            return;
+        }
+        Lane &l = m_lanes[k];
+        const QString previousTag = l.measureTag;
+        l.measureTag = tag;
+        measureSamples(k, l.dir, l.cwd, reference, reference, seeds, alive,
+                       [this, k, previousTag, alive, report](std::optional<double> value, const QString &merr) {
+            if (!alive())
+                return;
+            m_lanes[k].measureTag = previousTag;
+            report(value, merr);
+        });
     });
 }
 
@@ -2261,6 +2538,9 @@ QString GoalEngine::goalBlock() const
     QString s = QStringLiteral("## Meta\n%1\n\nMétrica: %2.\n").arg(m_spec.goalDescription, m_spec.metricLabel());
     if (m_spec.verify)
         s += QStringLiteral("Toda melhoria só é aceita se `%1` passar.\n").arg(m_spec.verify->command);
+    if (m_spec.metric.paired)
+        s += QStringLiteral("Medição pareada: a cada comparação, o candidato e o melhor são medidos nas mesmas entradas, "
+                            "sorteadas de novo a cada medição. Valores de medições diferentes não são comparáveis entre si.\n");
     if (m_spec.lanes > 1 && m_state.bestLane >= 0)
         s += QStringLiteral("Melhor resultado até agora: %1 (iteração %2 da faixa %3).\n")
                 .arg(fmtMetric(m_state.bestMetric)).arg(m_state.bestIteration).arg(m_state.bestLane + 1);
@@ -2410,14 +2690,14 @@ bool GoalEngine::improves(double candidate) const
     return beats(candidate, m_state.bestMetric);
 }
 
-bool GoalEngine::qualifies(const std::optional<double> &metric, bool verified) const
+bool GoalEngine::improvesOn(double candidate, const std::optional<double> &pairedRef,
+                            const std::optional<double> &stored) const
 {
-    return metric && improves(*metric) && (verified || !m_spec.verify);
-}
-
-bool GoalEngine::better(double a, double b) const
-{
-    return m_spec.metric.direction == Direction::Minimize ? a < b : a > b;
+    // Did a measured candidate improve on what it is compared with? Paired (ADR-0013): on the reference measured on the
+    // candidate's own seeds, and nothing is known without one; otherwise on the reference's stored value.
+    if (m_spec.metric.paired)
+        return pairedRef && beats(candidate, *pairedRef);
+    return beats(candidate, stored);
 }
 
 int GoalEngine::laneIteration(int lane) const
@@ -2479,7 +2759,8 @@ SandboxPolicy GoalEngine::agentSandbox(const AgentProfile &profile, const QStrin
 }
 
 ProcessTask *GoalEngine::shell(const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
-                               const QString &logPath, std::function<void(const ProcessResult &)> done)
+                               const QString &logPath, std::function<void(const ProcessResult &)> done,
+                               const QByteArray &stdinData)
 {
     ProcessTask::Options o;
     o.program = QStringLiteral("/bin/sh");
@@ -2488,6 +2769,7 @@ ProcessTask *GoalEngine::shell(const QString &command, const QString &cwd, int t
     o.timeoutMs = timeoutMs;
     o.env = env;
     o.logPath = logPath;
+    o.stdinData = stdinData;
     if (m_spec.sandboxEnabled()) {
         SandboxPolicy p;
         p.enabled = true;

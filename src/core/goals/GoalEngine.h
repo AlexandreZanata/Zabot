@@ -105,6 +105,21 @@ private:
         // took back an improvement (the candidate is then discarded as "unconfirmed")
         QSet<QString> confirmed;
         bool unconfirmed = false;
+        // goal.metric.paired (ADR-0013): the seeds the candidate and the combination were measured on, the commit each
+        // was built on measured again on the same seeds, and the current best measured on an option's seeds at the
+        // proposal when best is no longer that option's base (keyed by the option's commit)
+        QVector<quint64> seeds;
+        std::optional<double> baseRef;
+        QVector<quint64> rebasedSeeds;
+        std::optional<double> rebasedBaseRef;
+        struct BestRef {
+            QString best;                  // the best commit that was measured
+            std::optional<double> value;   // its value on the option's seeds (empty: the measurement failed)
+            QString error;
+        };
+        QHash<QString, BestRef> bestRefs;
+        QHash<QString, double> confirmedValues;  // paired: the goal confirmation's fresh value, stored when kept
+        int bestReferences = 0;                  // proposal-time references of this attempt (log names)
     };
     enum class Outcome { Kept, Discarded, Failed };
 
@@ -145,17 +160,24 @@ private:
     void propose(int lane);
     void rebaseCandidate(int lane);
     void confirmCandidate(int lane, const QString &commit, const QString &baseCommit, double measured);
+    void measureBestReference(int lane, const QString &commit, const QVector<quint64> &seeds, double candidateMetric);
     void keepCandidate(int lane, const QString &commit, const std::optional<double> &metric, bool verified,
-                       const QString &via);
-    void discardCandidate(int lane, const QString &kind, const QString &reason);
+                       const QString &via, const std::optional<double> &reference);
+    void discardCandidate(int lane, const QString &kind, const QString &reason,
+                          const std::optional<double> &reference = std::nullopt);
+    void failProposal(int lane, const QString &kind, const QString &reason);
 
     // measurement
     void measure(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                  const QString &candidateCommit, Alive alive, MetricDone done);
     void measureSamples(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                        const QString &candidateCommit, int samples, Alive alive, MetricDone done);
+                        const QString &candidateCommit, const QVector<quint64> &seeds, Alive alive, MetricDone done);
     void measureOnce(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                     const QString &candidateCommit, int sample, Alive alive, MetricDone done);
+                     const QString &candidateCommit, int sample, quint64 seed, Alive alive, MetricDone done);
+    // goal.metric.paired: measures `reference` on the candidate's seeds in the lane's worktree (left at `reference`)
+    void measureReference(int lane, const QString &reference, const QString &candidate, double candidateMetric,
+                          const QVector<quint64> &seeds, const QString &against, const QString &tag, Alive alive,
+                          MetricDone done);
     void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
                MetricDone done);
     void verifyCandidate(int lane, Alive alive, std::function<void(bool verified, QString error)> done);
@@ -163,9 +185,10 @@ private:
     // are removed and tracked files changed since HEAD are restored (goals.protected_reverted, stage measurement).
     void scrubProtected(int lane, std::function<void(bool ok, QString error)> done);
     // Every metric and verification command: scrubProtected, then the command in the sandbox. A failed scrub is a
-    // command that did not start.
+    // command that did not start. stdinData goes to the command's standard input (the metric's seed, ADR-0013).
     void runMeasured(int lane, const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
-                     const QString &logPath, Alive alive, std::function<void(const ProcessResult &)> done);
+                     const QString &logPath, Alive alive, std::function<void(const ProcessResult &)> done,
+                     const QByteArray &stdinData = QByteArray());
 
     // agents
     QString pickProfile(const QString &role, int lane, const QSet<QString> &exclude) const;
@@ -191,8 +214,7 @@ private:
     // utilities
     bool beats(double candidate, const std::optional<double> &reference) const;
     bool improves(double candidate) const;
-    bool qualifies(const std::optional<double> &metric, bool verified) const;
-    bool better(double a, double b) const;
+    bool improvesOn(double candidate, const std::optional<double> &pairedRef, const std::optional<double> &stored) const;
     bool goalReached() const;
     bool hitsTarget(double metric) const;
     QString fmtMetric(const std::optional<double> &m) const;
@@ -201,8 +223,10 @@ private:
     Alive laneAlive(int lane) const;
     QProcessEnvironment commandEnv(int lane) const;
     SandboxPolicy agentSandbox(const AgentProfile &profile, const QString &cwd) const;
+    // stdinData, if any, is written to the command's standard input, which is then closed (otherwise /dev/null).
     ProcessTask *shell(const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
-                       const QString &logPath, std::function<void(const ProcessResult &)> done);
+                       const QString &logPath, std::function<void(const ProcessResult &)> done,
+                       const QByteArray &stdinData = QByteArray());
     void checkLaneGitLink(int lane);
     ProcessTask *track(ProcessTask *t);
     void persist();

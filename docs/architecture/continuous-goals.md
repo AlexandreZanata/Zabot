@@ -3,7 +3,7 @@ id: arch-continuous-goals
 title: Continuous goal — autonomous research and goal loop
 status: current
 updated: 2026-12-19
-related: [ADR-0010, ADR-0012, ADR-0005, ADR-0008, arch-native-agents, arch-orchestrator]
+related: [ADR-0010, ADR-0012, ADR-0013, ADR-0005, ADR-0008, arch-native-agents, arch-orchestrator]
 schema: docs/protocol/schemas/goal-spec.schema.json
 ---
 
@@ -27,7 +27,7 @@ Zabot takes care of the rest:
 - failure recovery;
 - persistence.
 
-Decision and limits in [ADR-0010](../adr/0010-continuous-goals.md); asynchronous lanes in [ADR-0012](../adr/0012-asynchronous-goal-lanes.md). State: **[exists]** as `zabotctl goal` (headless). The UI screen comes in F1/F2.
+Decision and limits in [ADR-0010](../adr/0010-continuous-goals.md); asynchronous lanes in [ADR-0012](../adr/0012-asynchronous-goal-lanes.md); paired measurement in [ADR-0013](../adr/0013-paired-goal-measurement.md). State: **[exists]** as `zabotctl goal` (headless). The UI screen comes in F1/F2.
 
 ## 1. How the lanes work
 
@@ -75,6 +75,7 @@ flowchart TD
   2. The engine makes the commit.
   3. The metric runs (`goal.metric.command` + `pattern`, or the judge agent's score `goal.metric.judge`), once or
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
+     Every run of a command metric gets a seed on its standard input (see **Metric environment** below).
   4. If the candidate improves, `goal.verify` runs.
   5. **Goal confirmation** (`goal.metric.confirm_samples` > 0): a candidate whose value meets the target is measured
      again with that many fresh runs (same aggregate) before it is proposed, while the proposal stays with its lane so
@@ -86,11 +87,27 @@ flowchart TD
      Size `confirm_samples` to the noise of the metric: with real agents on `compression-random@hard`, 3 fresh runs
      rejected two lucky 9.84s, but one of the two goals they confirmed measured 9.20 over 9 more runs; 9 runs
      separate the two.
+  6. **Paired measurement** (`goal.metric.paired: true`, ADR-0013): for metrics whose inputs are random (generated
+     corpora, sampled instances) or whose host drifts (timings), a candidate is only compared with a reference measured
+     **on the candidate's own seeds**:
+     - right after step 3, the lane's worktree is reset to the commit the candidate was built on, the metric runs again
+       with the same seeds in the same order, and the worktree goes back to the candidate. "Improves" (for
+       `goal.verify` in step 4, and for the replay onto a newer best) means beating that reference by `min_delta`;
+     - when `best` moved meanwhile, the current best is measured on the candidate's seeds at the proposal, while the
+       proposal is held (as for a goal confirmation), so `best` cannot move between the reference and the CAS;
+     - the stored value of `best` is still the kept candidate's own value; values from different measurements are not
+       compared with each other any more, and the agents' prompt says so;
+     - with `confirm_samples`, the confirmation still measures the candidate alone on fresh seeds and decides only the
+       target: the improvement was already decided on common seeds, so the candidate is kept with the fresh value.
+
+     Cost: each candidate (and each combination) is measured twice, `samples` runs each. Worth it when the inputs
+     vary: on `compression-random`'s generator, two compressors that differ by about 0.01 differed by up to ±0.39
+     (median of 3) on separate inputs, and by at most 0.01 on shared ones.
 
   **Before every metric command and verification run** (each sample, the baseline, a confirmation, the re-measurement
-  of a combination), protected paths are made to hold exactly what the measured commit holds: untracked and
-  git-ignored files under them are removed (`git clean -ffdx -- <protected>`) and tracked files changed since the
-  commit are restored (`goals.protected_reverted` with `stage: "measurement"`). Ignored files survive the
+  of a combination, a paired reference), protected paths are made to hold exactly what the measured commit holds:
+  untracked and git-ignored files under them are removed (`git clean -ffdx -- <protected>`) and tracked files changed
+  since the commit are restored (`goals.protected_reverted` with `stage: "measurement"`). Ignored files survive the
   `git clean -fd` between attempts and never show in a diff. A review on 2026-12-19 found that an agent could plant
   `bench/__pycache__/costclock.cpython-312.pyc`, compiled with an unchecked hash (PEP 552). Python loads such a file
   without reading the protected source, so the planted file decided the metric's output. The same worked for
@@ -98,6 +115,27 @@ flowchart TD
   protected file for the next sample or for the verification. The reset at the start of each attempt also removes
   untracked and ignored files under protected paths, whatever `workspace.clean` says. Outside protected paths ignored
   files stay (build caches): a metric that could load one of them must guard against it itself (section 6).
+- **Metric environment:** the metric command, `goal.verify` and `command` nodes get `ZABOT_GOAL_RUN_ID`,
+  `ZABOT_GOAL_LANE` and `ZABOT_GOAL_ITERATION`.
+  - **The seed.** Each run of a command metric also gets a seed on its **standard input**, a pipe: a 64-bit decimal
+    integer and a newline, then end of input (other commands get `/dev/null`). It is drawn from the system CSPRNG when the
+    measurement starts (after the candidate is committed), one per sample; a paired reference reuses the candidate's
+    seeds.
+  - **Never in the environment or the arguments.** The seed is never put there, both readable through `/proc`, and
+    never written to a log, the journal or the worktree.
+  - **What the metric must do (ADR-0013, item 6).** A metric with random inputs derives them from the seed, and the
+    code it measures must not be able to recover it: code that knows the seed can rebuild the inputs instead of
+    processing them. So the metric:
+    - makes itself non-dumpable before it drains its standard input (a wrapper such as `bench/nocache.sh` that
+      `exec`s it holds the same pipe, which is then empty);
+    - runs the code under test only in child processes that never held the seed;
+    - never prints the seed;
+    - uses a generator whose output reveals neither the seed nor its state (a keyed hash in counter mode).
+
+    `compression-random`'s `bench/evaluate.py` shows how. To run it by hand, take its input from a terminal or
+    `/dev/null` and it draws its own seed.
+  - **The sandbox is part of the guarantee.** With it, each command has its own PID namespace, so the engine and the
+    other lanes are out of sight; without it there is no guarantee.
 - **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
   `git update-ref <ref> <new> <old>` (CAS).
   - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
@@ -113,6 +151,8 @@ flowchart TD
     which may hold what it lacked (another lane's fix); only the combination can then be kept.
   - When both the combination and the candidate alone beat `best`, the better one is kept. `best` is always a linear
     chain of measured (and verified) commits.
+  - With `goal.metric.paired`, "beats" means: beats its base and the current best, each measured on the option's own
+    seeds; between a combination and the candidate alone, the larger gain over the current best wins.
 
 ## 2. When the loop stops
 
@@ -250,8 +290,13 @@ Other guarantees that do not depend on the agent (INV-08):
   per-agent totals.
 - **Reason codes:** `goals.lane_failed` and `goals.candidate_discarded` carry a stable `kind` next to the human
   `reason` (which is PT-BR product text): `setup_failed`, `no_agent`, `node_failed`, `command_failed`, `stopped`,
-  `no_changes`, `git_failed`, `protected_restore_failed`, `metric_failed`, `verify_failed`, `cas_conflict` (`best`
-  moved outside the engine), `not_better`, `binary_rejected`, `rebase_conflict`.
+  `no_changes`, `git_failed`, `protected_restore_failed`, `metric_failed` (also a paired reference that could not be
+  measured), `verify_failed`, `cas_conflict` (`best` moved outside the engine), `not_better`, `binary_rejected`,
+  `rebase_conflict`, `unconfirmed`.
+- **Paired measurement:** `goals.reference_measured` records every reference (`against`: `base` or `best`) with the
+  candidate's value, the reference's value and `seeds_digest` (SHA-256 of the decimal seeds joined by `,`; equal
+  digests mean the same inputs, and the seeds themselves are never journaled); `goals.candidate_kept` and
+  `goals.candidate_discarded` carry `reference_metric`.
 - **Attempts:** `goals.iteration_started` and `goals.iteration_finished` come in pairs, one per lane attempt, with
   `lane`; `goals.candidate_kept` says how the candidate entered `best` (`via`: `direct`, `rebased`, `replaced`) and
   `goals.candidate_rebased` records each replay onto a newer best.
@@ -273,7 +318,7 @@ In `$ZABOT_DATA_DIR` or `~/.local/share/zabot-orq`, under `goals/<run_id>/` (nev
 | `spec.json` | Copy of the spec used |
 | `logs/engine.log` | What the engine did |
 | `logs/agents/*.log` | Prompts, replies and stderr of each session |
-| `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination) |
+| `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination, `*-confirm` for a goal confirmation; paired references: `metric*-ref` for the base, `metric-best<n>` for the current best) |
 | `lanes/<k>/` | The lanes' worktrees |
 | `control/stop` | Stop request (written by `zabotctl goal stop`, watched via inotify) |
 
@@ -288,6 +333,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.metric.baseline` | `required` | `optional` lets a run start when the baseline cannot be measured |
 | `goal.metric.samples` / `aggregate` | `1` / `median` | Run the metric command several times and aggregate (`median`, `min`, `max`, `mean`); for noisy metrics |
 | `goal.metric.confirm_samples` | `0` (off) | Fresh runs that must confirm a candidate that meets the target before the goal is met; needs `target`, command metrics only |
+| `goal.metric.paired` | `false` | Compare each candidate only with a reference measured on the candidate's own seeds (the seed on the metric's standard input); doubles the metric runs; command metrics only (ADR-0013) |
 | `goal.verify` | — | Gate: an improvement is kept only if the command exits with 0 |
 | `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |

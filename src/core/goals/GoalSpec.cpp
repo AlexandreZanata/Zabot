@@ -188,6 +188,8 @@ QString GoalSpec::metricLabel() const
                  .arg(*metric.target);
     else
         s += QStringLiteral("; sem alvo (melhorar sempre)");
+    if (metric.paired)
+        s += QStringLiteral("; comparação pareada (candidato e melhor nas mesmas entradas)");
     return s;
 }
 
@@ -241,7 +243,7 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     spec.goalDescription = r.str(goal, "description", "goal", true);
     const QJsonObject metric = r.object(goal, "metric", "goal", true);
     r.unknownKeys(metric, { "command", "judge", "rubric", "pattern", "direction", "target", "min_delta", "timeout_s", "baseline", "samples", "aggregate",
-                            "confirm_samples" },
+                            "confirm_samples", "paired" },
                   QStringLiteral("goal.metric"));
     spec.metric.command = r.str(metric, "command", "goal.metric", false);
     spec.metric.judgeRole = r.str(metric, "judge", "goal.metric", false);
@@ -301,6 +303,9 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
         r.error(QStringLiteral("goal.metric.confirm_samples só vale para métricas por comando."));
     if (spec.metric.confirmSamples > 0 && !spec.metric.target)
         r.error(QStringLiteral("goal.metric.confirm_samples exige goal.metric.target (confirma a meta)."));
+    spec.metric.paired = r.boolean(metric, "paired", "goal.metric", false);
+    if (spec.metric.paired && !spec.metric.judgeRole.isEmpty())
+        r.error(QStringLiteral("goal.metric.paired só vale para métricas por comando (o juiz não usa sementes)."));
 
     if (goal.contains("verify")) {
         const QJsonObject v = r.object(goal, "verify", "goal", false);

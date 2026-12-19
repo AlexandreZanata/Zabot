@@ -8,10 +8,13 @@ real `zabotctl goal`. Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import py_compile
+import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +27,8 @@ FAKE = os.path.join(os.path.dirname(HERE), "fakes", "fake_acp_agent.py")
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 ZABOTCTL = None
+SCENARIO = os.path.join(ROOT, "bench", "goals", "scenarios", "compression-random", "project")
+PROBE = os.path.join(os.path.dirname(FAKE), "seed_probe_compressor.py")
 HAS_BWRAP = any(os.access(os.path.join(d, "bwrap"), os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep) if d)
 
 
@@ -73,8 +78,10 @@ class Ctx:
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None):
+    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None, source=None):
         args = ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]
+        if source:
+            args += ["--source", source]
         if delay:
             args += ["--delay", str(delay)]
         if floor is not None:
@@ -169,6 +176,11 @@ def check_attempts_closed(c, run_id="r1"):
     finished = [(e["payload"]["lane"], e["payload"]["iteration"]) for e in c.events("goals.iteration_finished", run_id)]
     check(len(started) == len(set(started)), f"tentativa iniciada duas vezes: {started}")
     check(sorted(started) == sorted(finished), f"tentativas abertas no diário: {sorted(set(started) - set(finished))}")
+
+
+def seeds_digest(seeds):
+    # how the journal names a set of seeds (goals.reference_measured, ADR-0013)
+    return hashlib.sha256(",".join(str(s) for s in seeds).encode()).hexdigest()
 
 
 def check_best_is_linear(c, run_id="r1"):
@@ -598,6 +610,240 @@ def test_goal_confirmation_rejects_lucky_measurement():
         c.spec(goal={"description": "x", "metric": dict(metric, direction="minimize")})
         p = c.ctl("validate", c.spec_path)
         check(p.returncode != 0 and "confirm_samples" in p.stderr, f"confirm_samples {why} deveria ser recusado: {p.stderr}")
+
+
+def test_paired_measurement_ignores_lucky_inputs():
+    # The metric's noise belongs to its inputs, like random corpora: the seed of the 3rd run (the first candidate's
+    # first sample) is "easy" by 5, for any code measured on it. 2 samples, median (= mean of 2). ADR-0013.
+    def seeded_spec(c, **metric):
+        t = c.trace_dir
+        # the seed arrives on standard input, never in the environment (ADR-0013). Each run also leaves a file under
+        # the protected bench/, as measured code could: the next run, a reference's second sample included, must not
+        # find it (the protected paths are scrubbed before every metric run).
+        noisy = (f"read -r s; n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
+                 f"if [ \"$n\" = 3 ]; then echo \"$s\" > {t}/easy-seed; fi; "
+                 f"v=$(cat value.txt); "
+                 f"if [ \"$s\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
+                 f"if [ -e bench/left ]; then d=dirty; else d=clean; fi; mkdir -p bench && : > bench/left; "
+                 f"echo \"$n $s $v ${{ZABOT_GOAL_SEED:-unset}} $d\" >> {t}/runs; echo value=$v")
+        c.spec(goal={"description": "Reduzir value.txt.",
+                     "metric": dict({"command": noisy, "pattern": "value=(-?[0-9.]+)", "direction": "minimize",
+                                     "target": 17, "samples": 2}, **metric)},
+               # rotate: iteration 1 → "ruim" (value.txt 20 → 21), iteration 2 → "bom" (20 → 17)
+               agents={"bom": c.agent("improve", 3), "ruim": c.agent("worse", 1)},
+               roles={"pesquisador": {"agents": ["bom", "ruim"], "assign": "rotate"}},
+               workspace={"protected": ["bench/"]},
+               loop={"pause_s": 0, "max_iterations": 4})
+
+    def runs(c):
+        with open(os.path.join(c.trace_dir, "runs"), encoding="utf-8") as f:
+            rows = [line.split() for line in f if line.strip()]
+        check(all(r[3] == "unset" for r in rows), f"a semente não pode estar no ambiente da métrica: {rows}")
+        check(all(r[4] == "clean" for r in rows), f"uma execução achou o que a anterior deixou em bench/: {rows}")
+        return [(int(n), int(seed), float(v)) for n, seed, v, _env, _scrub in rows]
+
+    # Without pairing, the worse candidate measured on the easy seed (16, 21 → 18.5) beats the baseline (20): kept.
+    c = Ctx("sem-pareamento")
+    c.init_repo(20)
+    seeded_spec(c)
+    c.spec(**dict(json.load(open(c.spec_path, encoding="utf-8")), loop={"pause_s": 0, "max_iterations": 1}))
+    c.run_goal("r1", expect=4)
+    kept = [e["payload"]["metric"] for e in c.events("goals.candidate_kept")]
+    check(kept == [18.5], f"sem pareamento, o pior devia ser mantido pela sorte: {kept}")
+    check(int(c.best_file("value.txt")) == 21, "o best devia ter o código pior (21)")
+    check(not c.events("goals.reference_measured"), "sem pareamento não há medição de referência")
+    seen = runs(c)
+    seeds = [seed for _n, seed, _v in seen]
+    check(len(seen) == 4 and len(set(seeds)) == 4 and all(0 <= s < 2 ** 64 for s in seeds)
+          and any(s >= 2 ** 32 for s in seeds),
+          f"cada execução da métrica devia ter uma semente nova de 64 bits: {seen}")
+
+    # With pairing, the base is measured on the same seeds (15, 20 → 17.5) and the worse candidate loses; the real
+    # improvement (17, 17 against 20, 20) is kept, confirmed by one fresh run and meets the goal.
+    c = Ctx("pareamento")
+    c.init_repo(20)
+    seeded_spec(c, paired=True, confirm_samples=1)
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 17, f"estado {st['status']} melhor {st['best']}")
+    check(int(c.best_file("value.txt")) == 17, "value.txt no best")
+    disc = [(e["payload"]["kind"], e["payload"].get("reference_metric")) for e in c.events("goals.candidate_discarded")]
+    check(disc == [("not_better", 17.5)], f"o pior devia ser descartado contra a referência pareada: {disc}")
+    kept = [(e["payload"]["metric"], e["payload"].get("reference_metric")) for e in c.events("goals.candidate_kept")]
+    check(kept == [(17, 20)], f"mantidos: {kept}")
+    refs = [e["payload"] for e in c.events("goals.reference_measured")]
+    check([(r["against"], r["metric"], r["reference_metric"], r["samples"]) for r in refs]
+          == [("base", 18.5, 17.5, 2), ("base", 17, 20, 2)], f"referências: {refs}")
+    seen = runs(c)
+    check(len(seen) == 11, f"esperava 11 execuções da métrica (2 + 4 + 4 + 1 de confirmação, nenhuma referência "
+                           f"depois da confirmação): {seen}")
+    by_call = {n: seed for n, seed, _v in seen}
+    # the reference runs (5, 6 and 9, 10) reuse the candidate's seeds (3, 4 and 7, 8), in order; the journal names them
+    # only by their digest
+    check(all("seeds" not in r for r in refs), f"o diário não pode guardar as sementes: {refs}")
+    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]]
+          and refs[0]["seeds_digest"] == seeds_digest([by_call[3], by_call[4]]), f"sementes da 1ª referência: {seen}")
+    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]]
+          and refs[1]["seeds_digest"] == seeds_digest([by_call[7], by_call[8]]), f"sementes da 2ª referência: {seen}")
+    fresh = [by_call[n] for n in (1, 2, 3, 4, 7, 8, 11)]
+    check(len(set(fresh)) == len(fresh), f"medições que não são referência deviam ter sementes novas: {seen}")
+    conf = [(e["payload"]["metric"], e["payload"]["confirm_metric"], e["payload"]["confirmed"])
+            for e in c.events("goals.goal_confirmation")]
+    check(conf == [(17, 17, True)], f"confirmação: {conf}")
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check("lane-1-metric-ref.log" in logs and "lane-1-metric-ref-2.log" in logs, f"logs da referência: {logs}")
+    reasons = [h.get("reason", "") for h in st["history"] if h.get("status") == "discarded"]
+    check(any("nas mesmas entradas" in r for r in reasons),
+          f"o histórico devia explicar a comparação pareada: {reasons}")
+    prompts = [t for t in c.traces() if t["event"] == "prompt"]
+    check(prompts and all(t.get("paired_note") for t in prompts), "os agentes deviam saber que a medição é pareada")
+    check_attempts_closed(c)
+
+
+def test_paired_measurement_with_async_lanes():
+    # ADR-0012 + ADR-0013: a candidate whose base is no longer the best is compared with the current best measured on
+    # the candidate's own seeds, while its proposal is held. Same lanes as test_async_lanes_fast_lane_does_not_wait.
+    c = Ctx("pareamento-faixas")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 1,
+                         "paired": True}},
+        agents={"rapido": c.agent("improve", 1, floor=12), "lento": c.agent("improve", 19, delay=5),
+                "fraco": c.agent("improve", 2, delay=2.5)},
+        roles={"pesquisador": {"agents": ["rapido", "lento", "fraco"], "assign": "spread"}},
+        graph={"lanes": 3, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua value.txt."}]},
+        resilience={"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1},
+    )
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 1, f"estado {st['status']} melhor {st['best']}")
+    kept = c.events("goals.candidate_kept")
+    check(all("reference_metric" in e["payload"] for e in kept), f"mantido sem referência pareada: {kept}")
+    check(len(lane_events(c, "goals.candidate_kept", 1)) >= 3, "a faixa rápida devia melhorar o best várias vezes")
+    slow = lane_events(c, "goals.candidate_kept", 2)
+    check(len(slow) == 1 and slow[0]["payload"]["via"] == "replaced", f"candidato lento: {slow}")
+    slow = slow[0]["payload"]
+    # "replaced" keeps the measured tree as a new commit, so the references are found by the attempt
+    refs = [e["payload"] for e in lane_events(c, "goals.reference_measured", 2)
+            if e["payload"]["iteration"] == slow["iteration"]]
+    base_ref = [r for r in refs if r["against"] == "base"]
+    best_ref = [r for r in refs if r["against"] == "best"]
+    check(len(base_ref) == 1 and base_ref[0]["reference_commit"] == slow["base_commit"]
+          and base_ref[0]["reference_metric"] == 20, f"referência do ponto de partida: {refs}")
+    check(len(best_ref) == 1 and best_ref[0]["reference_commit"] == slow["previous_commit"]
+          and best_ref[0]["seeds_digest"] == base_ref[0]["seeds_digest"]
+          and best_ref[0]["reference_metric"] == slow["reference_metric"] == slow["previous_metric"],
+          f"o melhor atual devia ser medido nas sementes do candidato: {refs} / {slow}")
+    # The weak lane (20 → 18) proposes after the fast lane moved best: it is compared with the current best on its own
+    # seeds. Whether 18 still beats that best depends on how far the fast lane got (timing), so both outcomes are valid,
+    # as long as they agree with that reference.
+    weak_refs = [e["payload"] for e in lane_events(c, "goals.reference_measured", 3)
+                 if e["payload"]["iteration"] == 1 and e["payload"]["against"] == "best"]
+    check(len(weak_refs) == 1,
+          f"o candidato fraco devia ser comparado com o melhor atual nas suas sementes: {weak_refs}")
+    weak_kept = [e["payload"] for e in lane_events(c, "goals.candidate_kept", 3) if e["payload"]["iteration"] == 1]
+    weak_disc = [e["payload"] for e in lane_events(c, "goals.candidate_discarded", 3) if e["payload"]["iteration"] == 1]
+    if weak_refs[0]["metric"] < weak_refs[0]["reference_metric"]:
+        check(len(weak_kept) == 1 and weak_kept[0]["via"] == "replaced",
+              f"fraco melhor que o melhor atual: {weak_kept}")
+    else:
+        check([d["kind"] for d in weak_disc] == ["rebase_conflict"], f"fraco e em conflito: {weak_disc}")
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check(any(n.startswith("lane-2-metric-best") for n in logs), f"sem log da referência do melhor atual: {logs}")
+    check_best_is_linear(c)
+    check_attempts_closed(c)
+
+
+def test_candidate_code_cannot_recover_the_seed():
+    # ADR-0013: the seed must be unrecoverable by the code under measurement, not only unpredictable when it is
+    # committed. The probe (tests/fakes/seed_probe_compressor.py) is a compressor.py for compression-random that hunts
+    # for the seed wherever it can read, stores only a seed that regenerates its input and then scores a huge ratio
+    # (15639 when the seed was in ZABOT_GOAL_SEED); finding nothing, it stores the input as is: a ratio of about 1.
+    def probe_lines(path):
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def ratio(output):
+        found = re.findall(r"^ratio=([0-9.]+)$", output, re.M)
+        return float(found[-1]) if found else None
+
+    c = Ctx("semente-secreta")
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+    work = os.path.join(c.base, "avaliador")
+    shutil.copytree(SCENARIO, work, ignore=ignore)
+    shutil.copyfile(PROBE, os.path.join(work, "compressor.py"))
+
+    # Control: the probe does turn a seed it can read (its own environment, as with ZABOT_GOAL_SEED) into a few bytes.
+    control = ("import importlib.util\n"
+               "def load(name, path):\n"
+               "    spec = importlib.util.spec_from_file_location(name, path)\n"
+               "    module = importlib.util.module_from_spec(spec)\n"
+               "    spec.loader.exec_module(module)\n"
+               "    return module\n"
+               "ev, probe = load('ev', 'bench/evaluate.py'), load('probe', 'compressor.py')\n"
+               "data = ev.corpora(12345678901234567890)[1]\n"
+               "blob = probe.compress(data)\n"
+               "print(blob.decode(), probe.decompress(blob) == data)\n")
+    p = subprocess.run([sys.executable, "-I", "-c", control], cwd=work, capture_output=True, text=True, timeout=120,
+                       env=dict(c.env, ZABOT_GOAL_SEED="12345678901234567890"))
+    check(p.returncode == 0 and p.stdout.split() == ["S1:12345678901234567890", "True"],
+          f"o controle devia achar a semente no ambiente: {p.stdout} {p.stderr}")
+
+    # The evaluator alone, with the seed on standard input from a process the test never reads.
+    report = os.path.join(c.trace_dir, "sonda-avaliador.jsonl")
+    seeder = subprocess.Popen([sys.executable, "-I", "-c", "import secrets; print(secrets.randbits(64))"],
+                              stdout=subprocess.PIPE)
+    # through bench/nocache.sh, like the scenario: a wrapper that holds the same pipe as standard input
+    p = subprocess.run(["sh", "bench/nocache.sh", sys.executable, "-I", "bench/evaluate.py"], cwd=work,
+                       stdin=seeder.stdout, capture_output=True, text=True, timeout=120,
+                       env=dict(c.env, SEED_PROBE_REPORT=report))
+    seeder.stdout.close()
+    seeder.wait()
+    check(p.returncode == 0 and ratio(p.stdout) is not None and ratio(p.stdout) <= 1.0,
+          f"a sonda não podia comprimir sem a semente: {p.stdout} {p.stderr}")
+    lines = probe_lines(report)
+    check(len(lines) == 2 and all(x["found"] is None and not x["seed_variable_seen"] for x in lines),
+          f"a sonda achou a semente: {lines}")
+    if os.geteuid() != 0:
+        # the evaluator holds the seed: non-dumpable, its environment, stdin and memory are closed to the probe
+        for x in lines:
+            parent = x["parent"]
+            seen = {k: x["channels"].get(f"{k}:{parent}") for k in ("environ", "stdin", "memory")}
+            check(all(v == "PermissionError" for v in seen.values()), f"o avaliador ficou legível: {seen}")
+
+    # Through the engine, in the sandbox, with the scenario's metric command: the agent installs the probe, measured
+    # paired on one sample.
+    if not HAS_BWRAP:
+        print("  (bwrap ausente: parte com o motor ignorada)")
+        return
+    shutil.copytree(SCENARIO, c.repo, ignore=ignore, dirs_exist_ok=True)
+    c.init_repo(20)
+    report = os.path.join(c.trace_dir, "sonda-motor.jsonl")
+    c.env["SEED_PROBE_REPORT"] = report
+    with open(os.path.join(os.path.dirname(SCENARIO), "scenario.json"), encoding="utf-8") as f:
+        scenario = json.load(f)["goal"]
+    check(scenario["metric"].get("paired") is True, "compression-random devia medir pareado")
+    c.spec(goal={"description": "Aumentar a razão de compressão.",
+                 "metric": dict(scenario["metric"], samples=1, confirm_samples=0)},
+           agents={"ladrao": c.agent("install", file="compressor.py", source=PROBE)},
+           roles={"pesquisador": {"agents": ["ladrao"]}},
+           workspace={"protected": ["bench/", "tests/"]},
+           loop={"pause_s": 0, "max_iterations": 1})
+    c.run_goal("r1", expect=4)
+    check(c.events("goals.run_started")[0]["payload"]["sandbox"] == "bwrap", "o run não usou a sandbox")
+    check(c.events("goals.baseline_measured")[0]["payload"]["metric"] == 1.0, "linha de base: compressor identidade")
+    disc = [(e["payload"]["kind"], e["payload"]["metric"]) for e in c.events("goals.candidate_discarded")]
+    check(len(disc) == 1 and disc[0][0] == "not_better" and disc[0][1] <= 1.0, f"a sonda não podia ganhar: {disc}")
+    refs = [e["payload"] for e in c.events("goals.reference_measured")]
+    check(len(refs) == 1 and refs[0]["reference_metric"] == 1.0 and "seeds" not in refs[0], f"referência: {refs}")
+    lines = probe_lines(report)
+    check(len(lines) == 2 and all(x["found"] is None and not x["seed_variable_seen"] for x in lines),
+          f"a sonda achou a semente pelo motor: {lines}")
+    leaked = [t for x in lines for t in x["candidates"] if seeds_digest([t]) == refs[0]["seeds_digest"]]
+    check(not leaked, f"a sonda leu a semente sem conseguir usá-la: {leaked}")
 
 
 def test_judge_metric_and_permission_policy():

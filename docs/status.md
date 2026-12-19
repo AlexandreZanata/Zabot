@@ -222,8 +222,13 @@
 - **Asynchronous lanes (2026-12-19, ADR-0012, accepted after the round-2 benchmarks):** each lane proposes its candidate to `best` as soon as it is
   measured and starts its next attempt; candidates from an older best are replayed onto the new best and measured
   again, or kept with their measured tree when they conflict but are still better.
+- **Paired measurement (2026-12-19, ADR-0013, proposed):** every metric run gets a fresh 64-bit seed on its standard
+  input, never in its environment; with `goal.metric.paired` a candidate is compared only with a reference measured on
+  its own seeds (its base in the lane, and the current best at the proposal when best moved). `compression-random`
+  uses it; its evaluator keeps the seed out of reach of the compressor it measures, and a probe compressor checks it.
+  Not yet run with real agents.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
-  sample, baseline, confirmation, re-measurement) the engine removes untracked and git-ignored files under
+  sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
   removes them too. Before, an ignored bytecode cache planted by an agent (`bench/__pycache__/*.pyc` with an unchecked
   hash) survived `git clean -fd` and decided the metric, and code run by one sample could rewrite the metric for the
@@ -232,8 +237,8 @@
   `bench/nocache.sh` (no `.pyc` in play), so their `metric_rev` changed.
 - **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
 - **CI (2026-12-19):** [`.github/workflows/goals.yml`](../.github/workflows/goals.yml) builds the engine and `zabotctl` with `-Werror` on `src/core/goals` and `src/tools`, runs `tst_goalspec`, `test_goal_loop.py` and `test_bench_probe.py`, and runs `tools/check_docs.py`, on every PR and push to `main`.
-- **`tst_goalspec`:** 9/9 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values).
-- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 22 scenarios pass:
+- **`tst_goalspec`:** 10/10 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values, paired measurement needs a command metric).
+- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 26 scenarios pass:
   - goal reached with 2 lanes, graph and monitor;
   - rotation after a crash and quota exhaustion;
   - protected paths;
@@ -252,6 +257,14 @@
   - metric samples aggregated (median, min);
   - goal confirmation (`goal.metric.confirm_samples`): a lucky measurement that meets the target is measured again,
     kept with the fresh value or discarded as `unconfirmed`, and the goal is met only by a confirmed value;
+  - paired measurement (`goal.metric.paired`): with noise that belongs to the inputs, a worse candidate on lucky
+    inputs is kept without pairing and discarded with it; the reference reuses the candidate's seeds in order; with
+    asynchronous lanes, a candidate whose base is no longer the best is compared with the current best on its seeds;
+    a reference's samples are scrubbed like any other (a file left under a protected path by one run is gone for the
+    next);
+  - seed confidentiality: a probe compressor that hunts for its seed (environment, command lines, standard input and
+    memory of visible processes, run files) cannot recover it from `compression-random`'s evaluator, alone or through
+    the engine in the sandbox;
   - CLI guards, including refusal of the 0.6.x directory;
   - validation of the example by `zabotctl` and JSON Schema;
   - asynchronous lanes: a fast lane keeps several improvements while a slow lane works on its first attempt; the slow

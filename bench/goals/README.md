@@ -32,7 +32,7 @@ Each scenario is a folder with:
 | `routes` | Heuristic research (travelling salesman) | cost ≤ 46,500 | ≤ 42,500 |
 | `knapsack` | Exact goal while maximizing | value = 14,923 (optimum) | exact method required |
 | `compression` | Hard research, no zlib/lzma | ratio ≥ 3.2 | ≥ 4.8 |
-| `compression-random` | Generalization: two corpora generated afresh per sample, median of 3 | ratio ≥ 4.0 | ≥ 9.5 |
+| `compression-random` | Generalization: two corpora generated afresh per sample, median of 3, paired with the base on the same corpora (ADR-0013) | ratio ≥ 4.0 | ≥ 9.5 |
 | `bugs` | Fix 8 bugs | 0 failing tests | — |
 | `csv` | Implement from tests (RFC 4180) | 0 failing tests | — |
 | `lru` | Implement a class with O(1) operations | 0 failing tests | — |
@@ -83,6 +83,10 @@ now close this:
   `python3 -m unittest`, so a broken candidate would pass verification. Values are unchanged; the rev changed because
   `bench/` changed: `primes` 05215913 → a018e794, `pairs` bee61f2b → b777f40d, `compression-random` 9091a81e →
   e6851211.
+- **`compression-random`'s seed (ADR-0013):** the evaluator now takes the engine's seed from standard input, keeps it
+  out of reach of `compressor.py` (compress and decompress each run in a fresh interpreter), and generates the corpora
+  with BLAKE2b in counter mode. The corpora differ for the same seed, so the rev changed again: e6851211 →
+  210ac860. Values from earlier revs are not comparable.
 
 The other scenarios still run `python3` directly: the engine covers `bench/` and `tests/`, but not a sourceless
 `.pyc` in the project root.
@@ -132,6 +136,7 @@ Useful options:
   - status and goal; time to goal, iterations (the highest lane iteration), attempts (all lanes), best result;
   - how kept candidates entered `best` (`kept_via`: `direct`, `rebased`, `replaced`; ADR-0012);
   - goal confirmations (`goal_confirmations`: `confirmed`, `unconfirmed`; `goal.metric.confirm_samples`);
+  - paired references (`paired_references`: `base`, `best`; `goal.metric.paired`);
   - turns, p50/p90 latency, tokens and tool calls;
   - outcome codes of failed/discarded lanes (`verify_failed`, `no_changes`, `metric_failed`…), protected paths
     reverted (`protected_reverted`; `protected_reverted_in_measurement` counts the times the candidate's own code
