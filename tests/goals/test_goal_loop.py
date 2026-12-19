@@ -88,8 +88,9 @@ class Ctx:
             "loop": {"pause_s": 0},
             "resilience": {"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1, "quota_cooldown_s": 2},
             "permissions": "allow",
-            # the fake agent's trace must survive the sandbox (the rest of /tmp is private)
-            "sandbox": {"writable": [self.trace_dir]},
+            # The fake agent's trace must survive the sandbox (the rest of /tmp is private), and the fake agent
+            # itself must be readable when the checkout lives under /tmp (e.g. a CI or archive checkout).
+            "sandbox": {"writable": [self.trace_dir], "readable": [os.path.dirname(FAKE)]},
         }
         for k, v in over.items():
             s[k] = v
