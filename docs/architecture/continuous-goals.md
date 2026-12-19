@@ -77,10 +77,12 @@ flowchart TD
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
      Every run of a command metric gets a seed on its standard input (see **Metric environment** below).
   4. If the candidate improves, `goal.verify` runs.
+
      **Repair turn** (`goal.verify.repair_turns` > 0, ADR-0014): when the verification fails on a candidate built on
      the current best, the agent of the last writing agent node gets one turn to fix it, up to `repair_turns` times
-     per attempt. It is the same agent in its own session, even while cooling down from that node's timeout.
-     Otherwise another agent of the role repairs it, in a fresh session.
+     per attempt, in its own session. It repairs even while cooling down, if the cooldown comes from that node's own
+     timeout and the node's partial work was salvaged. Cooling down for any other reason, another agent of the role
+     repairs it, in a fresh session.
      - **Before the turn:** the lane goes back to exactly the candidate's commit.
      - **The prompt:** the metric against its reference, and the last 4,000 characters of the verification's
        output.
