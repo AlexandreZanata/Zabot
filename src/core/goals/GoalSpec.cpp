@@ -240,7 +240,8 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     r.unknownKeys(goal, { "description", "metric", "verify" }, QStringLiteral("goal"));
     spec.goalDescription = r.str(goal, "description", "goal", true);
     const QJsonObject metric = r.object(goal, "metric", "goal", true);
-    r.unknownKeys(metric, { "command", "judge", "rubric", "pattern", "direction", "target", "min_delta", "timeout_s", "baseline", "samples", "aggregate" },
+    r.unknownKeys(metric, { "command", "judge", "rubric", "pattern", "direction", "target", "min_delta", "timeout_s", "baseline", "samples", "aggregate",
+                            "confirm_samples" },
                   QStringLiteral("goal.metric"));
     spec.metric.command = r.str(metric, "command", "goal.metric", false);
     spec.metric.judgeRole = r.str(metric, "judge", "goal.metric", false);
@@ -295,6 +296,11 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
         r.error(QStringLiteral("goal.metric.aggregate deve ser \"median\", \"min\", \"max\" ou \"mean\"."));
     if (!spec.metric.judgeRole.isEmpty() && spec.metric.samples > 1)
         r.error(QStringLiteral("goal.metric.samples só vale para métricas por comando (o juiz já é um agente)."));
+    spec.metric.confirmSamples = r.integer(metric, "confirm_samples", "goal.metric", 0, 0, 25);
+    if (spec.metric.confirmSamples > 0 && !spec.metric.judgeRole.isEmpty())
+        r.error(QStringLiteral("goal.metric.confirm_samples só vale para métricas por comando."));
+    if (spec.metric.confirmSamples > 0 && !spec.metric.target)
+        r.error(QStringLiteral("goal.metric.confirm_samples exige goal.metric.target (confirma a meta)."));
 
     if (goal.contains("verify")) {
         const QJsonObject v = r.object(goal, "verify", "goal", false);

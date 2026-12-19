@@ -406,6 +406,8 @@ class Run:
             "attempts": state.get("stats", {}).get("attempts"),
             "kept_via": {v: sum(1 for e in ev("candidate_kept") if e["payload"].get("via") == v)
                          for v in ("direct", "rebased", "replaced")},
+            "goal_confirmations": {k: sum(1 for e in ev("goal_confirmation") if e["payload"].get("confirmed") == ok)
+                                   for k, ok in (("confirmed", True), ("unconfirmed", False))},
             "kept": state.get("stats", {}).get("kept"), "discarded": state.get("stats", {}).get("discarded"),
             "failed_lanes": state.get("stats", {}).get("failed_lanes"),
             "baseline": base[0]["payload"].get("metric") if base else None,

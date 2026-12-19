@@ -101,6 +101,10 @@ private:
         bool rebasedVerifyFailed = false;
         int rebases = 0;
         bool rebaseConflict = false;
+        // goal.metric.confirm_samples: candidates of this attempt already measured again, and whether a confirmation
+        // took back an improvement (the candidate is then discarded as "unconfirmed")
+        QSet<QString> confirmed;
+        bool unconfirmed = false;
     };
     enum class Outcome { Kept, Discarded, Failed };
 
@@ -140,6 +144,7 @@ private:
     void releaseProposal(int lane);
     void propose(int lane);
     void rebaseCandidate(int lane);
+    void confirmCandidate(int lane, const QString &commit, const QString &baseCommit, double measured);
     void keepCandidate(int lane, const QString &commit, const std::optional<double> &metric, bool verified,
                        const QString &via);
     void discardCandidate(int lane, const QString &kind, const QString &reason);
@@ -147,6 +152,8 @@ private:
     // measurement
     void measure(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                  const QString &candidateCommit, Alive alive, MetricDone done);
+    void measureSamples(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                        const QString &candidateCommit, int samples, Alive alive, MetricDone done);
     void measureOnce(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                      const QString &candidateCommit, int sample, Alive alive, MetricDone done);
     void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
@@ -180,6 +187,7 @@ private:
     bool qualifies(const std::optional<double> &metric, bool verified) const;
     bool better(double a, double b) const;
     bool goalReached() const;
+    bool hitsTarget(double metric) const;
     QString fmtMetric(const std::optional<double> &m) const;
     int laneIteration(int lane) const;
     QString laneLog(int lane, const QString &what) const;
