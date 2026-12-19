@@ -1,0 +1,24 @@
+{
+  "description": "Data transformation specified only by tests: totals, sorted groupings, month, best seller, average ticket with an exclusion rule, and validation (8 tests). Until 2026-12-18T20:55 two tests expected a total (165.5) that contradicted the per-region and per-month tests (161.5); with v0 instructions both models fitted the code to them, with v1 DeepSeek refused and reported the contradiction. Metric revision 566b55ba marks those runs.",
+  "goal": {
+    "description": "Make every test in tests/ pass by implementing summary in sales.py.",
+    "metric": {
+      "command": "python3 bench/count_failures.py",
+      "pattern": "^failures=(\\d+)$",
+      "direction": "minimize",
+      "target": 0,
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.3
+  },
+  "check": "python3 -c 'import sales'"
+}

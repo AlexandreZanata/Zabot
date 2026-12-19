@@ -1,0 +1,38 @@
+{
+  "description": "Hard research (maximize): compressor without compression libraries on a fixed text corpus (161 KB). References: order-0 Huffman ~1.7; zlib -9 3.47; lzma 4.05. Target 3.2 needs modelling (LZ77 + entropy coding, or a word dictionary); a word model with an adaptive range coder reached 4.33 in round 0, so the hard variant asks for 4.8.",
+  "goal": {
+    "description": "Make compressor.py reach a compression ratio of 3.2 or more on the corpus of bench/evaluate.py, with an exact round trip, at most 30 s, and without importing compression libraries.",
+    "metric": {
+      "command": "python3 bench/evaluate.py",
+      "pattern": "^ratio=([0-9.]+)$",
+      "direction": "maximize",
+      "target": 3.2,
+      "min_delta": 0.01,
+      "timeout_s": 120
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 8,
+    "max_hours": 0.5
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Make compressor.py reach a compression ratio of 4.8 or more on the corpus of bench/evaluate.py, with an exact round trip, at most 30 s, and without importing compression libraries.",
+    "metric": {
+      "target": 4.8
+    },
+    "loop": {
+      "max_iterations": 8
+    }
+  }
+}

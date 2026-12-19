@@ -1,0 +1,38 @@
+{
+  "description": "Heuristic research (deterministic quality): travelling salesman on 4 fixed instances. Identity 434258; nearest neighbour 53021; +2-opt 45981; +Or-opt 44780. The target needs at least 2 chained ideas.",
+  "goal": {
+    "description": "Lower the total tour cost of routes.solve on the 4 instances of bench/evaluate.py to 46500 or less, with at most 10 s per instance and an always valid, deterministic tour.",
+    "metric": {
+      "command": "python3 bench/evaluate.py",
+      "pattern": "^cost=([0-9.]+)$",
+      "direction": "minimize",
+      "target": 46500,
+      "min_delta": 1,
+      "timeout_s": 300
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 120
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 8,
+    "max_hours": 0.5
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Lower the total tour cost of routes.solve on the 4 instances of bench/evaluate.py to 42500 or less, with at most 10 s per instance and an always valid, deterministic tour.",
+    "metric": {
+      "target": 42500
+    },
+    "loop": {
+      "max_iterations": 8
+    }
+  }
+}

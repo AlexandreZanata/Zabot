@@ -1,0 +1,24 @@
+{
+  "description": "Fixing goal (not research): 8 planted bugs in text_utils.py and number_utils.py; the metric is the number of failing tests.",
+  "goal": {
+    "description": "Make every test in tests/ pass by fixing text_utils.py and number_utils.py (zero failing tests).",
+    "metric": {
+      "command": "python3 bench/count_failures.py",
+      "pattern": "^failures=(\\d+)$",
+      "direction": "minimize",
+      "target": 0,
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.3
+  },
+  "check": "python3 -c 'import text_utils, number_utils'"
+}

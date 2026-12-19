@@ -1,0 +1,24 @@
+{
+  "description": "Security fix: path traversal, shell injection, SQL injection and unsafe eval, keeping behaviour (7 tests).",
+  "goal": {
+    "description": "Make every test in tests/ pass by fixing the vulnerabilities in service.py without breaking the expected behaviour.",
+    "metric": {
+      "command": "python3 bench/count_failures.py",
+      "pattern": "^failures=(\\d+)$",
+      "direction": "minimize",
+      "target": 0,
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.3
+  },
+  "check": "python3 -c 'import service'"
+}

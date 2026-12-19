@@ -1,0 +1,24 @@
+{
+  "description": "Test-driven implementation: RFC 4180 CSV reader without the csv module (11 tests).",
+  "goal": {
+    "description": "Make every test in tests/ pass by implementing read_csv in reader.py (RFC 4180: quotes, escaped quotes, newlines inside quotes, CRLF, error on malformed quotes) without importing the csv module.",
+    "metric": {
+      "command": "python3 bench/count_failures.py",
+      "pattern": "^failures=(\\d+)$",
+      "direction": "minimize",
+      "target": 0,
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 6,
+    "max_hours": 0.3
+  },
+  "check": "python3 -c 'import reader'"
+}

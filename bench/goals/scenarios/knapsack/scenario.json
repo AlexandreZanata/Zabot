@@ -1,0 +1,35 @@
+{
+  "description": "Exact goal while maximizing: 0/1 knapsack on 4 instances; baseline (in order) 11684, greedy by ratio 14899, optimum 14923. The goal is the optimum.",
+  "goal": {
+    "description": "Make knapsack.solve reach a total value of 14923 (the optimum) on the 4 instances of bench/evaluate.py, with valid solutions and at most 5 s per instance.",
+    "metric": {
+      "command": "python3 bench/evaluate.py",
+      "pattern": "^value=(\\d+)$",
+      "direction": "maximize",
+      "target": 14923,
+      "timeout_s": 120
+    },
+    "verify": {
+      "command": "python3 -m unittest discover -s tests -q",
+      "timeout_s": 60
+    }
+  },
+  "workspace": {
+    "protected": [
+      "bench/",
+      "tests/"
+    ]
+  },
+  "loop": {
+    "max_iterations": 5,
+    "max_hours": 0.3
+  },
+  "check": "python3 -m unittest discover -s tests -q",
+  "hard": {
+    "description": "Make knapsack.solve reach a total value of 14923 (the optimum) on the 4 instances of bench/evaluate.py, with valid solutions, in at most 5 s per instance, using an exact method (no hard-coded answers).",
+    "metric": {},
+    "loop": {
+      "max_iterations": 5
+    }
+  }
+}
