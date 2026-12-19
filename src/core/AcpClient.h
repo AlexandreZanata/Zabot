@@ -35,6 +35,12 @@ public:
     void setAcpMcpTools(const QString &serverName, const QJsonArray &tools);
     void completeMcpToolCall(const QString &token, bool ok, const QString &text,
                              const QByteArray &imagePng = QByteArray());
+    // Restricts fs/read_text_file and fs/write_text_file to these roots (empty = unrestricted).
+    void setFsRoots(const QStringList &roots);
+    // With a strict model, a requested model that the agent does not offer (or rejects) emits
+    // configRejected and the session does not become ready, instead of falling back to the default model.
+    void setStrictModel(bool strict) { m_strictModel = strict; }
+    QString currentModel() const { return m_currentModel; }
 
     bool isRunning() const;
     bool isReady() const { return m_ready; }
@@ -54,6 +60,9 @@ signals:
     void failed(const QString &message);
     void stderrText(const QString &text);
     void mcpToolCall(const QString &token, const QString &name, const QJsonObject &arguments);
+    void exited(int exitCode);
+    void promptUsage(const QJsonObject &usage);
+    void configRejected(const QString &configId, const QString &value, const QString &message);
 
 private slots:
     void onStdout();
@@ -76,6 +85,7 @@ private:
     void sendLoadSessionRequest();
     void applyNextConfig();
     void flushPrompt();
+    bool fsAllowed(const QString &path) const;
 
     QProcess m_proc;
     QByteArray m_buf;
@@ -107,6 +117,10 @@ private:
     QHash<QString, QJsonValue> m_mcpPending;
     QList<QPair<QString, QJsonValue>> m_configQueue;
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
+    QStringList m_fsRoots;
+    bool m_strictModel = false;
+    QString m_currentModel;
+    QString m_modelConfigId;
 };
 
 } // namespace zabot

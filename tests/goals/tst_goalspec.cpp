@@ -1,0 +1,210 @@
+// Unit tests for the continuous-goal spec and the JSON extractor (ADR-0010).
+
+#include "core/goals/GoalEngine.h"
+#include "core/goals/GoalSpec.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace zabot::goals;
+
+class TstGoalSpec : public QObject
+{
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_dir;
+
+    QJsonObject validSpec() const
+    {
+        return QJsonDocument::fromJson(R"JSON({
+          "version": 1,
+          "name": "teste",
+          "instructions": "instrucoes.md",
+          "goal": {"description": "reduzir", "metric": {"command": "cat v", "pattern": "v=(\\d+)", "direction": "minimize", "target": 3}},
+          "agents": {"a": {"agent": "codex", "command": "fake"}, "b": {"agent": "gemini", "command": "fake"}},
+          "roles": {"pesquisador": {"agents": ["a", "b"]}},
+          "graph": {
+            "lanes": 2,
+            "nodes": [
+              {"id": "ler", "role": "pesquisador", "access": "read", "task": "leia"},
+              {"id": "ler2", "role": "pesquisador", "access": "read", "task": "leia também"},
+              {"id": "mudar", "continue": "ler", "task": "mude"},
+              {"id": "testar", "type": "command", "command": "true"}
+            ],
+            "edges": [["ler", "mudar"], ["ler2", "mudar"], ["mudar", "testar"]]
+          }
+        })JSON").object();
+    }
+
+    std::optional<GoalSpec> load(const QJsonObject &o, QStringList *errors)
+    {
+        const QString path = m_dir.filePath(QStringLiteral("goal.json"));
+        QFile f(path);
+        f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        f.write(QJsonDocument(o).toJson());
+        f.close();
+        return loadGoalSpec(path, errors);
+    }
+
+private slots:
+    void initTestCase()
+    {
+        QVERIFY(m_dir.isValid());
+        QFile f(m_dir.filePath(QStringLiteral("instrucoes.md")));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("# instruções\n");
+    }
+
+    void acceptsValidSpec()
+    {
+        QStringList errors;
+        const auto spec = load(validSpec(), &errors);
+        QVERIFY2(spec.has_value(), qPrintable(errors.join('\n')));
+        QCOMPARE(spec->lanes, 2);
+        QCOMPARE(spec->nodes.size(), 4);
+        QCOMPARE(spec->nodes[spec->nodeIndex("mudar")].role, QStringLiteral("pesquisador"));  // inherited via continue
+        QVERIFY(spec->isAncestor(spec->nodeIndex("ler"), spec->nodeIndex("testar")));
+        QVERIFY(spec->protectedPaths.contains(QStringLiteral(".zabot/")));
+        QCOMPARE(spec->topoOrder.last(), spec->nodeIndex("testar"));
+    }
+
+    void rejectsCycle()
+    {
+        QJsonObject o = validSpec();
+        QJsonObject g = o.value("graph").toObject();
+        QJsonArray edges = g.value("edges").toArray();
+        edges.append(QJsonArray{ "testar", "ler" });
+        g.insert("edges", edges);
+        o.insert("graph", g);
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        QVERIFY2(errors.join('\n').contains(QStringLiteral("ciclo")), qPrintable(errors.join('\n')));
+    }
+
+    void rejectsConcurrentWriters()
+    {
+        QJsonObject o = validSpec();
+        QJsonObject g = o.value("graph").toObject();
+        QJsonArray nodes = g.value("nodes").toArray();
+        QJsonObject n = nodes[1].toObject();
+        n.insert("access", "write");  // ler2 writes in parallel with ler
+        nodes[1] = n;
+        g.insert("nodes", nodes);
+        o.insert("graph", g);
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        QVERIFY2(errors.join('\n').contains(QStringLiteral("pode rodar junto")), qPrintable(errors.join('\n')));
+    }
+
+    void rejectsUnknownRoleAndProfile()
+    {
+        QJsonObject o = validSpec();
+        QJsonObject roles = o.value("roles").toObject();
+        roles.insert("juiz", QJsonObject{ { "agents", QJsonArray{ "inexistente" } } });
+        o.insert("roles", roles);
+        QJsonObject goal = o.value("goal").toObject();
+        QJsonObject metric = goal.value("metric").toObject();
+        metric.insert("judge", "outro");
+        goal.insert("metric", metric);
+        o.insert("goal", goal);
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        const QString all = errors.join('\n');
+        QVERIFY2(all.contains(QStringLiteral("inexistente")), qPrintable(all));
+        QVERIFY2(all.contains(QStringLiteral("exatamente um")), qPrintable(all));
+    }
+
+    void rejectsContinueFromNonAncestor()
+    {
+        QJsonObject o = validSpec();
+        QJsonObject g = o.value("graph").toObject();
+        QJsonArray nodes = g.value("nodes").toArray();
+        QJsonObject n = nodes[2].toObject();
+        n.insert("continue", "testar");
+        nodes[2] = n;
+        g.insert("nodes", nodes);
+        o.insert("graph", g);
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+    }
+
+    void rejectsUnknownFieldsAndBadProtectedPath()
+    {
+        QJsonObject o = validSpec();
+        o.insert("extra", 1);
+        o.insert("workspace", QJsonObject{ { "protected", QJsonArray{ "../fora" } } });
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        const QString all = errors.join('\n');
+        QVERIFY2(all.contains(QStringLiteral("extra")), qPrintable(all));
+        QVERIFY2(all.contains(QStringLiteral("../fora")), qPrintable(all));
+    }
+
+    void defaultsAndOptions()
+    {
+        QStringList errors;
+        auto spec = load(validSpec(), &errors);
+        QVERIFY2(spec.has_value(), qPrintable(errors.join('\n')));
+        QVERIFY(spec->rejectBinaryFiles);
+        QVERIFY(spec->salvageOnTimeout);
+        QVERIFY(spec->sandbox.toolchains);
+        QVERIFY(spec->metric.baselineRequired);
+        QCOMPARE(spec->metric.samples, 1);
+        QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Median);
+
+        QJsonObject o = validSpec();
+        QJsonObject goal = o.value("goal").toObject();
+        QJsonObject metric = goal.value("metric").toObject();
+        metric.insert("samples", 5);
+        metric.insert("aggregate", "min");
+        metric.insert("baseline", "optional");
+        goal.insert("metric", metric);
+        o.insert("goal", goal);
+        o.insert("workspace", QJsonObject{ { "binary_files", "allow" } });
+        o.insert("resilience", QJsonObject{ { "salvage_on_timeout", false } });
+        o.insert("sandbox", QJsonObject{ { "toolchains", false } });
+        spec = load(o, &errors);
+        QVERIFY2(spec.has_value(), qPrintable(errors.join('\n')));
+        QCOMPARE(spec->metric.samples, 5);
+        QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Min);
+        QVERIFY(!spec->metric.baselineRequired);
+        QVERIFY(!spec->rejectBinaryFiles);
+        QVERIFY(!spec->salvageOnTimeout);
+        QVERIFY(!spec->sandbox.toolchains);
+    }
+
+    void rejectsBadOptionValues()
+    {
+        QJsonObject o = validSpec();
+        QJsonObject goal = o.value("goal").toObject();
+        QJsonObject metric = goal.value("metric").toObject();
+        metric.insert("samples", 0);
+        metric.insert("aggregate", "p90");
+        metric.insert("baseline", "maybe");
+        goal.insert("metric", metric);
+        o.insert("goal", goal);
+        o.insert("workspace", QJsonObject{ { "binary_files", "sometimes" } });
+        QStringList errors;
+        QVERIFY(!load(o, &errors).has_value());
+        const QString all = errors.join('\n');
+        for (const char *key : { "samples", "aggregate", "baseline", "binary_files" })
+            QVERIFY2(all.contains(QLatin1String(key)), qPrintable(all));
+    }
+
+    void extractsJson()
+    {
+        auto a = GoalEngine::extractJsonObject(QStringLiteral("texto\n```json\n{\"score\": 7.5}\n```\nfim"));
+        QVERIFY(a.has_value());
+        QCOMPARE(a->value("score").toDouble(), 7.5);
+        auto b = GoalEngine::extractJsonObject(QStringLiteral("antes {x} e depois {\"notes\": \"a {b}\", \"lane_hints\": []} fim"));
+        QVERIFY(b.has_value());
+        QCOMPARE(b->value("notes").toString(), QStringLiteral("a {b}"));
+        QVERIFY(!GoalEngine::extractJsonObject(QStringLiteral("sem json aqui")).has_value());
+    }
+};
+
+QTEST_GUILESS_MAIN(TstGoalSpec)
+#include "tst_goalspec.moc"

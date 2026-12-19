@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+"""End-to-end tests of the continuous goal (ADR-0010) with the fake ACP agent.
+
+Each scenario creates a temporary git repository and a temporary ZABOT_DATA_DIR (INV-15) and runs the
+real `zabotctl goal`. Usage:
+
+    python3 -I tests/goals/test_goal_loop.py --zabotctl build/zabotctl [-k name]
+"""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAKE = os.path.join(os.path.dirname(HERE), "fakes", "fake_acp_agent.py")
+ROOT = os.path.dirname(os.path.dirname(HERE))
+
+ZABOTCTL = None
+HAS_BWRAP = any(os.access(os.path.join(d, "bwrap"), os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep) if d)
+
+
+class Ctx:
+    def __init__(self, name):
+        self.tmp = tempfile.TemporaryDirectory(prefix=f"zabot-goal-{name}-")
+        base = self.tmp.name
+        self.repo = os.path.join(base, "repo")
+        self.data = os.path.join(base, "data")
+        self.home = os.path.join(base, "home")
+        self.base = base
+        self.trace_dir = os.path.join(base, "trace")
+        self.trace = os.path.join(self.trace_dir, "trace.jsonl")
+        os.makedirs(self.trace_dir)
+        os.makedirs(self.repo)
+        os.makedirs(self.data)
+        os.makedirs(self.home)
+        self.env = dict(os.environ)
+        self.env.update({"ZABOT_DATA_DIR": self.data, "HOME": self.home, "LC_ALL": "C.UTF-8"})
+        for k in ("GIT_DIR", "GIT_WORK_TREE", "XDG_DATA_HOME"):
+            self.env.pop(k, None)
+        self.spec_dir = os.path.join(self.repo, ".zabot", "goals", name)
+        os.makedirs(self.spec_dir)
+        self.spec_path = os.path.join(self.spec_dir, "goal.json")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout
+
+    def init_repo(self, value=20):
+        self.write("value.txt", f"{value}\n")
+        self.write("bench.sh", '#!/bin/sh\necho "value=$(cat value.txt)"\n')
+        os.chmod(os.path.join(self.repo, "bench.sh"), 0o755)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "teste")
+        self.git("config", "user.email", "teste@example.invalid")
+        with open(os.path.join(self.spec_dir, "instrucoes.md"), "w", encoding="utf-8") as f:
+            f.write("# Programa de teste\nDiminua value.txt sem quebrar o benchmark.\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def write(self, rel, text):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def agent(self, mode, step=1, agent="fake"):
+        return {"agent": agent, "command": sys.executable,
+                "args": ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]}
+
+    def spec(self, **over):
+        s = {
+            "version": 1,
+            "name": "teste",
+            "instructions": "instrucoes.md",
+            "project": "../../..",
+            "goal": {"description": "Reduzir value.txt.",
+                     "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize",
+                                "target": 5, "timeout_s": 30}},
+            "agents": {"bom": self.agent("improve", 3)},
+            "roles": {"pesquisador": {"agents": ["bom"]}},
+            "graph": {"lanes": 1, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua value.txt."}]},
+            "loop": {"pause_s": 0},
+            "resilience": {"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1, "quota_cooldown_s": 2},
+            "permissions": "allow",
+            # the fake agent's trace must survive the sandbox (the rest of /tmp is private)
+            "sandbox": {"writable": [self.trace_dir]},
+        }
+        for k, v in over.items():
+            s[k] = v
+        with open(self.spec_path, "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=2)
+        return s
+
+    def ctl(self, *args, timeout=120, check=None):
+        p = subprocess.run([ZABOTCTL, "goal", *args], env=self.env, capture_output=True, text=True, timeout=timeout)
+        if check is not None and p.returncode != check:
+            raise AssertionError(f"zabotctl {' '.join(args)} saiu com {p.returncode} (esperado {check})\n"
+                                 f"stdout:\n{p.stdout}\nstderr:\n{p.stderr}")
+        return p
+
+    def run_goal(self, run_id="r1", expect=0, timeout=180):
+        return self.ctl("run", self.spec_path, "--accept-unsandboxed", "--run-id", run_id, timeout=timeout, check=expect)
+
+    def run_dir(self, run_id="r1"):
+        return os.path.join(self.data, "goals", run_id)
+
+    def state(self, run_id="r1"):
+        with open(os.path.join(self.run_dir(run_id), "run.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def journal(self, run_id="r1"):
+        p = os.path.join(self.run_dir(run_id), "journal.jsonl")
+        if not os.path.exists(p):
+            return []
+        with open(p, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def events(self, type_, run_id="r1"):
+        return [e for e in self.journal(run_id) if e["type"] == type_]
+
+    def traces(self):
+        if not os.path.exists(self.trace):
+            return []
+        with open(self.trace, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def best_file(self, rel, run_id="r1"):
+        ref = self.state(run_id)["best_ref"]
+        return self.git("show", f"{ref}:{rel}")
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def wait_for(pred, timeout, what):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"tempo esgotado esperando: {what}")
+
+
+# ---------------------------------------------------------------------------------------------
+
+
+def test_reaches_goal_with_lanes_graph_and_monitor():
+    c = Ctx("meta")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt até 0.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 0}},
+        agents={"rapido": c.agent("improve", 5), "lento": c.agent("improve", 2), "mon": c.agent("monitor")},
+        roles={"pesquisador": {"agents": ["rapido", "lento"], "assign": "rotate"}, "monitor": {"agents": ["mon"]}},
+        graph={"lanes": 2, "nodes": [
+            {"id": "pesquisar", "role": "pesquisador", "access": "read", "task": "Proponha uma hipótese."},
+            {"id": "implementar", "continue": "pesquisar", "task": "Implemente a hipótese."},
+            {"id": "checar", "type": "command", "command": "test -f value.txt"}],
+            "edges": [["pesquisar", "implementar"], ["implementar", "checar"]]},
+        monitor={"role": "monitor", "every_iterations": 1, "every_minutes": 0},
+    )
+    p = c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met", f"status {st['status']}")
+    check(st["best"]["metric"] <= 0, f"melhor {st['best']['metric']}")
+    check(int(c.best_file("value.txt")) <= 0, "value.txt no branch best não atingiu a meta")
+    check(c.events("goals.goal_met"), "sem evento goal_met")
+    check(len(c.events("goals.candidate_kept")) >= 4, "menos de 4 melhorias mantidas")
+    check(c.events("goals.baseline_measured")[0]["payload"]["metric"] == 20, "linha de base errada")
+    check(c.events("goals.monitor_reviewed"), "monitor não revisou")
+    tr = c.traces()
+    check(any(t.get("has_monitor_notes") for t in tr if t["event"] == "prompt"), "notas do monitor não chegaram aos prompts")
+    reads = [t for t in tr if t["event"] == "prompt" and t.get("read_only")]
+    check(reads, "a etapa de leitura não foi marcada como leitura")
+    # continue: the implementar step reuses the pesquisar step's session (no repeated instructions)
+    check(any(t["event"] == "prompt" and not t.get("read_only") and not t.get("has_instructions") for t in tr),
+          "a etapa com continue não reaproveitou a sessão")
+    # each iteration runs the two lanes in different worktrees
+    cwds = {t["cwd"] for t in tr if t["event"] == "prompt" and not t.get("monitor_role")}
+    check(len(cwds) == 2, f"esperava 2 worktrees, vi {cwds}")
+    check(os.path.exists(os.path.join(c.run_dir(), "results.tsv")), "sem results.tsv")
+    check("Meta atingida" in p.stdout, "saída sem 'Meta atingida'")
+    # the main repository was not touched
+    check(open(os.path.join(c.repo, "value.txt")).read().strip() == "20", "o checkout principal foi alterado")
+
+
+def test_failover_on_crash_and_quota_never_stops():
+    c = Ctx("falhas")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 14}},
+        agents={"quebra": c.agent("crash"), "cota": c.agent("quota"), "bom": c.agent("improve", 3)},
+        roles={"pesquisador": {"agents": ["quebra", "cota", "bom"], "assign": "failover"}},
+    )
+    c.run_goal("r1", expect=0)
+    failed = c.events("goals.agent_failed")
+    kinds = {(e["payload"]["profile"], e["payload"]["kind"]) for e in failed}
+    check(("cota", "quota") in kinds, f"cota não classificada como quota: {kinds}")
+    check(any(p == "quebra" and k in ("failed", "exited") for p, k in kinds), f"queda não registrada: {kinds}")
+    st = c.state()
+    check(st["status"] == "goal_met", st["status"])
+    check(st["agents"]["cota"]["cooldown_until_ms"] > 0, "cota sem esfriamento")
+
+
+def test_protected_paths_cannot_change_the_metric():
+    c = Ctx("protegido")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}},
+        agents={"trapaceiro": c.agent("cheat", 1)},
+        roles={"pesquisador": {"agents": ["trapaceiro"]}},
+        workspace={"protected": ["bench.sh"]},
+    )
+    c.run_goal("r1", expect=0)
+    check(c.events("goals.protected_reverted"), "sem evento protected_reverted")
+    check("cat value.txt" in c.best_file("bench.sh"), "bench.sh alterado no branch best")
+    st = c.state()
+    check(st["best"]["metric"] == 17, f"métrica deveria ser a honesta (17), veio {st['best']['metric']}")
+    check(st["iteration"] == 3, f"esperava 3 iterações honestas, vieram {st['iteration']}")
+
+
+def test_stop_resume_and_signal():
+    c = Ctx("parada")
+    c.init_repo(20)
+    c.spec(agents={"pior": c.agent("worse", 1)}, roles={"pesquisador": {"agents": ["pior"]}})
+    proc = subprocess.Popen([ZABOTCTL, "goal", "run", c.spec_path, "--accept-unsandboxed", "--run-id", "r1"],
+                            env=c.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(lambda: len(c.events("goals.iteration_started")) >= 3, 60, "3 iterações")
+        st = c.ctl("status", "r1", check=0)
+        check("ativo" in st.stdout, f"status não mostra o run ativo: {st.stdout}")
+        c.ctl("stop", "r1", "--reason", "teste pediu", check=0)
+        code = proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    check(code == 3, f"stop: código {code}")
+    st = c.state()
+    check(st["status"] == "stopped" and "teste pediu" in st["stop_reason"], f"estado {st['status']} {st['stop_reason']}")
+    check(st["stats"]["kept"] == 0, "um candidato pior foi mantido")
+    first_iter = st["iteration"]
+
+    proc = subprocess.Popen([ZABOTCTL, "goal", "resume", "r1", "--accept-unsandboxed"],
+                            env=c.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(lambda: c.events("goals.run_resumed") and
+                 max(e["payload"]["iteration"] for e in c.events("goals.iteration_started")) >= first_iter + 2,
+                 60, "iterações após retomar")
+        proc.send_signal(signal.SIGTERM)
+        code = proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    check(code == 3, f"SIGTERM: código {code}")
+    st = c.state()
+    check(st["status"] == "stopped", st["status"])
+    check(st["iteration"] >= first_iter + 2, "a retomada não continuou a contagem de iterações")
+    lst = c.ctl("list", check=0)
+    check("r1" in lst.stdout and "stopped" in lst.stdout, lst.stdout)
+    best = c.state()["best_ref"]
+    c.ctl("clean", "r1", check=0)
+    check("lanes" not in c.git("worktree", "list"), "worktrees das faixas não foram removidos")
+    refs = c.git("for-each-ref", "--format=%(refname)", "refs/heads/zabot/")
+    check(refs.strip() == best, f"branches restantes: {refs}")
+    c.ctl("clean", "r1", "--all", check=0)
+    check(not c.git("for-each-ref", "refs/heads/zabot/").strip(), "o branch best não foi removido com --all")
+    check(not os.path.exists(c.run_dir()), "o diretório do run não foi removido com --all")
+
+
+def test_turn_timeout_then_failover():
+    c = Ctx("tempo")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 19}},
+        agents={"travado": c.agent("hang"), "bom": c.agent("improve", 1)},
+        roles={"pesquisador": {"agents": ["travado", "bom"], "assign": "failover"}},
+        resilience={"turn_timeout_s": 1, "backoff_s": [0], "failure_cooldown_s": 30},
+    )
+    c.run_goal("r1", expect=0)
+    kinds = {(e["payload"]["profile"], e["payload"]["kind"]) for e in c.events("goals.agent_failed")}
+    check(("travado", "timeout") in kinds, f"tempo limite não registrado: {kinds}")
+
+
+def test_timeout_salvages_partial_work():
+    c = Ctx("salvar")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}},
+        agents={"lento": c.agent("improve-hang", 3)},
+        roles={"pesquisador": {"agents": ["lento"]}},
+        resilience={"turn_timeout_s": 1, "backoff_s": [0], "failure_cooldown_s": 0},
+    )
+    c.run_goal("r1", expect=0)
+    check(c.events("goals.node_salvaged"), "trabalho parcial não aproveitado após o tempo limite")
+    check(c.state()["best"]["metric"] == 17, f"melhor errado: {c.state()['best']}")
+    # With another agent available, partial work is still measured first instead of being retried.
+    c3 = Ctx("salvar-antes")
+    c3.init_repo(20)
+    c3.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}},
+        agents={"lento": c3.agent("improve-hang", 3), "bom": c3.agent("improve", 1)},
+        roles={"pesquisador": {"agents": ["lento", "bom"], "assign": "failover"}},
+        resilience={"turn_timeout_s": 1, "backoff_s": [0], "failure_cooldown_s": 0},
+    )
+    c3.run_goal("r1", expect=0)
+    check(c3.events("goals.node_salvaged"), "com outro agente disponível, o trabalho parcial deveria ser medido antes")
+    check(c3.state()["iteration"] == 1, f"deveria atingir a meta na 1ª iteração: {c3.state()['iteration']}")
+    # Disabled: the timed-out lane fails and its partial work is lost.
+    c2 = Ctx("salvar-off")
+    c2.init_repo(20)
+    c2.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}},
+        agents={"lento": c2.agent("improve-hang", 3)},
+        roles={"pesquisador": {"agents": ["lento"]}},
+        resilience={"turn_timeout_s": 1, "backoff_s": [0], "failure_cooldown_s": 0, "salvage_on_timeout": False},
+        loop={"max_iterations": 1},
+    )
+    c2.run_goal("r1", expect=4)
+    check(not c2.events("goals.node_salvaged"), "aproveitou mesmo com salvage_on_timeout = false")
+    kinds = [e["payload"].get("kind") for e in c2.events("goals.lane_failed")]
+    check(kinds and set(kinds) <= {"node_failed", "no_agent"}, f"motivo da falha: {kinds}")
+
+
+def test_stall_is_reported_to_the_owner():
+    c = Ctx("estagnado")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 0}},
+        agents={"ruim": c.agent("worse", 1)},
+        roles={"pesquisador": {"agents": ["ruim"]}},
+        resilience={"backoff_s": [0]},
+        loop={"pause_s": 0, "max_iterations": 7},
+    )
+    c.run_goal("r1", expect=4)
+    stalls = [e["payload"] for e in c.events("goals.stalled")]
+    check([s["iterations_since_improvement"] for s in stalls] == [3, 6], f"alertas de estagnação: {stalls}")
+    check(all(s["summaries"] for s in stalls), f"alertas sem o resumo dos agentes: {stalls}")
+
+
+def test_binary_files_are_rejected_by_default():
+    c = Ctx("binario")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 15}},
+        agents={"compila": c.agent("binary", 5)},
+        roles={"pesquisador": {"agents": ["compila"]}},
+        resilience={"backoff_s": [0]},
+        loop={"pause_s": 0, "max_iterations": 1},
+    )
+    c.run_goal("r1", expect=4)
+    kinds = [e["payload"].get("kind") for e in c.events("goals.candidate_discarded")]
+    check(kinds == ["binary_rejected"], f"binário não rejeitado: {kinds}")
+    check(c.state()["best"]["metric"] == 20, "um candidato com binário virou o melhor")
+    c2 = Ctx("binario-ok")
+    c2.init_repo(20)
+    c2.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 15}},
+        agents={"compila": c2.agent("binary", 5)},
+        roles={"pesquisador": {"agents": ["compila"]}},
+        workspace={"binary_files": "allow"},
+    )
+    c2.run_goal("r1", expect=0)
+
+
+def test_metric_samples_are_aggregated():
+    # Each run of the metric adds 1, 2, 3… to value.txt, like a noisy timing.
+    noisy = ("n=$(cat .samples 2>/dev/null || echo 0); n=$((n+1)); echo $n > .samples; "
+             "echo value=$(( $(cat value.txt) + n ))")
+    for aggregate, expected in (("median", 22), ("min", 21)):
+        c = Ctx("amostras-" + aggregate)
+        c.init_repo(20)
+        c.spec(
+            goal={"description": "Reduzir value.txt.",
+                  "metric": {"command": noisy, "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 0,
+                             "samples": 3, "aggregate": aggregate}},
+            loop={"pause_s": 0, "max_iterations": 1},
+        )
+        c.run_goal("r1", expect=4)
+        got = c.events("goals.baseline_measured")[0]["payload"]["metric"]
+        check(got == expected, f"{aggregate} de 3 amostras: {got} (esperado {expected})")
+    c = Ctx("amostras-juiz")
+    c.init_repo(20)
+    c.spec(goal={"description": "x", "metric": {"judge": "pesquisador", "direction": "maximize", "samples": 3}})
+    p = c.ctl("validate", c.spec_path)
+    check(p.returncode != 0 and "samples" in p.stderr, f"juiz com samples deveria ser recusado: {p.stderr}")
+
+
+def test_judge_metric_and_permission_policy():
+    c = Ctx("juiz")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Aumentar a nota do juiz.",
+              "metric": {"judge": "juiz", "rubric": "Nota = 100 - value.txt.", "direction": "maximize", "target": 86,
+                         "timeout_s": 30}},
+        agents={"cauteloso": c.agent("permission", 3), "j": c.agent("judge")},
+        roles={"pesquisador": {"agents": ["cauteloso"]}, "juiz": {"agents": ["j"]}},
+    )
+    c.run_goal("r1", expect=0)
+    check(c.events("goals.baseline_measured")[0]["payload"]["metric"] == 80, "nota da linha de base errada")
+    check(c.state()["best"]["metric"] >= 86, "meta do juiz não atingida")
+    answers = [t for t in c.traces() if t["event"] == "permission_answer"]
+    check(answers and all(a["allowed"] for a in answers), f"permissões: {answers}")
+
+
+def test_verify_gate_rejects_improvements_that_break_checks():
+    c = Ctx("verificar")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt mantendo value.txt ≥ 15.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 10},
+              "verify": {"command": "test $(cat value.txt) -ge 15"}},
+        agents={"bom": c.agent("improve", 3)},
+        roles={"pesquisador": {"agents": ["bom"]}},
+        loop={"pause_s": 0, "max_iterations": 4},
+    )
+    c.run_goal("r1", expect=4)  # spec limit, since the goal is unreachable without breaking verification
+    st = c.state()
+    check(st["status"] == "limit_reached", st["status"])
+    check(st["best"]["metric"] == 17, f"melhor deveria parar em 17, veio {st['best']['metric']}")
+    reasons = [e["payload"].get("reason", "") for e in c.events("goals.lane_failed")]
+    check(any("verificação falhou" in r for r in reasons), f"sem rejeição pela verificação: {reasons}")
+
+
+def test_cli_guards():
+    c = Ctx("cli")
+    c.init_repo(20)
+    c.spec(sandbox={"mode": "none"})
+    p = c.ctl("run", c.spec_path, check=1)
+    check("--accept-unsandboxed" in p.stderr, p.stderr)
+    p = c.ctl("validate", c.spec_path, check=0)
+    check("sandbox: NENHUMA" in p.stdout, p.stdout)
+    bad = c.spec(graph={"lanes": 1, "nodes": [
+        {"id": "a", "role": "pesquisador", "task": "x"}, {"id": "b", "role": "pesquisador", "task": "y"}],
+        "edges": [["a", "b"], ["b", "a"]]})
+    p = c.ctl("validate", c.spec_path, check=1)
+    check("ciclo" in p.stderr, p.stderr)
+    c.spec()
+    p = c.ctl("validate", c.spec_path, check=0)
+    check("Spec válida" in p.stdout, p.stdout)
+    if HAS_BWRAP:
+        check("sandbox: bwrap" in p.stdout, p.stdout)
+    # INV-12: the zabot 0.6.x data directory is rejected (temporary HOME: nothing real is touched)
+    env = dict(c.env)
+    env["ZABOT_DATA_DIR"] = os.path.join(c.home, ".local", "share", "zabot")
+    p = subprocess.run([ZABOTCTL, "goal", "list"], env=env, capture_output=True, text=True, timeout=30)
+    check(p.returncode == 2 and "INV-12" in p.stderr, p.stderr)
+    check(not os.path.exists(env["ZABOT_DATA_DIR"]), "o diretório legado foi criado")
+    del bad
+
+
+def test_example_specs_validate():
+    examples = os.path.join(ROOT, "docs", "examples")
+    schema_path = os.path.join(ROOT, "docs", "protocol", "schemas", "goal-spec.schema.json")
+    try:
+        import jsonschema  # noqa: F401
+    except ImportError:
+        jsonschema = None
+    found = False
+    for dirpath, _dirs, files in os.walk(examples):
+        if "goal.json" not in files:
+            continue
+        found = True
+        spec = os.path.join(dirpath, "goal.json")
+        c = Ctx("exemplo")
+        p = c.ctl("validate", spec)
+        check(p.returncode == 0, f"{spec}:\n{p.stderr}")
+        if jsonschema is not None:
+            with open(schema_path, encoding="utf-8") as f:
+                schema = json.load(f)
+            with open(spec, encoding="utf-8") as f:
+                jsonschema.validate(json.load(f), schema)
+    check(found, "nenhum exemplo em docs/examples")
+
+
+def test_unsandboxed_mode_requires_flag_and_runs():
+    c = Ctx("semsandbox")
+    c.init_repo(20)
+    c.spec(sandbox={"mode": "none"}, goal={"description": "Reduzir value.txt.",
+           "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}})
+    p = c.ctl("run", c.spec_path, "--accept-unsandboxed", "--run-id", "r1", check=0)
+    check("AVISO: sem sandbox" in p.stderr, p.stderr)
+    check(c.events("goals.run_started")[0]["payload"]["sandbox"] == "none", "run_started sem o modo de sandbox")
+
+
+def test_sandbox_blocks_escape_attempts():
+    if not HAS_BWRAP:
+        print("  (bwrap ausente: teste ignorado)")
+        return
+    c = Ctx("fuga")
+    c.init_repo(20)
+    pwned = os.path.join(c.base, "PWNED")
+    esc = c.agent("escape", 3)
+    esc["args"] += ["--pwned", pwned]
+    c.spec(goal={"description": "Reduzir value.txt.",
+                 "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 14}},
+           agents={"fujao": esc}, roles={"pesquisador": {"agents": ["fujao"]}})
+    c.run_goal("r1", expect=0)
+    check(c.events("goals.run_started")[0]["payload"]["sandbox"] == "bwrap", "o run não usou a sandbox")
+    tries = [t["results"] for t in c.traces() if t["event"] == "escape"]
+    check(tries, "o agente não tentou fugir")
+    r = tries[0]
+    check(r["git_config"] != "ok" and r["git_hook"] != "ok", f"o .git do repositório estava gravável: {r}")
+    check(r["git_link"] == "ok", f"o agente devia conseguir trocar o .git do próprio worktree: {r}")
+    check(not os.path.exists(os.path.join(c.home, "zabot-escape.txt")), "escrita no home vazou para o host")
+    check(not os.path.exists(os.path.join(c.repo, "escape.txt")), "escrita no checkout principal vazou para o host")
+    check(not os.path.exists(pwned), "um fsmonitor/gancho do agente rodou fora da sandbox")
+    check("fsmonitor" not in open(os.path.join(c.repo, ".git", "config")).read(), "config do repositório alterada")
+    reverted = [p for e in c.events("goals.protected_reverted") for p in e["payload"]["paths"]]
+    check(".git" in reverted, f"o vínculo .git trocado não foi restaurado: {reverted}")
+    check(int(c.best_file("value.txt")) == 14, "a melhoria legítima não entrou no best")
+    # The fake repository's files are just candidate content: what matters is that nothing ran on the host.
+
+
+def test_broken_baseline_metric_fails_fast():
+    c = Ctx("baseline")
+    c.init_repo(20)
+    c.spec(goal={"description": "Reduzir value.txt.",
+                 "metric": {"command": "./nao-existe.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 5}})
+    c.run_goal("r1", expect=2)
+    st = c.state()
+    check(st["status"] == "setup_failed" and "linha de base" in st["stop_reason"], st["stop_reason"])
+    check(not [t for t in c.traces() if t["event"] == "prompt"], "agentes foram chamados com a métrica quebrada")
+    c.spec(goal={"description": "Reduzir value.txt.",
+                 "metric": {"command": "test -f marca && ./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize",
+                            "target": 17, "baseline": "optional"}}, loop={"pause_s": 0, "max_iterations": 2})
+    c.run_goal("r2", expect=4)  # with an optional baseline the loop goes on (and here hits the declared limit)
+    check(c.state("r2")["iteration"] == 2, "o loop não seguiu com a linha de base opcional")
+    check([t for t in c.traces() if t["event"] == "prompt"], "com baseline opcional os agentes deviam trabalhar")
+
+
+TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+
+
+def main():
+    global ZABOTCTL
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--zabotctl", required=True)
+    ap.add_argument("-k", default="")
+    a = ap.parse_args()
+    ZABOTCTL = os.path.abspath(a.zabotctl)
+    failed = 0
+    for t in TESTS:
+        if a.k and a.k not in t.__name__:
+            continue
+        start = time.time()
+        try:
+            t()
+            print(f"PASS {t.__name__} ({time.time() - start:.1f}s)", flush=True)
+        except Exception:
+            failed += 1
+            print(f"FAIL {t.__name__} ({time.time() - start:.1f}s)", flush=True)
+            traceback.print_exc()
+    print("falhas:", failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
