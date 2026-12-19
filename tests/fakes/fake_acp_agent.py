@@ -207,7 +207,8 @@ def main():
             trace(args.trace, event="prompt", mode=args.mode, cwd=cwd, read_only=read_only,
                   has_instructions="## Instruções do programa\n#" in text,
                   has_monitor_notes="Orientação do monitor" in text,
-                  monitor_role="MONITOR" in text, judge_role="JUIZ" in text)
+                  monitor_role="MONITOR" in text, judge_role="JUIZ" in text,
+                  paired_note="Medição pareada" in text)
             mode = args.mode
             if mode == "crash":
                 sys.exit(3)

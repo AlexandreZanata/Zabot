@@ -489,6 +489,123 @@ def test_goal_confirmation_rejects_lucky_measurement():
         check(p.returncode != 0 and "confirm_samples" in p.stderr, f"confirm_samples {why} deveria ser recusado: {p.stderr}")
 
 
+def test_paired_measurement_ignores_lucky_inputs():
+    # The metric's noise belongs to its inputs, like random corpora: the seed of the 3rd run (the first candidate's
+    # first sample) is "easy" by 5, for any code measured on it. 2 samples, median (= mean of 2). ADR-0013.
+    def seeded_spec(c, **metric):
+        t = c.trace_dir
+        noisy = (f"n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
+                 f"if [ \"$n\" = 3 ]; then echo \"$ZABOT_GOAL_SEED\" > {t}/easy-seed; fi; "
+                 f"v=$(cat value.txt); if [ \"$ZABOT_GOAL_SEED\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
+                 f"echo \"$n $ZABOT_GOAL_SEED $v\" >> {t}/runs; echo value=$v")
+        c.spec(goal={"description": "Reduzir value.txt.",
+                     "metric": dict({"command": noisy, "pattern": "value=(-?[0-9.]+)", "direction": "minimize",
+                                     "target": 17, "samples": 2}, **metric)},
+               # rotate: iteration 1 → "ruim" (value.txt 20 → 21), iteration 2 → "bom" (20 → 17)
+               agents={"bom": c.agent("improve", 3), "ruim": c.agent("worse", 1)},
+               roles={"pesquisador": {"agents": ["bom", "ruim"], "assign": "rotate"}},
+               loop={"pause_s": 0, "max_iterations": 4})
+
+    def runs(c):
+        with open(os.path.join(c.trace_dir, "runs"), encoding="utf-8") as f:
+            return [(int(n), int(seed), float(v)) for n, seed, v in (line.split() for line in f if line.strip())]
+
+    # Without pairing, the worse candidate measured on the easy seed (16, 21 → 18.5) beats the baseline (20): kept.
+    c = Ctx("sem-pareamento")
+    c.init_repo(20)
+    seeded_spec(c)
+    c.spec(**dict(json.load(open(c.spec_path, encoding="utf-8")), loop={"pause_s": 0, "max_iterations": 1}))
+    c.run_goal("r1", expect=4)
+    kept = [e["payload"]["metric"] for e in c.events("goals.candidate_kept")]
+    check(kept == [18.5], f"sem pareamento, o pior devia ser mantido pela sorte: {kept}")
+    check(int(c.best_file("value.txt")) == 21, "o best devia ter o código pior (21)")
+    check(not c.events("goals.reference_measured"), "sem pareamento não há medição de referência")
+    seen = runs(c)
+    seeds = [seed for _n, seed, _v in seen]
+    check(len(seen) == 4 and len(set(seeds)) == 4 and all(0 <= s < 2 ** 32 for s in seeds),
+          f"cada execução da métrica devia ter uma semente nova de 32 bits: {seen}")
+
+    # With pairing, the base is measured on the same seeds (15, 20 → 17.5) and the worse candidate loses; the real
+    # improvement (17, 17 against 20, 20) is kept, confirmed by one fresh run and meets the goal.
+    c = Ctx("pareamento")
+    c.init_repo(20)
+    seeded_spec(c, paired=True, confirm_samples=1)
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 17, f"estado {st['status']} melhor {st['best']}")
+    check(int(c.best_file("value.txt")) == 17, "value.txt no best")
+    disc = [(e["payload"]["kind"], e["payload"].get("reference_metric")) for e in c.events("goals.candidate_discarded")]
+    check(disc == [("not_better", 17.5)], f"o pior devia ser descartado contra a referência pareada: {disc}")
+    kept = [(e["payload"]["metric"], e["payload"].get("reference_metric")) for e in c.events("goals.candidate_kept")]
+    check(kept == [(17, 20)], f"mantidos: {kept}")
+    refs = [e["payload"] for e in c.events("goals.reference_measured")]
+    check([(r["against"], r["metric"], r["reference_metric"], r["samples"]) for r in refs]
+          == [("base", 18.5, 17.5, 2), ("base", 17, 20, 2)], f"referências: {refs}")
+    seen = runs(c)
+    check(len(seen) == 11, f"esperava 11 execuções da métrica (2 + 4 + 4 + 1 de confirmação, nenhuma referência "
+                           f"depois da confirmação): {seen}")
+    by_call = {n: seed for n, seed, _v in seen}
+    # the reference runs (5, 6 and 9, 10) reuse the candidate's seeds (3, 4 and 7, 8), in order
+    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]] == refs[0]["seeds"], f"sementes da 1ª referência: {seen}")
+    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]] == refs[1]["seeds"], f"sementes da 2ª referência: {seen}")
+    fresh = [by_call[n] for n in (1, 2, 3, 4, 7, 8, 11)]
+    check(len(set(fresh)) == len(fresh), f"medições que não são referência deviam ter sementes novas: {seen}")
+    conf = [(x["metric"], x["confirm_metric"], x["confirmed"]) for x in (e["payload"] for e in c.events("goals.goal_confirmation"))]
+    check(conf == [(17, 17, True)], f"confirmação: {conf}")
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check("lane-1-metric-ref.log" in logs and "lane-1-metric-ref-2.log" in logs, f"logs da referência: {logs}")
+    reasons = [h.get("reason", "") for h in st["history"] if h.get("status") == "discarded"]
+    check(any("nas mesmas entradas" in r for r in reasons), f"o histórico devia explicar a comparação pareada: {reasons}")
+    prompts = [t for t in c.traces() if t["event"] == "prompt"]
+    check(prompts and all(t.get("paired_note") for t in prompts), "os agentes deviam saber que a medição é pareada")
+    check_attempts_closed(c)
+
+
+def test_paired_measurement_with_async_lanes():
+    # ADR-0012 + ADR-0013: a candidate whose base is no longer the best is compared with the current best measured on the
+    # candidate's own seeds, while its proposal is held. Same lanes as test_async_lanes_fast_lane_does_not_wait.
+    c = Ctx("pareamento-faixas")
+    c.init_repo(20)
+    c.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 1,
+                         "paired": True}},
+        agents={"rapido": c.agent("improve", 1, floor=12), "lento": c.agent("improve", 19, delay=5),
+                "fraco": c.agent("improve", 2, delay=2.5)},
+        roles={"pesquisador": {"agents": ["rapido", "lento", "fraco"], "assign": "spread"}},
+        graph={"lanes": 3, "nodes": [{"id": "implementar", "role": "pesquisador", "task": "Diminua value.txt."}]},
+        resilience={"turn_timeout_s": 30, "backoff_s": [0, 1], "failure_cooldown_s": 1},
+    )
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 1, f"estado {st['status']} melhor {st['best']}")
+    kept = c.events("goals.candidate_kept")
+    check(all("reference_metric" in e["payload"] for e in kept), f"mantido sem referência pareada: {kept}")
+    check(len(lane_events(c, "goals.candidate_kept", 1)) >= 3, "a faixa rápida devia melhorar o best várias vezes")
+    slow = lane_events(c, "goals.candidate_kept", 2)
+    check(len(slow) == 1 and slow[0]["payload"]["via"] == "replaced", f"candidato lento: {slow}")
+    slow = slow[0]["payload"]
+    # "replaced" keeps the measured tree as a new commit, so the references are found by the attempt
+    refs = [e["payload"] for e in lane_events(c, "goals.reference_measured", 2)
+            if e["payload"]["iteration"] == slow["iteration"]]
+    base_ref = [r for r in refs if r["against"] == "base"]
+    best_ref = [r for r in refs if r["against"] == "best"]
+    check(len(base_ref) == 1 and base_ref[0]["reference_commit"] == slow["base_commit"]
+          and base_ref[0]["reference_metric"] == 20, f"referência do ponto de partida: {refs}")
+    check(len(best_ref) == 1 and best_ref[0]["reference_commit"] == slow["previous_commit"]
+          and best_ref[0]["seeds"] == base_ref[0]["seeds"]
+          and best_ref[0]["reference_metric"] == slow["reference_metric"] == slow["previous_metric"],
+          f"o melhor atual devia ser medido nas sementes do candidato: {refs} / {slow}")
+    weak = [e["payload"]["kind"] for e in lane_events(c, "goals.candidate_discarded", 3)]
+    check("rebase_conflict" in weak, f"candidato fraco e em conflito: {weak}")
+    check(any(e["payload"]["against"] == "best" for e in lane_events(c, "goals.reference_measured", 3)),
+          "o candidato fraco devia ser comparado com o melhor atual nas suas sementes")
+    logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
+    check(any(n.startswith("lane-2-metric-best") for n in logs), f"sem log da referência do melhor atual: {logs}")
+    check_best_is_linear(c)
+    check_attempts_closed(c)
+
+
 def test_judge_metric_and_permission_policy():
     c = Ctx("juiz")
     c.init_repo(20)

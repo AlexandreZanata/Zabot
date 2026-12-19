@@ -120,7 +120,12 @@
               "minimum": 0,
               "maximum": 25,
               "default": 0,
-              "description": "0 = off. Otherwise a candidate whose value meets target is measured again with this many fresh runs (same aggregate) before the goal is met; the fresh value replaces the first one, and a candidate that no longer improves on best is discarded as unconfirmed. Needs target; command metrics only."
+              "description": "0 = off. Otherwise a candidate whose value meets target is measured again with this many fresh runs (same aggregate) before the goal is met; the fresh value replaces the first one, and a candidate that no longer improves on best is discarded as unconfirmed (with paired, the improvement is already decided on common seeds: only failed runs make it unconfirmed). Needs target; command metrics only."
+            },
+            "paired": {
+              "type": "boolean",
+              "default": false,
+              "description": "Paired measurement (ADR-0013). Every metric run gets ZABOT_GOAL_SEED, a fresh random seed per sample. When true, a candidate is compared only with a reference measured on the candidate's own seeds: the commit it was built on, right after it in the lane, and the current best at the proposal when best moved. Doubles the metric runs; for metrics with random inputs or a drifting host. Command metrics only."
             }
           },
           "oneOf": [

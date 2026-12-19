@@ -105,6 +105,21 @@ private:
         // took back an improvement (the candidate is then discarded as "unconfirmed")
         QSet<QString> confirmed;
         bool unconfirmed = false;
+        // goal.metric.paired (ADR-0013): the seeds the candidate and the combination were measured on, the commit each
+        // was built on measured again on the same seeds, and the current best measured on an option's seeds at the
+        // proposal when best is no longer that option's base (keyed by the option's commit)
+        QVector<quint32> seeds;
+        std::optional<double> baseRef;
+        QVector<quint32> rebasedSeeds;
+        std::optional<double> rebasedBaseRef;
+        struct BestRef {
+            QString best;                  // the best commit that was measured
+            std::optional<double> value;   // its value on the option's seeds (empty: the measurement failed)
+            QString error;
+        };
+        QHash<QString, BestRef> bestRefs;
+        QHash<QString, double> confirmedValues;  // paired: the goal confirmation's fresh value, stored when kept
+        int bestReferences = 0;                  // proposal-time references of this attempt (log names)
     };
     enum class Outcome { Kept, Discarded, Failed };
 
@@ -145,17 +160,24 @@ private:
     void propose(int lane);
     void rebaseCandidate(int lane);
     void confirmCandidate(int lane, const QString &commit, const QString &baseCommit, double measured);
+    void measureBestReference(int lane, const QString &commit, const QVector<quint32> &seeds, double candidateMetric);
     void keepCandidate(int lane, const QString &commit, const std::optional<double> &metric, bool verified,
-                       const QString &via);
-    void discardCandidate(int lane, const QString &kind, const QString &reason);
+                       const QString &via, const std::optional<double> &reference);
+    void discardCandidate(int lane, const QString &kind, const QString &reason,
+                          const std::optional<double> &reference = std::nullopt);
+    void failProposal(int lane, const QString &kind, const QString &reason);
 
     // measurement
     void measure(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                  const QString &candidateCommit, Alive alive, MetricDone done);
     void measureSamples(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                        const QString &candidateCommit, int samples, Alive alive, MetricDone done);
+                        const QString &candidateCommit, const QVector<quint32> &seeds, Alive alive, MetricDone done);
     void measureOnce(int lane, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                     const QString &candidateCommit, int sample, Alive alive, MetricDone done);
+                     const QString &candidateCommit, int sample, quint32 seed, Alive alive, MetricDone done);
+    // goal.metric.paired: measures `reference` on the candidate's seeds in the lane's worktree (left at `reference`)
+    void measureReference(int lane, const QString &reference, const QString &candidate, double candidateMetric,
+                          const QVector<quint32> &seeds, const QString &against, const QString &tag, Alive alive,
+                          MetricDone done);
     void judge(int lane, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried, Alive alive,
                MetricDone done);
     void verifyCandidate(int lane, Alive alive, std::function<void(bool verified, QString error)> done);
@@ -184,8 +206,7 @@ private:
     // utilities
     bool beats(double candidate, const std::optional<double> &reference) const;
     bool improves(double candidate) const;
-    bool qualifies(const std::optional<double> &metric, bool verified) const;
-    bool better(double a, double b) const;
+    bool improvesOn(double candidate, const std::optional<double> &pairedRef, const std::optional<double> &stored) const;
     bool goalReached() const;
     bool hitsTarget(double metric) const;
     QString fmtMetric(const std::optional<double> &m) const;
