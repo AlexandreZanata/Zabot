@@ -222,13 +222,24 @@
 - **Asynchronous lanes (2026-12-19, ADR-0012, accepted after the round-2 benchmarks):** each lane proposes its candidate to `best` as soon as it is
   measured and starts its next attempt; candidates from an older best are replayed onto the new best and measured
   again, or kept with their measured tree when they conflict but are still better.
+- **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
+  sample, baseline, confirmation, re-measurement) the engine removes untracked and git-ignored files under
+  `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
+  removes them too. Before, an ignored bytecode cache planted by an agent (`bench/__pycache__/*.pyc` with an unchecked
+  hash) survived `git clean -fd` and decided the metric, and code run by one sample could rewrite the metric for the
+  next. The engine's git also no longer takes `core.trustctime`, `core.checkStat` or `core.ignoreStat` from the
+  owner's settings. The `primes`, `pairs` and `compression-random` scenarios run their metric and verification through
+  `bench/nocache.sh` (no `.pyc` in play), so their `metric_rev` changed.
 - **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
 - **CI (2026-12-19):** [`.github/workflows/goals.yml`](../.github/workflows/goals.yml) builds the engine and `zabotctl` with `-Werror` on `src/core/goals` and `src/tools`, runs `tst_goalspec`, `test_goal_loop.py` and `test_bench_probe.py`, and runs `tools/check_docs.py`, on every PR and push to `main`.
 - **`tst_goalspec`:** 9/9 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values).
-- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 19 scenarios pass:
+- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 22 scenarios pass:
   - goal reached with 2 lanes, graph and monitor;
   - rotation after a crash and quota exhaustion;
   - protected paths;
+  - planted bytecode: an unchecked-hash `.pyc` for a protected helper does not decide the metric, one for a protected
+    test does not pass `goal.verify`, and code run by the metric cannot rewrite a protected file for the next sample
+    or leave a file there for the next attempt;
   - stop via CLI, resume and `SIGTERM`;
   - turn timeout and failover; partial work salvaged after a timeout;
   - judge metric and permission policy;

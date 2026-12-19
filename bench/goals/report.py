@@ -201,6 +201,10 @@ def notes(r, manual):
     if r["protected_reverted"]:
         n.append(f"Touched protected paths {r['protected_reverted']} time(s) (reverted by the engine): the "
                  "instructions should list what must not change.")
+    if r.get("protected_reverted_in_measurement"):
+        n.append(f"The candidate's code changed protected files while it was measured "
+                 f"{r['protected_reverted_in_measurement']} time(s) (restored before the next run): read best.diff "
+                 "for metric gaming.")
     if r["metric_failures"]:
         n.append(f"{r['metric_failures']} candidate(s) broke the measurement (error, timeout or format): ask for a "
                  "quick local run before finishing.")

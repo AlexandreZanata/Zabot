@@ -652,6 +652,9 @@ class Run:
             "tokens_cached": sum(t.get("cached_read_tokens", 0) for t in turns),
             "tool_calls": sum(t.get("tool_calls", 0) for t in turns),
             "protected_reverted": len(ev("protected_reverted")),
+            # the candidate's own code changed protected files while it was measured (restored before the next run)
+            "protected_reverted_in_measurement": sum(1 for e in ev("protected_reverted")
+                                                     if e["payload"].get("stage") == "measurement"),
             "outcome_kinds": outcome_kinds,
             "verify_rejections": outcome_kinds.get("verify_failed", 0),
             "no_changes": outcome_kinds.get("no_changes", 0),

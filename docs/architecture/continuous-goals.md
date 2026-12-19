@@ -71,7 +71,7 @@ flowchart TD
   turns that could never be evaluated; set `goal.metric.baseline: "optional"` when the baseline is unmeasurable on
   purpose.
 - **Measurement** (always by Zabot, never by the agent):
-  1. Protected paths are restored.
+  1. Protected paths are restored: tracked files the agent changed there go back to the base.
   2. The engine makes the commit.
   3. The metric runs (`goal.metric.command` + `pattern`, or the judge agent's score `goal.metric.judge`), once or
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
@@ -86,6 +86,18 @@ flowchart TD
      Size `confirm_samples` to the noise of the metric: with real agents on `compression-random@hard`, 3 fresh runs
      rejected two lucky 9.84s, but one of the two goals they confirmed measured 9.20 over 9 more runs; 9 runs
      separate the two.
+
+  **Before every metric command and verification run** (each sample, the baseline, a confirmation, the re-measurement
+  of a combination), protected paths are made to hold exactly what the measured commit holds: untracked and
+  git-ignored files under them are removed (`git clean -ffdx -- <protected>`) and tracked files changed since the
+  commit are restored (`goals.protected_reverted` with `stage: "measurement"`). Ignored files survive the
+  `git clean -fd` between attempts and never show in a diff. A review on 2026-12-19 found that an agent could plant
+  `bench/__pycache__/costclock.cpython-312.pyc`, compiled with an unchecked hash (PEP 552). Python loads such a file
+  without reading the protected source, so the planted file decided the metric's output. The same worked for
+  `tests/__pycache__/` against `goal.verify`. The metric also runs the candidate's code, which could rewrite a
+  protected file for the next sample or for the verification. The reset at the start of each attempt also removes
+  untracked and ignored files under protected paths, whatever `workspace.clean` says. Outside protected paths ignored
+  files stay (build caches): a metric that could load one of them must guard against it itself (section 6).
 - **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
   `git update-ref <ref> <new> <old>` (CAS).
   - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
@@ -212,11 +224,19 @@ The first step of `zabot-sandbox` (ADR-0003), built on bubblewrap. `sandbox.mode
 
 Other guarantees that do not depend on the agent (INV-08):
 - **git is hardened:** the engine runs git with `core.fsmonitor=false`, `core.hooksPath=/dev/null`,
-  `protocol.file.allow=never`, and diffs with `--no-ext-diff --no-textconv`; before committing or resetting a lane it
-  checks that the worktree's `.git` link still points at this repository.
+  `protocol.file.allow=never`, and diffs with `--no-ext-diff --no-textconv`; before committing, resetting or measuring
+  a lane it checks that the worktree's `.git` link still points at this repository. Change detection does not depend
+  on the owner's git settings either (`core.trustctime=true`, `core.checkStat=default`, `core.ignoreStat=false`):
+  otherwise a file rewritten with its old size and modification time could look unchanged.
 - **The model is pinned:** the engine asks the agent for the profile's model and refuses the session if the agent does
   not offer it (it never silently falls back to the agent's default model).
-- **Protected paths** (`workspace.protected`, `.zabot/` always) are restored before every measurement.
+- **Protected paths** (`workspace.protected`, `.zabot/` always) hold exactly the measured commit's content before
+  every metric command and verification run: changed tracked files are restored and untracked and git-ignored files are
+  removed, so a planted file (a bytecode cache next to a protected source, …) cannot reach the measurement (section 1).
+  Only protected paths are cleaned this way. An ignored file elsewhere can still shadow a module: under
+  `python3 -m unittest` a sourceless `unittest.pyc` in the project root wins over the standard library. So a metric
+  or verification that could load one must keep it out itself. The Python benchmark scenarios do this with
+  `bench/nocache.sh` ([`bench/goals/README.md`](../../bench/goals/README.md)).
 - **No binary files by default** (`workspace.binary_files: "reject"`): a candidate that adds or changes a file git
   sees as binary is discarded before measurement (`binary_rejected`). In the benchmarks an agent compiled a C
   extension and committed the `.so`, which Python imported instead of the reviewed `.py`. Set `"allow"` for goals
@@ -273,7 +293,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |
 | `loop.max_iterations` / `max_hours` | 0 (no limit) | Optional developer limits; `max_iterations` counts attempts per lane |
 | `resilience.*` | see schema | Timeout, retries, session renewal, waits, cooldowns |
-| `workspace.protected` | `[".zabot/"]` | Paths the agents may not modify (benchmark, tests, data) |
+| `workspace.protected` | `[".zabot/"]` | Paths the agents may not modify (benchmark, tests, data); before every metric command and verification run they hold exactly the measured commit (no untracked or ignored files) |
 | `workspace.binary_files` | `reject` | Discard candidates that add or change binary files |
 | `permissions` | `allow` | Automatic answer to ACP permission requests |
 | `sandbox.*` | `auto`, home hidden, toolchains on, agent network on, command network off | Isolation (section 6) |

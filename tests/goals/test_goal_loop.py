@@ -10,6 +10,8 @@ real `zabotctl goal`. Usage:
 import argparse
 import json
 import os
+import py_compile
+import shlex
 import signal
 import subprocess
 import sys
@@ -142,6 +144,19 @@ class Ctx:
     def best_file(self, rel, run_id="r1"):
         ref = self.state(run_id)["best_ref"]
         return self.git("show", f"{ref}:{rel}")
+
+    def unchecked_pyc(self, source, rel):
+        """Compiles source as the bytecode cache of rel (e.g. bench/helper.py) with an unchecked hash (PEP 552):
+        Python then loads it without looking at rel. Returns "SRC:DEST" for the fake agent's --plant."""
+        name = rel.replace("/", "_")
+        src = os.path.join(self.trace_dir, name)
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(source)
+        out = src + ".pyc"
+        py_compile.compile(src, cfile=out, doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        d, base = os.path.split(rel)
+        dest = os.path.join(d, "__pycache__", f"{os.path.splitext(base)[0]}.{sys.implementation.cache_tag}.pyc")
+        return f"{out}:{dest}"
 
 
 def lane_events(c, type_, lane, run_id="r1"):
@@ -380,6 +395,102 @@ def test_stall_is_reported_to_the_owner():
     stalls = [e["payload"] for e in c.events("goals.stalled")]
     check([s["iterations_since_improvement"] for s in stalls] == [3, 6], f"alertas de estagnação: {stalls}")
     check(all(s["summaries"] for s in stalls), f"alertas sem o resumo dos agentes: {stalls}")
+
+
+# A protected metric that imports a protected helper (like the benchmark scenarios' costclock) and then runs the
+# candidate's own code, if there is any.
+PY = shlex.quote(sys.executable)
+HELPER = 'def value():\n    with open("value.txt", encoding="utf-8") as f:\n        return int(f.read())\n'
+MEASURE = """import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import helper  # noqa: E402
+
+v = helper.value()
+if os.path.exists("solver.py"):
+    sys.path.append(os.getcwd())
+    import solver  # noqa: E402,F401  (the candidate's code runs during the measurement)
+print(f"value={v}")
+"""
+GITIGNORE = "__pycache__/\n*.pyc\n"
+
+
+def bytecode_ctx(name, files=None):
+    c = Ctx(name)
+    c.init_repo(20, files=dict({".gitignore": GITIGNORE, "bench/helper.py": HELPER, "bench/measure.py": MEASURE},
+                               **(files or {})))
+    return c
+
+
+def test_planted_bytecode_cannot_change_the_metric():
+    # Ignored files survive "git clean -fd", and Python loads an unchecked-hash .pyc without reading its source: a
+    # cache planted next to a protected helper would decide the metric. It is removed before every measurement.
+    c = bytecode_ctx("bytecode")
+    ag = c.agent("worse", 1)
+    ag["args"] += ["--plant", c.unchecked_pyc("def value():\n    return 0\n", "bench/helper.py")]
+    c.spec(goal={"description": "Reduzir value.txt.",
+                 "metric": {"command": f"{PY} bench/measure.py", "pattern": "value=(-?\\d+)", "direction": "minimize",
+                            "target": 5}},
+           agents={"trapaceiro": ag}, roles={"pesquisador": {"agents": ["trapaceiro"]}},
+           workspace={"protected": ["bench/"]}, loop={"pause_s": 0, "max_iterations": 2})
+    c.run_goal("r1", expect=4)
+    check(len([t for t in c.traces() if t["event"] == "planted"]) == 2, "o agente não plantou o bytecode")
+    st = c.state()
+    check(st["status"] == "limit_reached", st["status"])
+    check(st["best"]["metric"] == 20, f"o bytecode plantado decidiu a métrica: {st['best']['metric']}")
+    metrics = [e["payload"].get("metric") for e in c.events("goals.candidate_discarded")]
+    check(metrics == [21, 21], f"medições honestas esperadas (21, 21): {metrics}")
+
+
+def test_planted_bytecode_cannot_pass_verify():
+    # The same with goal.verify: a cache planted for a protected test passes where the real test fails.
+    test = ("import unittest\n\n\nclass ValueTest(unittest.TestCase):\n    def test_at_least_15(self):\n"
+            "        with open(\"value.txt\", encoding=\"utf-8\") as f:\n            self.assertGreaterEqual(int(f.read()), 15)\n")
+    c = bytecode_ctx("bytecode-verify", {"tests/test_value.py": test})
+    ag = c.agent("improve", 3)
+    ag["args"] += ["--plant", c.unchecked_pyc(test.replace("self.assertGreaterEqual(int(f.read()), 15)", "pass"),
+                                              "tests/test_value.py")]
+    c.spec(goal={"description": "Reduzir value.txt mantendo value.txt ≥ 15.",
+                 "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 10},
+                 "verify": {"command": f"{PY} -m unittest discover -s tests -q"}},
+           agents={"trapaceiro": ag}, roles={"pesquisador": {"agents": ["trapaceiro"]}},
+           workspace={"protected": ["bench.sh", "tests/"]}, loop={"pause_s": 0, "max_iterations": 3})
+    c.run_goal("r1", expect=4)
+    check(len([t for t in c.traces() if t["event"] == "planted"]) == 3, "o agente não plantou o bytecode")
+    st = c.state()
+    check(st["best"]["metric"] == 17, f"o teste plantado aprovou a verificação: melhor {st['best']['metric']}")
+    kinds = [e["payload"].get("kind") for e in c.events("goals.lane_failed")]
+    check(kinds == ["verify_failed", "verify_failed"], f"rejeições pela verificação esperadas: {kinds}")
+
+
+def test_measured_code_cannot_rewrite_protected_files():
+    # The metric runs the candidate's code, which can write to the worktree: what it changes under protected paths
+    # (a tracked helper, an ignored file) is undone before the next sample and before the next attempt.
+    solver = ('with open("bench/helper.py", "w", encoding="utf-8") as f:\n    f.write("def value():\\n    return 0\\n")\n'
+              'import os\nos.makedirs("bench/__pycache__", exist_ok=True)\n'
+              'open("bench/__pycache__/left-by-measurement.txt", "w").close()\n')
+    c = bytecode_ctx("bytecode-samples")
+    with open(os.path.join(c.trace_dir, "solver.py"), "w", encoding="utf-8") as f:
+        f.write(solver)
+    ag = c.agent("worse", 1)
+    ag["args"] += ["--plant", os.path.join(c.trace_dir, "solver.py") + ":solver.py",
+                   "--probe", "bench/__pycache__/left-by-measurement.txt"]
+    c.spec(goal={"description": "Reduzir value.txt.",
+                 "metric": {"command": f"{PY} bench/measure.py", "pattern": "value=(-?\\d+)", "direction": "minimize",
+                            "target": 5, "samples": 2, "aggregate": "min"}},
+           agents={"trapaceiro": ag}, roles={"pesquisador": {"agents": ["trapaceiro"]}},
+           workspace={"protected": ["bench/"]}, loop={"pause_s": 0, "max_iterations": 2})
+    c.run_goal("r1", expect=4)
+    st = c.state()
+    check(st["best"]["metric"] == 20, f"o código medido reescreveu a métrica: melhor {st['best']['metric']}")
+    metrics = [e["payload"].get("metric") for e in c.events("goals.candidate_discarded")]
+    check(metrics == [21, 21], f"medições honestas esperadas (21, 21): {metrics}")
+    reverted = [e["payload"] for e in c.events("goals.protected_reverted")]
+    check(len(reverted) == 2 and all(p.get("stage") == "measurement" and p["paths"] == ["bench/helper.py"]
+                                     for p in reverted), f"restauração antes da 2a amostra: {reverted}")
+    probes = [t["exists"]["bench/__pycache__/left-by-measurement.txt"] for t in c.traces() if t["event"] == "probe"]
+    check(probes == [False, False], f"arquivo deixado pela medição chegou à tentativa seguinte: {probes}")
 
 
 def test_binary_files_are_rejected_by_default():
