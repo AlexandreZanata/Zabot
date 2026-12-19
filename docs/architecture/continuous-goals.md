@@ -86,7 +86,9 @@ flowchart TD
      confirmation emits `goals.goal_confirmation`. A baseline that already meets the target is not confirmed.
      Size `confirm_samples` to the noise of the metric: with real agents on `compression-random@hard`, 3 fresh runs
      rejected two lucky 9.84s, but one of the two goals they confirmed measured 9.20 over 9 more runs; 9 runs
-     separate the two.
+     separate the two. Size it from the metric's spread over many inputs, pooled from more than one draw: one draw of
+     30 seeds suggested that luck meets the `compression-random@hard` target in under 1% of 9-run confirmations,
+     while 69 pooled seeds put it at 5.9% (21 runs: about 1%; round 5).
   6. **Paired measurement** (`goal.metric.paired: true`, ADR-0013): for metrics whose inputs are random (generated
      corpora, sampled instances) or whose host drifts (timings), a candidate is only compared with a reference measured
      **on the candidate's own seeds**:
@@ -179,7 +181,8 @@ Only for one of these reasons:
   count). The other lanes go on.
 - **Turn out of time on a writing node:** if the turn left changes in the worktree, they go straight to measurement
   (`resilience.salvage_on_timeout`, default on, event `goals.node_salvaged`) instead of being thrown away; the metric
-  and `goal.verify` decide whether they stay. If it left nothing, another agent of the role retries the node.
+  and `goal.verify` decide whether they stay, and a kept candidate is credited to the agent whose turn timed out
+  (`agents` in `goals.candidate_kept`). If it left nothing, another agent of the role retries the node.
 - **No progress:** after 3, 6, 12, 24… iterations without improvement (one iteration is worth `graph.lanes` finished
   attempts) the engine emits `goals.stalled` with the
   agents' last summaries, so the owner learns when agents report that the goal cannot be met as specified (for

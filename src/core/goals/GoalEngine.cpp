@@ -1004,6 +1004,10 @@ bool GoalEngine::salvageNode(int k, int i)
         return false;
     nr.st = NodeRun::St::Done;
     nr.output = QStringLiteral("(o turno terminou por tempo limite; as mudanças parciais seguem para a medição)");
+    // The partial work is this agent's: credit it, so a kept candidate names its author (benchmarks round 5,
+    // 2026-12-19: a salvaged winner was kept with an empty agent list and left out of the per-model wins).
+    if (!lane.agentsUsed.contains(nr.profile))
+        lane.agentsUsed << nr.profile;
     QJsonObject p;
     p.insert("iteration", lane.iteration);
     p.insert("lane", k + 1);

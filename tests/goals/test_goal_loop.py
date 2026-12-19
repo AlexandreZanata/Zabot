@@ -362,6 +362,8 @@ def test_timeout_salvages_partial_work():
     c.run_goal("r1", expect=0)
     check(c.events("goals.node_salvaged"), "trabalho parcial não aproveitado após o tempo limite")
     check(c.state()["best"]["metric"] == 17, f"melhor errado: {c.state()['best']}")
+    kept = [e["payload"].get("agents") for e in c.events("goals.candidate_kept")]
+    check(kept == [["lento"]], f"o trabalho salvo deveria ser creditado ao agente que o fez: {kept}")
     # With another agent available, partial work is still measured first instead of being retried.
     c3 = Ctx("salvar-antes")
     c3.init_repo(20)
@@ -375,6 +377,8 @@ def test_timeout_salvages_partial_work():
     c3.run_goal("r1", expect=0)
     check(c3.events("goals.node_salvaged"), "com outro agente disponível, o trabalho parcial deveria ser medido antes")
     check(c3.state()["iteration"] == 1, f"deveria atingir a meta na 1ª iteração: {c3.state()['iteration']}")
+    kept = [e["payload"].get("agents") for e in c3.events("goals.candidate_kept")]
+    check(kept == [["lento"]], f"a vitória é do agente cujo trabalho foi salvo: {kept}")
     # Disabled: the timed-out lane fails and its partial work is lost.
     c2 = Ctx("salvar-off")
     c2.init_repo(20)

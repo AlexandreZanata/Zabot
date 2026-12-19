@@ -180,6 +180,10 @@ and with it its Zipf weight, followed hash order. To give the same corpus for th
 The hard target is now **9.0**. It sits just above the best known compressor, as 9.5 did under the old order. A
 lucky confirmation can no longer meet it without a real improvement of about +0.3.
 
+> **Correction (round 5):** these 30 seeds had an unusually narrow spread. Pooled over 69 seeds, the best compressor's
+> 9-sample median reaches 9.0 in 5.9% of draws, so the hard variant now confirms with 21 samples (about 1%); see the
+> [round-5 report](../2026-12-19-round-5/REPORT.md), section 3.
+
 ## 4. Integrity
 
 - **Candidates:** 23 candidate commits; every one changes only `compressor.py`. Their added lines were searched for

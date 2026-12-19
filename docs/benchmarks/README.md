@@ -19,6 +19,7 @@ The harness lives in [`bench/goals/`](../../bench/goals/README.md); this folder 
 | 2026-12-19 | [Round 2: variance, metric v4, generalization, asynchronous lanes, goal confirmation](2026-12-19-round-2/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 62 |
 | 2026-12-19 | [Round 3: instructions v3, `pairs@hard` recalibrated, quota probe](2026-12-19-round-3/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 8 |
 | 2026-12-19 | [Round 4: paired measurement on `compression-random@hard`, `min_delta` and target recalibrated](2026-12-19-round-4/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 4 |
+| 2026-12-19 | [Round 5: `min_delta` 0.02 and target 9.0 checked, goal confirmation resized, salvaged work credited](2026-12-19-round-5/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 4 |
 
 ## Method
 

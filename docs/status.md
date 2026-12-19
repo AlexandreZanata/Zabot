@@ -226,7 +226,7 @@
   input, never in its environment; with `goal.metric.paired` a candidate is compared only with a reference measured on
   its own seeds (its base in the lane, and the current best at the proposal when best moved). `compression-random`
   uses it; its evaluator keeps the seed out of reach of the compressor it measures, and a probe compressor checks it.
-  With real agents (round 4), every kept candidate held up on 9 fresh seeds.
+  With real agents (rounds 4 and 5), every kept candidate held up on 9 fresh seeds.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
   sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
@@ -287,6 +287,15 @@
   candidates held up on 9 fresh seeds, and ADR-0013 was accepted. The 12 discards were real gains below `min_delta`,
   so `min_delta` went from 0.1 to 0.02. PR #8's vocabulary order had lowered every ratio by 0.72–0.94, so the hard
   target went from 9.5 to 9.0 ([report](benchmarks/2026-12-19-round-4/REPORT.md)).
+- **Round 5 (2026-12-19):** 4 runs on `compression-random@hard` with `min_delta` 0.02 and target 9.0, no goal met
+  (best compressor 0.022 below round 4's on 30 shared seeds).
+  - On 9 fresh seeds every one of the 26 candidates fell on the engine's side of 0.02: all 14 kept candidates were
+    better on every seed, and every measurable `not_better` discard gained at most 0.017.
+  - Luck meets 9.0 more often than round 4 estimated (5.9% over 69 pooled seeds), so the hard variant confirms with
+    21 samples.
+  - A candidate salvaged from a timed-out turn is now credited to that turn's agent.
+
+  [Report](benchmarks/2026-12-19-round-5/REPORT.md).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
