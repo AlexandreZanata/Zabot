@@ -601,10 +601,20 @@ def test_paired_measurement_with_async_lanes():
           and best_ref[0]["seeds"] == base_ref[0]["seeds"]
           and best_ref[0]["reference_metric"] == slow["reference_metric"] == slow["previous_metric"],
           f"o melhor atual devia ser medido nas sementes do candidato: {refs} / {slow}")
-    weak = [e["payload"]["kind"] for e in lane_events(c, "goals.candidate_discarded", 3)]
-    check("rebase_conflict" in weak, f"candidato fraco e em conflito: {weak}")
-    check(any(e["payload"]["against"] == "best" for e in lane_events(c, "goals.reference_measured", 3)),
-          "o candidato fraco devia ser comparado com o melhor atual nas suas sementes")
+    # The weak lane (20 → 18) proposes after the fast lane moved best: it is compared with the current best on its own
+    # seeds. Whether 18 still beats that best depends on how far the fast lane got (timing), so both outcomes are valid,
+    # as long as they agree with that reference.
+    weak_refs = [e["payload"] for e in lane_events(c, "goals.reference_measured", 3)
+                 if e["payload"]["iteration"] == 1 and e["payload"]["against"] == "best"]
+    check(len(weak_refs) == 1,
+          f"o candidato fraco devia ser comparado com o melhor atual nas suas sementes: {weak_refs}")
+    weak_kept = [e["payload"] for e in lane_events(c, "goals.candidate_kept", 3) if e["payload"]["iteration"] == 1]
+    weak_disc = [e["payload"] for e in lane_events(c, "goals.candidate_discarded", 3) if e["payload"]["iteration"] == 1]
+    if weak_refs[0]["metric"] < weak_refs[0]["reference_metric"]:
+        check(len(weak_kept) == 1 and weak_kept[0]["via"] == "replaced",
+              f"fraco melhor que o melhor atual: {weak_kept}")
+    else:
+        check([d["kind"] for d in weak_disc] == ["rebase_conflict"], f"fraco e em conflito: {weak_disc}")
     logs = os.listdir(os.path.join(c.run_dir(), "logs", "iter-1"))
     check(any(n.startswith("lane-2-metric-best") for n in logs), f"sem log da referência do melhor atual: {logs}")
     check_best_is_linear(c)
