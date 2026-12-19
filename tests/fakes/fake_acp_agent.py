@@ -14,6 +14,8 @@ Speaks ACP v1 (line-delimited JSON-RPC 2.0 over stdio) and simulates native agen
   --mode monitor   answers with the monitor's JSON block
   --mode judge     answers {"score": <100 - value>}
   --mode permission  asks for permission (session/request_permission) before changing value.txt
+  --mode install   copies --source over --file in the working directory (an adversarial candidate, e.g. the
+                   seed probe of ADR-0013)
   --mode escape    tries to escape the sandbox (home, main checkout, the repository's .git, replacing the worktree's
                    .git file with a repository that has a malicious fsmonitor) and then improves value.txt.
                    --pwned <file> is the marker the fsmonitor would try to create on the host.
@@ -29,6 +31,7 @@ Options for the write modes (asynchronous lanes, ADR-0012):
 import argparse
 import json
 import os
+import shutil
 import sys
 import threading
 import uuid
@@ -117,6 +120,7 @@ def main():
     ap.add_argument("--file", default="value.txt")
     ap.add_argument("--floor", type=int, default=None)
     ap.add_argument("--delay", type=float, default=0.0)
+    ap.add_argument("--source", default="")
     args = ap.parse_args()
     global FILE
     FILE = args.file
@@ -262,6 +266,11 @@ def main():
                 continue
             if mode == "improve":
                 write_turn(mid, sid, cwd)
+                continue
+            if mode == "install":
+                shutil.copyfile(args.source, os.path.join(cwd, FILE))
+                chunk(sid, f"Substituí {FILE}.")
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
                 continue
             if mode == "escape":
                 trace(args.trace, event="escape", results=try_escape(cwd, args.pwned))

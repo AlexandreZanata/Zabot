@@ -125,7 +125,7 @@
             "paired": {
               "type": "boolean",
               "default": false,
-              "description": "Paired measurement (ADR-0013). Every metric run gets ZABOT_GOAL_SEED, a fresh random seed per sample. When true, a candidate is compared only with a reference measured on the candidate's own seeds: the commit it was built on, right after it in the lane, and the current best at the proposal when best moved. Doubles the metric runs; for metrics with random inputs or a drifting host. Command metrics only."
+              "description": "Paired measurement (ADR-0013). Every metric run gets a fresh 64-bit random seed per sample, as a decimal line on its standard input (never in the environment). When true, a candidate is compared only with a reference measured on the candidate's own seeds: the commit it was built on, right after it in the lane, and the current best at the proposal when best moved. Doubles the metric runs; for metrics with random inputs or a drifting host. Command metrics only."
             }
           },
           "oneOf": [

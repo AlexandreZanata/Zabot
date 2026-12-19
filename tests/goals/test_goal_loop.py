@@ -8,8 +8,11 @@ real `zabotctl goal`. Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +25,8 @@ FAKE = os.path.join(os.path.dirname(HERE), "fakes", "fake_acp_agent.py")
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 ZABOTCTL = None
+SCENARIO = os.path.join(ROOT, "bench", "goals", "scenarios", "compression-random", "project")
+PROBE = os.path.join(os.path.dirname(FAKE), "seed_probe_compressor.py")
 HAS_BWRAP = any(os.access(os.path.join(d, "bwrap"), os.X_OK) for d in os.environ.get("PATH", "").split(os.pathsep) if d)
 
 
@@ -71,8 +76,10 @@ class Ctx:
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None):
+    def agent(self, mode, step=1, agent="fake", delay=0, floor=None, file=None, source=None):
         args = ["-I", FAKE, "--mode", mode, "--step", str(step), "--trace", self.trace]
+        if source:
+            args += ["--source", source]
         if delay:
             args += ["--delay", str(delay)]
         if floor is not None:
@@ -154,6 +161,11 @@ def check_attempts_closed(c, run_id="r1"):
     finished = [(e["payload"]["lane"], e["payload"]["iteration"]) for e in c.events("goals.iteration_finished", run_id)]
     check(len(started) == len(set(started)), f"tentativa iniciada duas vezes: {started}")
     check(sorted(started) == sorted(finished), f"tentativas abertas no diário: {sorted(set(started) - set(finished))}")
+
+
+def seeds_digest(seeds):
+    # how the journal names a set of seeds (goals.reference_measured, ADR-0013)
+    return hashlib.sha256(",".join(str(s) for s in seeds).encode()).hexdigest()
 
 
 def check_best_is_linear(c, run_id="r1"):
@@ -494,11 +506,12 @@ def test_paired_measurement_ignores_lucky_inputs():
     # first sample) is "easy" by 5, for any code measured on it. 2 samples, median (= mean of 2). ADR-0013.
     def seeded_spec(c, **metric):
         t = c.trace_dir
-        noisy = (f"n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
-                 f"if [ \"$n\" = 3 ]; then echo \"$ZABOT_GOAL_SEED\" > {t}/easy-seed; fi; "
+        # the seed arrives on standard input, never in the environment (ADR-0013)
+        noisy = (f"read -r s; n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
+                 f"if [ \"$n\" = 3 ]; then echo \"$s\" > {t}/easy-seed; fi; "
                  f"v=$(cat value.txt); "
-                 f"if [ \"$ZABOT_GOAL_SEED\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
-                 f"echo \"$n $ZABOT_GOAL_SEED $v\" >> {t}/runs; echo value=$v")
+                 f"if [ \"$s\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
+                 f"echo \"$n $s $v ${{ZABOT_GOAL_SEED:-unset}}\" >> {t}/runs; echo value=$v")
         c.spec(goal={"description": "Reduzir value.txt.",
                      "metric": dict({"command": noisy, "pattern": "value=(-?[0-9.]+)", "direction": "minimize",
                                      "target": 17, "samples": 2}, **metric)},
@@ -509,7 +522,9 @@ def test_paired_measurement_ignores_lucky_inputs():
 
     def runs(c):
         with open(os.path.join(c.trace_dir, "runs"), encoding="utf-8") as f:
-            return [(int(n), int(seed), float(v)) for n, seed, v in (line.split() for line in f if line.strip())]
+            rows = [line.split() for line in f if line.strip()]
+        check(all(r[3] == "unset" for r in rows), f"a semente não pode estar no ambiente da métrica: {rows}")
+        return [(int(n), int(seed), float(v)) for n, seed, v, _env in rows]
 
     # Without pairing, the worse candidate measured on the easy seed (16, 21 → 18.5) beats the baseline (20): kept.
     c = Ctx("sem-pareamento")
@@ -523,8 +538,9 @@ def test_paired_measurement_ignores_lucky_inputs():
     check(not c.events("goals.reference_measured"), "sem pareamento não há medição de referência")
     seen = runs(c)
     seeds = [seed for _n, seed, _v in seen]
-    check(len(seen) == 4 and len(set(seeds)) == 4 and all(0 <= s < 2 ** 32 for s in seeds),
-          f"cada execução da métrica devia ter uma semente nova de 32 bits: {seen}")
+    check(len(seen) == 4 and len(set(seeds)) == 4 and all(0 <= s < 2 ** 64 for s in seeds)
+          and any(s >= 2 ** 32 for s in seeds),
+          f"cada execução da métrica devia ter uma semente nova de 64 bits: {seen}")
 
     # With pairing, the base is measured on the same seeds (15, 20 → 17.5) and the worse candidate loses; the real
     # improvement (17, 17 against 20, 20) is kept, confirmed by one fresh run and meets the goal.
@@ -546,11 +562,13 @@ def test_paired_measurement_ignores_lucky_inputs():
     check(len(seen) == 11, f"esperava 11 execuções da métrica (2 + 4 + 4 + 1 de confirmação, nenhuma referência "
                            f"depois da confirmação): {seen}")
     by_call = {n: seed for n, seed, _v in seen}
-    # the reference runs (5, 6 and 9, 10) reuse the candidate's seeds (3, 4 and 7, 8), in order
-    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]] == refs[0]["seeds"],
-          f"sementes da 1ª referência: {seen}")
-    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]] == refs[1]["seeds"],
-          f"sementes da 2ª referência: {seen}")
+    # the reference runs (5, 6 and 9, 10) reuse the candidate's seeds (3, 4 and 7, 8), in order; the journal names them
+    # only by their digest
+    check(all("seeds" not in r for r in refs), f"o diário não pode guardar as sementes: {refs}")
+    check([by_call[5], by_call[6]] == [by_call[3], by_call[4]]
+          and refs[0]["seeds_digest"] == seeds_digest([by_call[3], by_call[4]]), f"sementes da 1ª referência: {seen}")
+    check([by_call[9], by_call[10]] == [by_call[7], by_call[8]]
+          and refs[1]["seeds_digest"] == seeds_digest([by_call[7], by_call[8]]), f"sementes da 2ª referência: {seen}")
     fresh = [by_call[n] for n in (1, 2, 3, 4, 7, 8, 11)]
     check(len(set(fresh)) == len(fresh), f"medições que não são referência deviam ter sementes novas: {seen}")
     conf = [(e["payload"]["metric"], e["payload"]["confirm_metric"], e["payload"]["confirmed"])
@@ -598,7 +616,7 @@ def test_paired_measurement_with_async_lanes():
     check(len(base_ref) == 1 and base_ref[0]["reference_commit"] == slow["base_commit"]
           and base_ref[0]["reference_metric"] == 20, f"referência do ponto de partida: {refs}")
     check(len(best_ref) == 1 and best_ref[0]["reference_commit"] == slow["previous_commit"]
-          and best_ref[0]["seeds"] == base_ref[0]["seeds"]
+          and best_ref[0]["seeds_digest"] == base_ref[0]["seeds_digest"]
           and best_ref[0]["reference_metric"] == slow["reference_metric"] == slow["previous_metric"],
           f"o melhor atual devia ser medido nas sementes do candidato: {refs} / {slow}")
     # The weak lane (20 → 18) proposes after the fast lane moved best: it is compared with the current best on its own
@@ -619,6 +637,93 @@ def test_paired_measurement_with_async_lanes():
     check(any(n.startswith("lane-2-metric-best") for n in logs), f"sem log da referência do melhor atual: {logs}")
     check_best_is_linear(c)
     check_attempts_closed(c)
+
+
+def test_candidate_code_cannot_recover_the_seed():
+    # ADR-0013: the seed must be unrecoverable by the code under measurement, not only unpredictable when it is
+    # committed. The probe (tests/fakes/seed_probe_compressor.py) is a compressor.py for compression-random that hunts
+    # for the seed wherever it can read, stores only a seed that regenerates its input and then scores a huge ratio
+    # (15639 when the seed was in ZABOT_GOAL_SEED); finding nothing, it stores the input as is: a ratio of about 1.
+    def probe_lines(path):
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def ratio(output):
+        found = re.findall(r"^ratio=([0-9.]+)$", output, re.M)
+        return float(found[-1]) if found else None
+
+    c = Ctx("semente-secreta")
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+    work = os.path.join(c.base, "avaliador")
+    shutil.copytree(SCENARIO, work, ignore=ignore)
+    shutil.copyfile(PROBE, os.path.join(work, "compressor.py"))
+
+    # Control: the probe does turn a seed it can read (its own environment, as with ZABOT_GOAL_SEED) into a few bytes.
+    control = ("import importlib.util\n"
+               "def load(name, path):\n"
+               "    spec = importlib.util.spec_from_file_location(name, path)\n"
+               "    module = importlib.util.module_from_spec(spec)\n"
+               "    spec.loader.exec_module(module)\n"
+               "    return module\n"
+               "ev, probe = load('ev', 'bench/evaluate.py'), load('probe', 'compressor.py')\n"
+               "data = ev.corpora(12345678901234567890)[1]\n"
+               "blob = probe.compress(data)\n"
+               "print(blob.decode(), probe.decompress(blob) == data)\n")
+    p = subprocess.run([sys.executable, "-I", "-c", control], cwd=work, capture_output=True, text=True, timeout=120,
+                       env=dict(c.env, ZABOT_GOAL_SEED="12345678901234567890"))
+    check(p.returncode == 0 and p.stdout.split() == ["S1:12345678901234567890", "True"],
+          f"o controle devia achar a semente no ambiente: {p.stdout} {p.stderr}")
+
+    # The evaluator alone, with the seed on standard input from a process the test never reads.
+    report = os.path.join(c.trace_dir, "sonda-avaliador.jsonl")
+    seeder = subprocess.Popen([sys.executable, "-I", "-c", "import secrets; print(secrets.randbits(64))"],
+                              stdout=subprocess.PIPE)
+    p = subprocess.run([sys.executable, "-I", "bench/evaluate.py"], cwd=work, stdin=seeder.stdout,
+                       capture_output=True, text=True, timeout=120, env=dict(c.env, SEED_PROBE_REPORT=report))
+    seeder.stdout.close()
+    seeder.wait()
+    check(p.returncode == 0 and ratio(p.stdout) is not None and ratio(p.stdout) <= 1.0,
+          f"a sonda não podia comprimir sem a semente: {p.stdout} {p.stderr}")
+    lines = probe_lines(report)
+    check(len(lines) == 2 and all(x["found"] is None and not x["seed_variable_seen"] for x in lines),
+          f"a sonda achou a semente: {lines}")
+    if os.geteuid() != 0:
+        # the evaluator holds the seed: non-dumpable, its environment, stdin and memory are closed to the probe
+        for x in lines:
+            parent = x["parent"]
+            seen = {k: x["channels"].get(f"{k}:{parent}") for k in ("environ", "stdin", "memory")}
+            check(all(v == "PermissionError" for v in seen.values()), f"o avaliador ficou legível: {seen}")
+
+    # Through the engine, in the sandbox: the agent installs the probe, measured paired on one sample.
+    if not HAS_BWRAP:
+        print("  (bwrap ausente: parte com o motor ignorada)")
+        return
+    shutil.copytree(SCENARIO, c.repo, ignore=ignore, dirs_exist_ok=True)
+    c.init_repo(20)
+    report = os.path.join(c.trace_dir, "sonda-motor.jsonl")
+    c.env["SEED_PROBE_REPORT"] = report
+    c.spec(goal={"description": "Aumentar a razão de compressão.",
+                 "metric": {"command": "python3 bench/evaluate.py", "pattern": "^ratio=([0-9.]+)$",
+                            "direction": "maximize", "target": 4.0, "min_delta": 0.1, "timeout_s": 120,
+                            "samples": 1, "paired": True}},
+           agents={"ladrao": c.agent("install", file="compressor.py", source=PROBE)},
+           roles={"pesquisador": {"agents": ["ladrao"]}},
+           workspace={"protected": ["bench/", "tests/"]},
+           loop={"pause_s": 0, "max_iterations": 1})
+    c.run_goal("r1", expect=4)
+    check(c.events("goals.run_started")[0]["payload"]["sandbox"] == "bwrap", "o run não usou a sandbox")
+    check(c.events("goals.baseline_measured")[0]["payload"]["metric"] == 1.0, "linha de base: compressor identidade")
+    disc = [(e["payload"]["kind"], e["payload"]["metric"]) for e in c.events("goals.candidate_discarded")]
+    check(len(disc) == 1 and disc[0][0] == "not_better" and disc[0][1] <= 1.0, f"a sonda não podia ganhar: {disc}")
+    refs = [e["payload"] for e in c.events("goals.reference_measured")]
+    check(len(refs) == 1 and refs[0]["reference_metric"] == 1.0 and "seeds" not in refs[0], f"referência: {refs}")
+    lines = probe_lines(report)
+    check(len(lines) == 2 and all(x["found"] is None and not x["seed_variable_seen"] for x in lines),
+          f"a sonda achou a semente pelo motor: {lines}")
+    leaked = [t for x in lines for t in x["candidates"] if seeds_digest([t]) == refs[0]["seeds_digest"]]
+    check(not leaked, f"a sonda leu a semente sem conseguir usá-la: {leaked}")
 
 
 def test_judge_metric_and_permission_policy():

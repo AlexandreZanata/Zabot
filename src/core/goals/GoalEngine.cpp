@@ -78,22 +78,27 @@ bool isObjectId(const QString &s)
     return re.match(s).hasMatch();
 }
 
-// One seed per metric sample (ZABOT_GOAL_SEED, ADR-0013), from the system CSPRNG and drawn only when the measurement
-// starts, after the candidate's code is committed: an agent cannot know the inputs its code will be measured on.
-QVector<quint32> drawSeeds(int samples)
+// One 64-bit seed per metric sample (ADR-0013), from the system CSPRNG and drawn only when the measurement starts,
+// after the candidate's code is committed: an agent cannot know the inputs its code will be measured on, and 64 bits
+// cannot be searched for from the inputs a metric derives from them.
+QVector<quint64> drawSeeds(int samples)
 {
-    QVector<quint32> seeds;
+    QVector<quint64> seeds;
     for (int i = 0; i < qMax(1, samples); ++i)
-        seeds.append(QRandomGenerator::system()->generate());
+        seeds.append(QRandomGenerator::system()->generate64());
     return seeds;
 }
 
-QJsonArray seedsJson(const QVector<quint32> &seeds)
+// The journal names a set of seeds by this digest, never by the seeds: a later measurement on the same seeds (the
+// current best at the proposal) runs code under test that might read the journal. SHA-256 of the decimal seeds
+// joined by ",".
+QString seedsDigest(const QVector<quint64> &seeds)
 {
-    QJsonArray a;
-    for (quint32 s : seeds)
-        a.append(double(s));
-    return a;
+    QStringList parts;
+    for (quint64 s : seeds)
+        parts << QString::number(s);
+    return QString::fromLatin1(
+        QCryptographicHash::hash(parts.join(QLatin1Char(',')).toLatin1(), QCryptographicHash::Sha256).toHex());
 }
 
 } // namespace
@@ -1529,7 +1534,7 @@ void GoalEngine::propose(int k)
         QString base;                    // the commit it was built on (and, paired, measured against)
         std::optional<double> metric;
         std::optional<double> baseRef;   // paired: the base on the option's seeds
-        QVector<quint32> seeds;
+        QVector<quint64> seeds;
         bool verified = false;
         QString onBest;                  // how it enters best when its base is the current best
     };
@@ -1653,7 +1658,7 @@ void GoalEngine::propose(int k)
     }
 }
 
-void GoalEngine::measureBestReference(int k, const QString &commit, const QVector<quint32> &seeds, double candidateMetric)
+void GoalEngine::measureBestReference(int k, const QString &commit, const QVector<quint64> &seeds, double candidateMetric)
 {
     Lane &l = m_lanes[k];
     const QString best = m_state.bestCommit;
@@ -1825,7 +1830,7 @@ void GoalEngine::rebaseCandidate(int k)
                 // Other lanes may propose while this one measures the combination.
                 releaseProposal(k);
                 l.measureTag = QStringLiteral("-rebase%1").arg(l.rebases);
-                const QVector<quint32> seeds = drawSeeds(m_spec.metric.samples);
+                const QVector<quint64> seeds = drawSeeds(m_spec.metric.samples);
                 auto requeue = [this, k, combined, onto, seeds](std::optional<double> metric, std::optional<double> ref,
                                                                 bool verified, bool verifyFailed) {
                     Lane &lr = m_lanes[k];
@@ -2031,7 +2036,7 @@ void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, cons
 }
 
 void GoalEngine::measureSamples(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                                const QString &candidateCommit, const QVector<quint32> &seeds, Alive alive, MetricDone done)
+                                const QString &candidateCommit, const QVector<quint64> &seeds, Alive alive, MetricDone done)
 {
     const int samples = int(seeds.size());
     if (samples <= 1 || !m_spec.metric.judgeRole.isEmpty()) {
@@ -2083,7 +2088,7 @@ void GoalEngine::measureSamples(int k, const QString &laneDir, const QString &cw
 }
 
 void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
-                             const QString &candidateCommit, int sample, quint32 seed, Alive alive, MetricDone done)
+                             const QString &candidateCommit, int sample, quint64 seed, Alive alive, MetricDone done)
 {
     if (!m_spec.metric.judgeRole.isEmpty()) {
         // The judge sees the candidate's own change: from the best its attempt started from (or the best it was
@@ -2101,10 +2106,10 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
     const QString log = laneLog(k, sample > 0 ? QStringLiteral("metric%1-%2").arg(tag).arg(sample + 1)
                                               : QStringLiteral("metric") + tag);
     // Metrics with random inputs derive them from the seed, so a reference can be measured on the same inputs
-    // (goal.metric.paired, ADR-0013).
-    QProcessEnvironment env = commandEnv(k);
-    env.insert(QStringLiteral("ZABOT_GOAL_SEED"), QString::number(seed));
-    track(shell(m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, env, log,
+    // (goal.metric.paired, ADR-0013). The seed goes only to the command's standard input, which the metric reads before
+    // any code under test runs: an environment variable stays readable in /proc/<pid>/environ of the processes that
+    // inherit it, the code under test included.
+    track(shell(m_spec.metric.command, cwd, m_spec.metric.timeoutS * 1000, commandEnv(k), log,
                 [this, alive, done](const ProcessResult &r) {
         if (!alive())
             return;
@@ -2128,7 +2133,7 @@ void GoalEngine::measureOnce(int k, const QString &laneDir, const QString &cwd, 
             return;
         }
         done(v, QString());
-    }));
+    }, QByteArray::number(seed) + '\n'));
 }
 
 void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int attempt, QSet<QString> tried,
@@ -2181,7 +2186,7 @@ void GoalEngine::judge(int k, const QString &laneDir, const QString &diff, int a
 }
 
 void GoalEngine::measureReference(int k, const QString &reference, const QString &candidate, double candidateMetric,
-                                  const QVector<quint32> &seeds, const QString &against, const QString &tag, Alive alive,
+                                  const QVector<quint64> &seeds, const QString &against, const QString &tag, Alive alive,
                                   MetricDone done)
 {
     // goal.metric.paired (ADR-0013): the reference runs the same metric on the candidate's seeds, in the same order, so
@@ -2199,7 +2204,7 @@ void GoalEngine::measureReference(int k, const QString &reference, const QString
         else
             p.insert("error", oneLine(err, 300));
         p.insert("against", against);
-        p.insert("seeds", seedsJson(seeds));
+        p.insert("seeds_digest", seedsDigest(seeds));
         p.insert("samples", int(seeds.size()));
         event(QStringLiteral("goals.reference_measured"), p);
         const QString what = against == QLatin1String("best") ? QStringLiteral("melhor atual") : QStringLiteral("ponto de partida");
@@ -2663,7 +2668,8 @@ SandboxPolicy GoalEngine::agentSandbox(const AgentProfile &profile, const QStrin
 }
 
 ProcessTask *GoalEngine::shell(const QString &command, const QString &cwd, int timeoutMs, const QProcessEnvironment &env,
-                               const QString &logPath, std::function<void(const ProcessResult &)> done)
+                               const QString &logPath, std::function<void(const ProcessResult &)> done,
+                               const QByteArray &stdinData)
 {
     ProcessTask::Options o;
     o.program = QStringLiteral("/bin/sh");
@@ -2672,6 +2678,7 @@ ProcessTask *GoalEngine::shell(const QString &command, const QString &cwd, int t
     o.timeoutMs = timeoutMs;
     o.env = env;
     o.logPath = logPath;
+    o.stdinData = stdinData;
     if (m_spec.sandboxEnabled()) {
         SandboxPolicy p;
         p.enabled = true;

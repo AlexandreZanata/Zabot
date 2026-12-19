@@ -75,7 +75,7 @@ flowchart TD
   2. The engine makes the commit.
   3. The metric runs (`goal.metric.command` + `pattern`, or the judge agent's score `goal.metric.judge`), once or
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
-     Every run of a command metric gets `ZABOT_GOAL_SEED` (see **Metric environment** below).
+     Every run of a command metric gets a seed on its standard input (see **Metric environment** below).
   4. If the candidate improves, `goal.verify` runs.
   5. **Goal confirmation** (`goal.metric.confirm_samples` > 0): a candidate whose value meets the target is measured
      again with that many fresh runs (same aggregate) before it is proposed, while the proposal stays with its lane so
@@ -104,11 +104,25 @@ flowchart TD
      vary: on `compression-random`'s generator, two compressors that differ by about 0.01 differed by up to ±0.39
      (median of 3) on separate inputs, and by at most 0.01 on shared ones.
 - **Metric environment:** the metric command, `goal.verify` and `command` nodes get `ZABOT_GOAL_RUN_ID`,
-  `ZABOT_GOAL_LANE` and `ZABOT_GOAL_ITERATION`. Each run of a command metric also gets `ZABOT_GOAL_SEED`, a decimal
-  integer in [0, 2³²) drawn from the system CSPRNG when the measurement starts (after the candidate is committed), one
-  per sample; a paired reference reuses the candidate's seeds. A metric with random inputs should derive them from it,
-  and keep it away from the code it measures (code that knows the seed can rebuild the inputs instead of processing
-  them); `compression-random`'s `bench/evaluate.py` shows how.
+  `ZABOT_GOAL_LANE` and `ZABOT_GOAL_ITERATION`.
+  - **The seed.** Each run of a command metric also gets a seed on its **standard input**: a 64-bit decimal integer
+    and a newline, then end of input (other commands get `/dev/null`). It is drawn from the system CSPRNG when the
+    measurement starts (after the candidate is committed), one per sample; a paired reference reuses the candidate's
+    seeds.
+  - **Never in the environment or the arguments.** The seed is never put there, both readable through `/proc`, and
+    never written to a log, the journal or the worktree.
+  - **What the metric must do (ADR-0013, item 6).** A metric with random inputs derives them from the seed, and the
+    code it measures must not be able to recover it: code that knows the seed can rebuild the inputs instead of
+    processing them. So the metric:
+    - makes itself non-dumpable before it reads its standard input to the end;
+    - runs the code under test only in child processes that never held the seed;
+    - never prints the seed;
+    - uses a generator whose output reveals neither the seed nor its state (a keyed hash in counter mode).
+
+    `compression-random`'s `bench/evaluate.py` shows how. To run it by hand, take its input from a terminal or
+    `/dev/null` and it draws its own seed.
+  - **The sandbox is part of the guarantee.** With it, each command has its own PID namespace, so the engine and the
+    other lanes are out of sight; without it there is no guarantee.
 - **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
   `git update-ref <ref> <new> <old>` (CAS).
   - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
@@ -259,8 +273,9 @@ Other guarantees that do not depend on the agent (INV-08):
   measured), `verify_failed`, `cas_conflict` (`best` moved outside the engine), `not_better`, `binary_rejected`,
   `rebase_conflict`, `unconfirmed`.
 - **Paired measurement:** `goals.reference_measured` records every reference (`against`: `base` or `best`) with the
-  candidate's value, the reference's value and the seeds, so a comparison can be reproduced; `goals.candidate_kept`
-  and `goals.candidate_discarded` carry `reference_metric`.
+  candidate's value, the reference's value and `seeds_digest` (SHA-256 of the decimal seeds joined by `,`; equal
+  digests mean the same inputs, and the seeds themselves are never journaled); `goals.candidate_kept` and
+  `goals.candidate_discarded` carry `reference_metric`.
 - **Attempts:** `goals.iteration_started` and `goals.iteration_finished` come in pairs, one per lane attempt, with
   `lane`; `goals.candidate_kept` says how the candidate entered `best` (`via`: `direct`, `rebased`, `replaced`) and
   `goals.candidate_rebased` records each replay onto a newer best.
@@ -297,7 +312,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.metric.baseline` | `required` | `optional` lets a run start when the baseline cannot be measured |
 | `goal.metric.samples` / `aggregate` | `1` / `median` | Run the metric command several times and aggregate (`median`, `min`, `max`, `mean`); for noisy metrics |
 | `goal.metric.confirm_samples` | `0` (off) | Fresh runs that must confirm a candidate that meets the target before the goal is met; needs `target`, command metrics only |
-| `goal.metric.paired` | `false` | Compare each candidate only with a reference measured on the candidate's own seeds (`ZABOT_GOAL_SEED`); doubles the metric runs; command metrics only (ADR-0013) |
+| `goal.metric.paired` | `false` | Compare each candidate only with a reference measured on the candidate's own seeds (the seed on the metric's standard input); doubles the metric runs; command metrics only (ADR-0013) |
 | `goal.verify` | — | Gate: an improvement is kept only if the command exits with 0 |
 | `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |
