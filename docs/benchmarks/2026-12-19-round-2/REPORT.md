@@ -145,6 +145,10 @@ Round 2 on the new scenario (instructions v1):
 | Engine v2 | 9.5 | 9.16, 9.32 | 9.33, **9.83** | 9.83 was lucky: 9.13–9.48 when measured again |
 | Engine confirm, `confirm_samples: 3` | 9.5 | 9.20, **9.69** | 9.47, **9.54** | Muse r1 had two lucky 9.84s, rejected; DeepSeek's confirmed 9.69 measured 9.20 over 9 more samples, Muse's 9.54 measured 9.69 |
 
+In [`tables.md`](tables.md) the three batches are `compression-random@hard [fbb6552b]`, `[7f727e10]` and
+`[9091a81e]`, in this order: the evaluator and the spec changed between them, so each has its own measurement
+revision.
+
 - **The noise is in the scenario.** Each sample draws a new vocabulary size, so the compressibility of the corpus
   itself changes. Single samples of one compressor ranged 8.5–10.4. The median of 3 still moved about ±0.5, five
   times `min_delta` (0.1), so some "improvements" kept along the way were noise too.
