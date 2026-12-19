@@ -17,6 +17,7 @@ The harness lives in [`bench/goals/`](../../bench/goals/README.md); this folder 
 |---|---|---|---|
 | 2026-12-18 | [OpenCode Go: DeepSeek V4.1 Flash, Muse Ember 1.1 and free models](2026-12-18-opencode-go/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 149 |
 | 2026-12-19 | [Round 2: variance, metric v4, generalization, asynchronous lanes, goal confirmation](2026-12-19-round-2/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 62 |
+| 2026-12-19 | [Round 3: instructions v3, `pairs@hard` recalibrated, quota probe](2026-12-19-round-3/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 8 |
 
 ## Method
 
@@ -29,6 +30,8 @@ The harness lives in [`bench/goals/`](../../bench/goals/README.md); this folder 
   (p50/p90, first event, first text), tool calls, tokens, agent failures by kind (`failed`, `quota`, `timeout`,
   `exited`), lane outcomes by reason code (`kind`), protected paths reverted, peak RSS, processes left behind, and host
   load (the benchmark host is shared, so timing metrics are noisy).
+- **Quota probe:** before a batch, the harness sends one short turn to every real profile it will use and skips
+  the runs whose profiles answer with a quota error (round 3 on).
 - **Teaching rounds:** after each round the instructions (`instructions-vN.md`), the scenarios (when an agent found a
   way to game the metric) and the engine are improved, and the next round measures the effect.
 

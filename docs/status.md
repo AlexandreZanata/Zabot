@@ -255,6 +255,10 @@
   `compression-random` scenario, asynchronous lanes against the previous engine on `routes@hard`, and goal
   confirmation with real agents
   ([report](benchmarks/2026-12-19-round-2/REPORT.md)).
+- **Round 3 (2026-12-19):** 8 more runs on `primes@hard` and `pairs@hard` with instructions v3 (search method, hard
+  per-turn limits), `pairs@hard` recalibrated to 0.86 with confirmation, and the harness's quota probe; no goal
+  met, every winner reproduced in a clean checkout
+  ([report](benchmarks/2026-12-19-round-3/REPORT.md)).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
