@@ -369,7 +369,7 @@ modules:
       - "src/core/goals/RunStore.*: run.json, journal.jsonl, results.tsv"
       - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
       - "src/core/goals/Sandbox.*: bubblewrap policy for agents and commands (first step of zabot-sandbox, ADR-0003)"
-      - "bench/goals/: benchmark harness with real agents (scenarios, structures, report)"
+      - "bench/goals/: benchmark harness with real agents (scenarios, structures, quota probe, report)"
     responsibility: continuous goal (autonomous research and goal loop) — the orchestrator's first flow model
     target_classes: [GoalSpec, GoalEngine, AgentSlot, RunStore, ProcessTask]
     events: [goals.*]
