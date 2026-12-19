@@ -83,6 +83,10 @@ now close this:
   `python3 -m unittest`, so a broken candidate would pass verification. Values are unchanged; the rev changed because
   `bench/` changed: `primes` 05215913 → a018e794, `pairs` bee61f2b → b777f40d, `compression-random` 9091a81e →
   e6851211.
+- **`compression-random`'s seed (ADR-0013):** the evaluator now takes the engine's seed from standard input, keeps it
+  out of reach of `compressor.py` (compress and decompress each run in a fresh interpreter), and generates the corpora
+  with BLAKE2b in counter mode. The corpora differ for the same seed, so the rev changed again: e6851211 →
+  210ac860. Values from earlier revs are not comparable.
 
 The other scenarios still run `python3` directly: the engine covers `bench/` and `tests/`, but not a sourceless
 `.pyc` in the project root.

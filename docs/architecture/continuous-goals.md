@@ -117,8 +117,8 @@ flowchart TD
   files stay (build caches): a metric that could load one of them must guard against it itself (section 6).
 - **Metric environment:** the metric command, `goal.verify` and `command` nodes get `ZABOT_GOAL_RUN_ID`,
   `ZABOT_GOAL_LANE` and `ZABOT_GOAL_ITERATION`.
-  - **The seed.** Each run of a command metric also gets a seed on its **standard input**: a 64-bit decimal integer
-    and a newline, then end of input (other commands get `/dev/null`). It is drawn from the system CSPRNG when the
+  - **The seed.** Each run of a command metric also gets a seed on its **standard input**, a pipe: a 64-bit decimal
+    integer and a newline, then end of input (other commands get `/dev/null`). It is drawn from the system CSPRNG when the
     measurement starts (after the candidate is committed), one per sample; a paired reference reuses the candidate's
     seeds.
   - **Never in the environment or the arguments.** The seed is never put there, both readable through `/proc`, and
@@ -126,7 +126,8 @@ flowchart TD
   - **What the metric must do (ADR-0013, item 6).** A metric with random inputs derives them from the seed, and the
     code it measures must not be able to recover it: code that knows the seed can rebuild the inputs instead of
     processing them. So the metric:
-    - makes itself non-dumpable before it reads its standard input to the end;
+    - makes itself non-dumpable before it drains its standard input (a wrapper such as `bench/nocache.sh` that
+      `exec`s it holds the same pipe, which is then empty);
     - runs the code under test only in child processes that never held the seed;
     - never prints the seed;
     - uses a generator whose output reveals neither the seed nor its state (a keyed hash in counter mode).

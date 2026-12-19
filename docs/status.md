@@ -228,7 +228,7 @@
   uses it; its evaluator keeps the seed out of reach of the compressor it measures, and a probe compressor checks it.
   Not yet run with real agents.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
-  sample, baseline, confirmation, re-measurement) the engine removes untracked and git-ignored files under
+  sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
   removes them too. Before, an ignored bytecode cache planted by an agent (`bench/__pycache__/*.pyc` with an unchecked
   hash) survived `git clean -fd` and decided the metric, and code run by one sample could rewrite the metric for the
@@ -238,7 +238,7 @@
 - **Build:** with `-DZABOT_BUILD_APP=OFF` and Qt 6.8.3 (qtbase only), Release with `-Wall -Wextra`, no new warnings.
 - **CI (2026-12-19):** [`.github/workflows/goals.yml`](../.github/workflows/goals.yml) builds the engine and `zabotctl` with `-Werror` on `src/core/goals` and `src/tools`, runs `tst_goalspec`, `test_goal_loop.py` and `test_bench_probe.py`, and runs `tools/check_docs.py`, on every PR and push to `main`.
 - **`tst_goalspec`:** 10/10 test functions (valid spec, cycle, concurrent writers, roles and profiles, `continue`, unknown fields, JSON extraction, defaults and options, bad option values, paired measurement needs a command metric).
-- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 22 scenarios pass:
+- **`test_goal_loop.py`:** end-to-end tests with the fake ACP agent. All 26 scenarios pass:
   - goal reached with 2 lanes, graph and monitor;
   - rotation after a crash and quota exhaustion;
   - protected paths;
@@ -260,6 +260,8 @@
   - paired measurement (`goal.metric.paired`): with noise that belongs to the inputs, a worse candidate on lucky
     inputs is kept without pairing and discarded with it; the reference reuses the candidate's seeds in order; with
     asynchronous lanes, a candidate whose base is no longer the best is compared with the current best on its seeds;
+    a reference's samples are scrubbed like any other (a file left under a protected path by one run is gone for the
+    next);
   - seed confidentiality: a probe compressor that hunts for its seed (environment, command lines, standard input and
     memory of visible processes, run files) cannot recover it from `compression-random`'s evaluator, alone or through
     the engine in the sandbox;

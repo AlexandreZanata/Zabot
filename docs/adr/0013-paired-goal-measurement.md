@@ -74,6 +74,9 @@ supersedes: null
      `goal.metric.command` and closes it. Before this ADR that input was `/dev/null`. The seed is not in the
      environment (`/proc/<pid>/environ`) or in the arguments (`/proc/<pid>/cmdline`): both stay readable by the
      processes that inherit them or can see them.
+   - **Always a pipe, drained by the metric.** Standard input is a pipe (`QProcess`), never a seekable file: whatever
+     holds a regular file as standard input lets any process that can open its `/proc/<pid>/fd/0` read the seed again
+     from the start, a wrapper script's included. Bytes read from a pipe are gone.
    - **Using it.** A metric with random inputs derives them from the seed; a metric that ignores it is unaffected.
    - **Where it is never written.** Seeds are never written to the worktree, a prompt, a log or the journal. The
      journal names the seeds of a reference by a digest (`seeds_digest`, SHA-256 of the decimal seeds joined by
@@ -124,7 +127,8 @@ supersedes: null
    seed, or the state of the input generator, lets that code rebuild the inputs. For example, a decompressor could
    regenerate the corpus from the seed instead of decoding it. The engine cannot enforce this; the protected paths
    keep the agents from changing the metric. A metric with random inputs:
-   - reads standard input to the end before any code under test runs;
+   - reads standard input (the pipe) to the end before any code under test runs, so nothing is left in it for a
+     wrapper's `/proc/<pid>/fd/0`;
    - makes the process that holds the seed non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) before reading it. Processes of
      the same user can then no longer read its memory, environment or open files through `/proc` or ptrace;
    - runs the code under test only in child processes that never held the seed, and removes the files it hands them

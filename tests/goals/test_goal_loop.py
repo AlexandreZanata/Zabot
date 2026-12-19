@@ -617,25 +617,30 @@ def test_paired_measurement_ignores_lucky_inputs():
     # first sample) is "easy" by 5, for any code measured on it. 2 samples, median (= mean of 2). ADR-0013.
     def seeded_spec(c, **metric):
         t = c.trace_dir
-        # the seed arrives on standard input, never in the environment (ADR-0013)
+        # the seed arrives on standard input, never in the environment (ADR-0013). Each run also leaves a file under
+        # the protected bench/, as measured code could: the next run, a reference's second sample included, must not
+        # find it (the protected paths are scrubbed before every metric run).
         noisy = (f"read -r s; n=$(cat {t}/calls 2>/dev/null || echo 0); n=$((n+1)); echo $n > {t}/calls; "
                  f"if [ \"$n\" = 3 ]; then echo \"$s\" > {t}/easy-seed; fi; "
                  f"v=$(cat value.txt); "
                  f"if [ \"$s\" = \"$(cat {t}/easy-seed 2>/dev/null)\" ]; then v=$((v-5)); fi; "
-                 f"echo \"$n $s $v ${{ZABOT_GOAL_SEED:-unset}}\" >> {t}/runs; echo value=$v")
+                 f"if [ -e bench/left ]; then d=dirty; else d=clean; fi; mkdir -p bench && : > bench/left; "
+                 f"echo \"$n $s $v ${{ZABOT_GOAL_SEED:-unset}} $d\" >> {t}/runs; echo value=$v")
         c.spec(goal={"description": "Reduzir value.txt.",
                      "metric": dict({"command": noisy, "pattern": "value=(-?[0-9.]+)", "direction": "minimize",
                                      "target": 17, "samples": 2}, **metric)},
                # rotate: iteration 1 → "ruim" (value.txt 20 → 21), iteration 2 → "bom" (20 → 17)
                agents={"bom": c.agent("improve", 3), "ruim": c.agent("worse", 1)},
                roles={"pesquisador": {"agents": ["bom", "ruim"], "assign": "rotate"}},
+               workspace={"protected": ["bench/"]},
                loop={"pause_s": 0, "max_iterations": 4})
 
     def runs(c):
         with open(os.path.join(c.trace_dir, "runs"), encoding="utf-8") as f:
             rows = [line.split() for line in f if line.strip()]
         check(all(r[3] == "unset" for r in rows), f"a semente não pode estar no ambiente da métrica: {rows}")
-        return [(int(n), int(seed), float(v)) for n, seed, v, _env in rows]
+        check(all(r[4] == "clean" for r in rows), f"uma execução achou o que a anterior deixou em bench/: {rows}")
+        return [(int(n), int(seed), float(v)) for n, seed, v, _env, _scrub in rows]
 
     # Without pairing, the worse candidate measured on the easy seed (16, 21 → 18.5) beats the baseline (20): kept.
     c = Ctx("sem-pareamento")
@@ -791,8 +796,10 @@ def test_candidate_code_cannot_recover_the_seed():
     report = os.path.join(c.trace_dir, "sonda-avaliador.jsonl")
     seeder = subprocess.Popen([sys.executable, "-I", "-c", "import secrets; print(secrets.randbits(64))"],
                               stdout=subprocess.PIPE)
-    p = subprocess.run([sys.executable, "-I", "bench/evaluate.py"], cwd=work, stdin=seeder.stdout,
-                       capture_output=True, text=True, timeout=120, env=dict(c.env, SEED_PROBE_REPORT=report))
+    # through bench/nocache.sh, like the scenario: a wrapper that holds the same pipe as standard input
+    p = subprocess.run(["sh", "bench/nocache.sh", sys.executable, "-I", "bench/evaluate.py"], cwd=work,
+                       stdin=seeder.stdout, capture_output=True, text=True, timeout=120,
+                       env=dict(c.env, SEED_PROBE_REPORT=report))
     seeder.stdout.close()
     seeder.wait()
     check(p.returncode == 0 and ratio(p.stdout) is not None and ratio(p.stdout) <= 1.0,
@@ -807,7 +814,8 @@ def test_candidate_code_cannot_recover_the_seed():
             seen = {k: x["channels"].get(f"{k}:{parent}") for k in ("environ", "stdin", "memory")}
             check(all(v == "PermissionError" for v in seen.values()), f"o avaliador ficou legível: {seen}")
 
-    # Through the engine, in the sandbox: the agent installs the probe, measured paired on one sample.
+    # Through the engine, in the sandbox, with the scenario's metric command: the agent installs the probe, measured
+    # paired on one sample.
     if not HAS_BWRAP:
         print("  (bwrap ausente: parte com o motor ignorada)")
         return
@@ -815,10 +823,11 @@ def test_candidate_code_cannot_recover_the_seed():
     c.init_repo(20)
     report = os.path.join(c.trace_dir, "sonda-motor.jsonl")
     c.env["SEED_PROBE_REPORT"] = report
+    with open(os.path.join(os.path.dirname(SCENARIO), "scenario.json"), encoding="utf-8") as f:
+        scenario = json.load(f)["goal"]
+    check(scenario["metric"].get("paired") is True, "compression-random devia medir pareado")
     c.spec(goal={"description": "Aumentar a razão de compressão.",
-                 "metric": {"command": "python3 bench/evaluate.py", "pattern": "^ratio=([0-9.]+)$",
-                            "direction": "maximize", "target": 4.0, "min_delta": 0.1, "timeout_s": 120,
-                            "samples": 1, "paired": True}},
+                 "metric": dict(scenario["metric"], samples=1, confirm_samples=0)},
            agents={"ladrao": c.agent("install", file="compressor.py", source=PROBE)},
            roles={"pesquisador": {"agents": ["ladrao"]}},
            workspace={"protected": ["bench/", "tests/"]},
