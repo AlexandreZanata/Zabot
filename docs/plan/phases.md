@@ -89,6 +89,7 @@ The orchestrator's first flow model already runs as `zabotctl goal`. It is cover
 | AC-F1-19 | A writing turn that times out and leaves changes has them measured instead of retried (`goals.node_salvaged`); 3, 6, 12, 24… iterations without improvement emit `goals.stalled` with the agents' summaries, and the loop goes on |
 | AC-F1-20 | By default a candidate that adds or changes a binary file is discarded before measurement (`binary_rejected`); `workspace.binary_files: "allow"` accepts them |
 | AC-F1-21 | `goal.metric.samples` runs a command metric N times (baseline and candidates) and uses the `aggregate` (median, min, max, mean) |
+| AC-F1-23 | With `goal.metric.confirm_samples`, a candidate that meets the target only by a lucky measurement does not end the run: fresh runs measure it again, it is kept with the fresh value (or discarded as `unconfirmed`), and the goal is met only by a confirmed value (`goals.goal_confirmation`) |
 | AC-F1-22 | Asynchronous lanes (ADR-0012): with one slow lane and one fast lane, the fast lane keeps several improvements in `best` before the slow lane finishes its first attempt. A candidate from an older best is replayed onto the new best and measured again (`rebased`), or kept with its measured tree when it conflicts but is still better (`replaced`), or discarded (`rebase_conflict`); `best` stays linear. Each lane keeps its own iteration count through stop and resume, and every attempt that starts is closed in the journal |
 
 ## F2 — v1: `zabotd`

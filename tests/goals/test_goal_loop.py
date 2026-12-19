@@ -432,6 +432,63 @@ def test_metric_samples_are_aggregated():
     check(p.returncode != 0 and "samples" in p.stderr, f"juiz com samples deveria ser recusado: {p.stderr}")
 
 
+def test_goal_confirmation_rejects_lucky_measurement():
+    # The 2nd run of the metric (the first candidate's measurement) is lucky by 5, like a noisy benchmark.
+    def lucky_spec(c, **metric):
+        calls = os.path.join(c.trace_dir, "metric-calls")
+        lucky = (f"n=$(cat {calls} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {calls}; "
+                 "v=$(cat value.txt); if [ \"$n\" = 2 ]; then v=$((v-5)); fi; echo value=$v")
+        c.spec(goal={"description": "Reduzir value.txt.",
+                     "metric": dict({"command": lucky, "pattern": "value=(-?\\d+)", "direction": "minimize",
+                                     "target": 15}, **metric)},
+               loop={"pause_s": 0, "max_iterations": 4})
+
+    # Without confirmation the lucky 12 ends the run, although value.txt is 17.
+    c = Ctx("sem-confirmacao")
+    c.init_repo(20)
+    lucky_spec(c)
+    c.run_goal("r1", expect=0)
+    met = c.events("goals.goal_met")[0]["payload"]
+    check(met["metric"] == 12 and met["iteration"] == 1, f"sem confirmação: {met}")
+
+    # With goal.metric.confirm_samples the fresh runs find 17: kept (it beats 20) but not a goal; 14 is confirmed.
+    c = Ctx("confirmacao")
+    c.init_repo(20)
+    lucky_spec(c, confirm_samples=2)
+    c.run_goal("r1", expect=0)
+    st = c.state()
+    check(st["status"] == "goal_met" and st["best"]["metric"] == 14, f"estado {st['status']} melhor {st['best']}")
+    conf = [e["payload"] for e in c.events("goals.goal_confirmation")]
+    check([(x["metric"], x.get("confirm_metric"), x["confirmed"]) for x in conf] == [(12, 17, False), (14, 14, True)],
+          f"confirmações: {conf}")
+    kept = [e["payload"]["metric"] for e in c.events("goals.candidate_kept")]
+    check(kept == [17, 14], f"mantidos com a medição nova: {kept}")
+    met = c.events("goals.goal_met")[0]["payload"]
+    check(met["metric"] == 14 and met["iteration"] == 2 and met["confirm_samples"] == 2, f"goal_met: {met}")
+    check_attempts_closed(c)
+
+    # A confirmation that takes the improvement back discards the candidate as "unconfirmed".
+    c = Ctx("confirmacao-desfeita")
+    calls = os.path.join(c.trace_dir, "metric-calls")
+    c.init_repo(16)
+    lucky_spec(c, confirm_samples=1)
+    c.spec(**dict(json.load(open(c.spec_path, encoding="utf-8")),
+                  agents={"ruim": c.agent("worse", 3)}, roles={"pesquisador": {"agents": ["ruim"]}},
+                  loop={"pause_s": 0, "max_iterations": 1}))
+    c.run_goal("r1", expect=4)
+    disc = [e["payload"].get("kind") for e in c.events("goals.candidate_discarded")]
+    check(disc == ["unconfirmed"], f"descarte esperado unconfirmed: {disc}")
+    check(c.state()["best"]["metric"] == 16, f"o melhor não podia mudar: {c.state()['best']}")
+
+    for metric, why in (({"command": "./bench.sh", "pattern": "value=(-?\\d+)", "confirm_samples": 2}, "sem alvo"),
+                        ({"judge": "pesquisador", "target": 9, "confirm_samples": 2}, "com juiz")):
+        c = Ctx("confirmacao-invalida")
+        c.init_repo(20)
+        c.spec(goal={"description": "x", "metric": dict(metric, direction="minimize")})
+        p = c.ctl("validate", c.spec_path)
+        check(p.returncode != 0 and "confirm_samples" in p.stderr, f"confirm_samples {why} deveria ser recusado: {p.stderr}")
+
+
 def test_judge_metric_and_permission_policy():
     c = Ctx("juiz")
     c.init_repo(20)

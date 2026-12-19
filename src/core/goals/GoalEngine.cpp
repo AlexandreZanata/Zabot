@@ -730,6 +730,8 @@ void GoalEngine::startAttempt(int k)
     l.rebasedVerifyFailed = false;
     l.rebases = 0;
     l.rebaseConflict = false;
+    l.confirmed.clear();
+    l.unconfirmed = false;
     m_state.iteration = qMax(m_state.iteration, l.iteration);
     m_state.lanes[k].iteration = l.iteration;
 
@@ -1372,6 +1374,8 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
         g.insert("lane", k + 1);
         g.insert("commit", m_state.bestCommit);
         g.insert("metric", *m_state.bestMetric);
+        if (m_spec.metric.confirmSamples > 0)
+            g.insert("confirm_samples", m_spec.metric.confirmSamples);  // the metric is the confirmation's value
         event(QStringLiteral("goals.goal_met"), g);
         say(m_spec.lanes > 1 ? QStringLiteral("Meta atingida na iteração %1 da faixa %2: %3.").arg(l.iteration).arg(k + 1).arg(fmtMetric(m_state.bestMetric))
                              : QStringLiteral("Meta atingida na iteração %1: %2.").arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
@@ -1475,11 +1479,21 @@ void GoalEngine::propose(int k)
     };
     consider(l.commit, l.base, l.metric, l.verified, QStringLiteral("direct"));
     consider(l.rebasedCommit, l.rebasedBase, l.rebasedMetric, l.rebasedVerified, QStringLiteral("rebased"));
+    // goal.metric.confirm_samples: a candidate that meets the target is measured again with fresh runs before it is
+    // kept; the proposal stays with this lane meanwhile, so best cannot move.
+    if (pick && m_spec.metric.confirmSamples > 0 && hitsTarget(*pick->metric) && !l.confirmed.contains(pick->commit)) {
+        const bool rebased = pick->commit == l.rebasedCommit;
+        confirmCandidate(k, pick->commit, rebased ? l.rebasedBase : l.base, *pick->metric);
+        return;
+    }
     if (pick) {
         keepCandidate(k, pick->commit, pick->metric, pick->verified, pick->via);
         return;
     }
-    if (l.rebasedVerifyFailed)
+    if (l.unconfirmed)
+        discardCandidate(k, QStringLiteral("unconfirmed"),
+                         QStringLiteral("a medição de confirmação não sustentou a melhora"));
+    else if (l.rebasedVerifyFailed)
         discardCandidate(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou após combinar com o melhor"));
     else if (l.verifyFailed)
         discardCandidate(k, QStringLiteral("verify_failed"), QStringLiteral("verificação falhou e a combinação com o melhor não foi possível"));
@@ -1488,6 +1502,64 @@ void GoalEngine::propose(int k)
                          QStringLiteral("conflito ao combinar com o melhor atual, e sozinho não o supera"));
     else
         discardCandidate(k, QStringLiteral("not_better"), QStringLiteral("não superou o melhor"));
+}
+
+void GoalEngine::confirmCandidate(int k, const QString &commit, const QString &baseCommit, double measured)
+{
+    Lane &l = m_lanes[k];
+    l.confirmed.insert(commit);
+    const Alive alive = laneAlive(k);
+    say(QStringLiteral("  faixa %1: %2 atinge a meta; confirmando com %3 medição(ões) nova(s).")
+            .arg(k + 1).arg(fmtMetric(measured)).arg(m_spec.metric.confirmSamples));
+    auto settle = [this, k, alive, commit, measured](std::optional<double> fresh, const QString &err) {
+        if (!alive())
+            return;
+        Lane &lc = m_lanes[k];
+        if (!fresh && m_stopRequested) {
+            // A stop cancelled the confirmation: nothing is known about the candidate's real score.
+            lc.failed = true;
+            lc.failKind = QStringLiteral("stopped");
+            lc.failReason = QStringLiteral("parada pedida durante a confirmação da meta");
+            finishAttempt(k, Outcome::Failed);
+            return;
+        }
+        const bool confirmed = fresh && hitsTarget(*fresh);
+        QJsonObject p;
+        p.insert("iteration", lc.iteration);
+        p.insert("lane", k + 1);
+        p.insert("commit", commit);
+        p.insert("metric", measured);
+        if (fresh)
+            p.insert("confirm_metric", *fresh);
+        else
+            p.insert("error", oneLine(err, 300));
+        p.insert("samples", m_spec.metric.confirmSamples);
+        p.insert("confirmed", confirmed);
+        event(QStringLiteral("goals.goal_confirmation"), p);
+        say(confirmed ? QStringLiteral("  faixa %1: meta confirmada (%2).").arg(k + 1).arg(fmtMetric(fresh))
+                      : QStringLiteral("  faixa %1: meta NÃO confirmada: %2 na medição nova (antes %3).")
+                            .arg(k + 1).arg(fresh ? fmtMetric(fresh) : oneLine(err, 160), fmtMetric(measured)));
+        // The fresh value replaces the first one: a measurement picked because it met the target is biased in the
+        // candidate's favour, and later candidates must beat what this one really scores.
+        if (commit == lc.rebasedCommit)
+            lc.rebasedMetric = fresh;
+        else
+            lc.metric = fresh;
+        if (!fresh || !improves(*fresh))
+            lc.unconfirmed = true;
+        propose(k);
+    };
+    resetLane(k, commit, [this, k, alive, commit, baseCommit, settle](bool ok, const QString &err) {
+        if (!alive())
+            return;
+        if (!ok) {
+            settle(std::nullopt, err);
+            return;
+        }
+        Lane &lm = m_lanes[k];
+        lm.measureTag = QStringLiteral("-confirm");
+        measureSamples(k, lm.dir, lm.cwd, baseCommit, commit, m_spec.metric.confirmSamples, alive, settle);
+    });
 }
 
 void GoalEngine::rebaseCandidate(int k)
@@ -1739,7 +1811,13 @@ void GoalEngine::discardCandidate(int k, const QString &kind, const QString &rea
 void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
                          const QString &candidateCommit, Alive alive, MetricDone done)
 {
-    if (m_spec.metric.samples <= 1 || !m_spec.metric.judgeRole.isEmpty()) {
+    measureSamples(k, laneDir, cwd, baseCommit, candidateCommit, m_spec.metric.samples, alive, done);
+}
+
+void GoalEngine::measureSamples(int k, const QString &laneDir, const QString &cwd, const QString &baseCommit,
+                                const QString &candidateCommit, int samples, Alive alive, MetricDone done)
+{
+    if (samples <= 1 || !m_spec.metric.judgeRole.isEmpty()) {
         measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, 0, alive, done);
         return;
     }
@@ -1747,9 +1825,9 @@ void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, cons
     // goal.metric.samples runs the command several times and aggregates (median by default).
     auto values = std::make_shared<QVector<double>>();
     auto step = std::make_shared<std::function<void()>>();
-    *step = [this, k, laneDir, cwd, baseCommit, candidateCommit, values, step, alive, done]() {
+    *step = [this, k, laneDir, cwd, baseCommit, candidateCommit, samples, values, step, alive, done]() {
         measureOnce(k, laneDir, cwd, baseCommit, candidateCommit, values->size(), alive,
-                    [this, values, step, alive, done](std::optional<double> v, const QString &err) {
+                    [this, samples, values, step, alive, done](std::optional<double> v, const QString &err) {
             if (!alive()) {
                 *step = nullptr;  // break the self-reference
                 return;
@@ -1760,7 +1838,7 @@ void GoalEngine::measure(int k, const QString &laneDir, const QString &cwd, cons
                 return;
             }
             values->append(*v);
-            if (values->size() < m_spec.metric.samples) {
+            if (values->size() < samples) {
                 (*step)();
                 return;
             }
@@ -2270,11 +2348,17 @@ GoalEngine::Alive GoalEngine::laneAlive(int lane) const
 
 bool GoalEngine::goalReached() const
 {
-    if (!m_spec.metric.target || !m_state.bestMetric)
+    if (!m_state.bestMetric)
         return false;
-    const bool hit = m_spec.metric.direction == Direction::Minimize ? *m_state.bestMetric <= *m_spec.metric.target
-                                                                    : *m_state.bestMetric >= *m_spec.metric.target;
-    return hit && (!m_spec.verify || m_state.bestVerified);
+    return hitsTarget(*m_state.bestMetric) && (!m_spec.verify || m_state.bestVerified);
+}
+
+bool GoalEngine::hitsTarget(double metric) const
+{
+    if (!m_spec.metric.target)
+        return false;
+    return m_spec.metric.direction == Direction::Minimize ? metric <= *m_spec.metric.target
+                                                          : metric >= *m_spec.metric.target;
 }
 
 QString GoalEngine::fmtMetric(const std::optional<double> &m) const

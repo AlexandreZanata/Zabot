@@ -79,6 +79,7 @@ struct MetricSpec {
     bool baselineRequired = true;  // "baseline": "required" | "optional"
     int samples = 1;               // runs of the metric command per measurement
     enum class Aggregate { Median, Min, Max, Mean } aggregate = Aggregate::Median;
+    int confirmSamples = 0;        // fresh runs that must confirm a candidate that meets the target (0 = off)
 };
 
 struct VerifySpec {

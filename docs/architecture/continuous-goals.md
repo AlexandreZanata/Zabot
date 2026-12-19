@@ -76,6 +76,16 @@ flowchart TD
   3. The metric runs (`goal.metric.command` + `pattern`, or the judge agent's score `goal.metric.judge`), once or
      `goal.metric.samples` times with an aggregate (median by default), so a lucky sample does not become the best.
   4. If the candidate improves, `goal.verify` runs.
+  5. **Goal confirmation** (`goal.metric.confirm_samples` > 0): a candidate whose value meets the target is measured
+     again with that many fresh runs (same aggregate) before it is proposed, while the proposal stays with its lane so
+     `best` cannot move. The fresh value replaces the first one: a value picked because it met the target is biased in
+     the candidate's favour (on random inputs, a median of 3 still moved by ±0.5 around a 9.5 target in the
+     2026-12-19 benchmarks). If the fresh value still meets the target, the goal is met; if it only improves on `best`,
+     the candidate is kept with the fresh value and the loop goes on; otherwise it is discarded as `unconfirmed`. Every
+     confirmation emits `goals.goal_confirmation`. A baseline that already meets the target is not confirmed.
+     Size `confirm_samples` to the noise of the metric: with real agents on `compression-random@hard`, 3 fresh runs
+     rejected two lucky 9.84s, but one of the two goals they confirmed measured 9.20 over 9 more runs; 9 runs
+     separate the two.
 - **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
   `git update-ref <ref> <new> <old>` (CAS).
   - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
@@ -257,6 +267,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.metric` | — | `command` + `pattern` (regex, last match) or `judge` (role); `direction`; `target`; `min_delta` |
 | `goal.metric.baseline` | `required` | `optional` lets a run start when the baseline cannot be measured |
 | `goal.metric.samples` / `aggregate` | `1` / `median` | Run the metric command several times and aggregate (`median`, `min`, `max`, `mean`); for noisy metrics |
+| `goal.metric.confirm_samples` | `0` (off) | Fresh runs that must confirm a candidate that meets the target before the goal is met; needs `target`, command metrics only |
 | `goal.verify` | — | Gate: an improvement is kept only if the command exits with 0 |
 | `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |

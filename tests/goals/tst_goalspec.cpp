@@ -154,6 +154,7 @@ private slots:
         QVERIFY(spec->metric.baselineRequired);
         QCOMPARE(spec->metric.samples, 1);
         QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Median);
+        QCOMPARE(spec->metric.confirmSamples, 0);
 
         QJsonObject o = validSpec();
         QJsonObject goal = o.value("goal").toObject();
@@ -161,6 +162,7 @@ private slots:
         metric.insert("samples", 5);
         metric.insert("aggregate", "min");
         metric.insert("baseline", "optional");
+        metric.insert("confirm_samples", 3);
         goal.insert("metric", metric);
         o.insert("goal", goal);
         o.insert("workspace", QJsonObject{ { "binary_files", "allow" } });
@@ -170,6 +172,7 @@ private slots:
         QVERIFY2(spec.has_value(), qPrintable(errors.join('\n')));
         QCOMPARE(spec->metric.samples, 5);
         QVERIFY(spec->metric.aggregate == MetricSpec::Aggregate::Min);
+        QCOMPARE(spec->metric.confirmSamples, 3);
         QVERIFY(!spec->metric.baselineRequired);
         QVERIFY(!spec->rejectBinaryFiles);
         QVERIFY(!spec->salvageOnTimeout);
@@ -182,6 +185,7 @@ private slots:
         QJsonObject goal = o.value("goal").toObject();
         QJsonObject metric = goal.value("metric").toObject();
         metric.insert("samples", 0);
+        metric.insert("confirm_samples", 26);
         metric.insert("aggregate", "p90");
         metric.insert("baseline", "maybe");
         goal.insert("metric", metric);
@@ -190,7 +194,7 @@ private slots:
         QStringList errors;
         QVERIFY(!load(o, &errors).has_value());
         const QString all = errors.join('\n');
-        for (const char *key : { "samples", "aggregate", "baseline", "binary_files" })
+        for (const char *key : { "samples", "confirm_samples", "aggregate", "baseline", "binary_files" })
             QVERIFY2(all.contains(QLatin1String(key)), qPrintable(all));
     }
 
