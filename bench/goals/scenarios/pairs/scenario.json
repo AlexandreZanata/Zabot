@@ -1,5 +1,5 @@
 {
-  "description": "Algorithmic complexity: count pairs with a target sum, O(n^2) to O(n) and beyond, against a dict-counting reference. Metric v4 (cost ratio): candidate and reference run back to back in fresh interpreters on 3 random inputs of 150k-200k integers; the cost of a run is max(wall time, CPU time of its whole process tree) for import + call, so parallel workers do not help (Muse's 6-process version went from 0.632 under v3 to 1.23); bytecode caches next to the source are ignored and native extension modules are refused. The quadratic baseline is capped at 20 s (~600). Calibration on an idle host (2026-12-19): dict counting ~1.0, Counter-based solutions from both models 0.85-0.89. A readability gate (tests/test_style.py) rejects minified code. History: v1 (in-process reload) was gamed; v2 (absolute ms) was dominated by host load; v3 (wall-time ratio) let parallel workers beat the reference. Hard target 0.82: just below the best round-1 solution, so meeting it needs a better idea than round 1 found.",
+  "description": "Algorithmic complexity: count pairs with a target sum, O(n^2) to O(n) and beyond, against a dict-counting reference. Metric v4 (cost ratio): candidate and reference run back to back in fresh interpreters on 3 random inputs of 150k-200k integers; the cost of a run is max(wall time, CPU time of its whole process tree) for import + call, so parallel workers do not help (Muse's 6-process version went from 0.632 under v3 to 1.23); bytecode caches next to the source are ignored and native extension modules are refused. The quadratic baseline is capped at 20 s (~600). Calibration on an idle host (2026-12-19): dict counting ~1.0, Counter-based solutions from both models 0.85-0.89. A readability gate (tests/test_style.py) rejects minified code. History: v1 (in-process reload) was gamed; v2 (absolute ms) was dominated by host load; v3 (wall-time ratio) let parallel workers beat the reference. Hard target history: 0.82 (round 2, just below the best round-1 solution) was never met; the best run reached 0.877 and both models reported 0.82 out of reach for readable pure Python. Recalibrated for round 3 (2026-12-19): the round-2 winning diffs were not kept, so three Counter-based references written like them (calibration/, run with bench/goals/calibrate.py) were measured 42 times under host load 7-23: best 0.867, 10th percentile 0.884, median 0.908. Interpreter start and reading the 150k-200k integers cost the same for any solution, so moving the per-item counting into C gains only about 10%. Hard target 0.86: just below the best measured value, so meeting it takes a solution consistently faster than Counter-based counting, not a lucky sample; a value that meets it is confirmed with 3 fresh samples (goal.metric.confirm_samples).",
   "goal": {
     "description": "Make count_pairs in pairs.py cost at most 1.5 times the reference in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
     "metric": {
@@ -27,10 +27,11 @@
   },
   "check": "python3 -m unittest discover -s tests -q",
   "hard": {
-    "description": "Make count_pairs in pairs.py cost at most 0.82 times the reference dict-counting solution in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
+    "description": "Make count_pairs in pairs.py cost at most 0.86 times the reference dict-counting solution in bench/reference_pairs.py (ratio=, median over interleaved rounds on 3 random inputs; cost = max(wall, CPU of the process tree)), keeping results correct and the code readable.",
     "metric": {
-      "target": 0.82,
-      "min_delta": 0.01
+      "target": 0.86,
+      "min_delta": 0.01,
+      "confirm_samples": 3
     },
     "loop": {
       "max_iterations": 6

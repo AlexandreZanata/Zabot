@@ -131,5 +131,8 @@ if(ZABOT_BUILD_TESTS)
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(goals_e2e PROPERTIES TIMEOUT 600)
+        add_test(NAME bench_probe
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
+        set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)
     endif()
 endif()

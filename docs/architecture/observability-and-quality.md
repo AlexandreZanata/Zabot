@@ -35,7 +35,7 @@ related: [INV-02, INV-03, INV-04, INV-10, INV-15, SLO-01, SLO-07]
 | Fake sidecar | `tests/fakes/fake-sidecar/` (formalizes `ZABOT_TEST_SIDECAR_PROGRAM`) | WhatsApp/Telegram/Discord channels | F0 |
 | Sandbox | `tests/integration/sandbox/` | Writing outside the worktree, reading `~/.ssh`, network outside the allowlist: all denied | F1 |
 | Offscreen/Xvfb UI | Qt Quick Test + `FakeCore` (`tests/ui/`) | Main pages × dark/light theme × scale 1.0/1.25, with fixed fonts and screenshot comparison with tolerance | F0 |
-| Continuous goal | `tests/goals/tst_goalspec.cpp` (QTest) and `tests/goals/test_goal_loop.py` with `tests/fakes/fake_acp_agent.py` | `goal.json` validation; the goal loop end to end (lanes, failover, stop/resume, timeouts, sandbox escape, protected paths and planted bytecode) | exists, in CI (`goals`) |
+| Continuous goal | `tests/goals/tst_goalspec.cpp` (QTest), `tests/goals/test_goal_loop.py` and `tests/goals/test_bench_probe.py` with `tests/fakes/fake_acp_agent.py` | `goal.json` validation; the goal loop end to end (lanes, failover, stop/resume, timeouts, sandbox escape, protected paths and planted bytecode); the benchmark harness's quota probe | exists, in CI (`goals`) |
 | Real agents | Nightly, optional | Claude Code, Codex, OpenCode and Gemini with test accounts; the `ZABOT_TEST_*` hooks become test cases | F1 |
 
 General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
@@ -60,7 +60,7 @@ General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
 
 | Job | What it does |
 |---|---|
-| `build-and-test` | Qt 6.8.3 qtbase only (aqt through `jurplel/install-qt-action`, cached), `bubblewrap`, `git`, Python 3. Configure with `-DZABOT_BUILD_APP=OFF -DZABOT_WARNINGS_AS_ERRORS=ON`, build, `ctest` (`goals_unit`, `goals_e2e`). |
+| `build-and-test` | Qt 6.8.3 qtbase only (aqt through `jurplel/install-qt-action`, cached), `bubblewrap`, `git`, Python 3. Configure with `-DZABOT_BUILD_APP=OFF -DZABOT_WARNINGS_AS_ERRORS=ON`, build, `ctest` (`goals_unit`, `goals_e2e`, `bench_probe`). |
 | `docs` | [`tools/check_docs.py`](../../tools/check_docs.py): relative links and `#anchors`; frontmatter (required keys, `status`, dates, unique ids, `related`, `schema`); validity of `docs/protocol/schemas/*.json` and their local `$ref`s; `docs/examples/**/goal.json` against `goal-spec.schema.json`; `docs/ai/*.yaml` parse with no duplicate keys. |
 
 - **Warnings as errors:** `ZABOT_WARNINGS_AS_ERRORS` (CMake option, off by default) adds `-Wall -Wextra -Wpedantic -Werror` to `src/core/goals/*.cpp` and `src/tools/*/*.cpp` only. The monolith, `AcpClient.cpp` and moc output keep the default flags.

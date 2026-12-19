@@ -57,6 +57,13 @@ def fmt(v, digits=1):
     return str(v)
 
 
+def fmt_metric(v):
+    """A metric value: ratios and scores keep 3 decimals (0.877 vs a 0.86 target), large values use fmt."""
+    if isinstance(v, float) and abs(v) < 100:
+        return f"{v:.3f}".rstrip("0").rstrip(".")
+    return fmt(v)
+
+
 def pct(xs, q):
     xs = sorted(x for x in xs if x is not None)
     if not xs:
@@ -80,7 +87,7 @@ def section_runs(runs):
     for r in sorted(runs, key=sort_key):
         rows.append([scenario_label(r, runs), r["structure"], r["instructions"], r.get("engine") or "—",
                      r["status"], fmt(r["goal_met"]),
-                     fmt(r["time_to_goal_s"]), fmt(r["iterations"]), f"{fmt(r['best'])} / {fmt(r['target'])}",
+                     fmt(r["time_to_goal_s"]), fmt(r["iterations"]), f"{fmt_metric(r['best'])} / {fmt_metric(r['target'])}",
                      f"{r['turns_ok']}/{r['turns']}", fmt(r["turn_p50_s"]), fmt(r["turn_p90_s"]),
                      fmt(r["tokens_in"]), fmt(r["tokens_out"]), r["protected_reverted"], r["verify_rejections"],
                      fmt(r["wall_s"]), fmt(r.get("host_load_avg"))])
@@ -161,7 +168,7 @@ def section_rounds(runs):
             rows.append([c, e, v, eng, f"{met}/{len(rs)}",
                          fmt(pct([r["time_to_goal_s"] for r in rs], 0.5)),
                          fmt(pct([r["iterations"] for r in rs], 0.5)),
-                         fmt(pct([r["best"] for r in rs], 0.5)),
+                         fmt_metric(pct([r["best"] for r in rs], 0.5)),
                          fmt(int(statistics.mean([r["tokens_in"] + r["tokens_out"] for r in rs]))),
                          sum(r["protected_reverted"] for r in rs), sum(r["verify_rejections"] for r in rs),
                          sum(r["no_changes"] for r in rs)])
@@ -179,7 +186,7 @@ def notes(r, manual):
         if (r.get("goal_iteration") or 0) <= 1:
             n.append("Goal met in the 1st iteration: the scenario does not separate models; a harder target would.")
     elif r["status"] == "limit_reached":
-        n.append(f"Goal not met in {it} iterations (best {fmt(r['best'])}, target {fmt(r['target'])}): give approach "
+        n.append(f"Goal not met in {it} iterations (best {fmt_metric(r['best'])}, target {fmt_metric(r['target'])}): give approach "
                  "hints in the instructions, use a graph with research/review, or allow more iterations.")
     elif r["status"] == "setup_failed":
         n.append(f"Setup failed ({r.get('stop_reason') or 'no reason'}): the run never reached the agents.")
