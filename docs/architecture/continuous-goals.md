@@ -104,6 +104,11 @@ flowchart TD
      vary: on `compression-random`'s generator, two compressors that differ by about 0.01 differed by up to ±0.39
      (median of 3) on separate inputs, and by at most 0.01 on shared ones.
 
+     Set `min_delta` for the paired noise, not the unpaired one. In round 4 (2026-12-19), `min_delta` 0.1 had been
+     chosen for unpaired medians that moved ±0.5. It discarded 12 candidates, and every one was a real gain of
+     0.02–0.09 on 9 of 9 fresh seeds. `compression-random` now uses 0.02
+     ([round-4 report](../benchmarks/2026-12-19-round-4/REPORT.md)).
+
   **Before every metric command and verification run** (each sample, the baseline, a confirmation, the re-measurement
   of a combination, a paired reference), protected paths are made to hold exactly what the measured commit holds:
   untracked and git-ignored files under them are removed (`git clean -ffdx -- <protected>`) and tracked files changed

@@ -32,7 +32,7 @@ Each scenario is a folder with:
 | `routes` | Heuristic research (travelling salesman) | cost ≤ 46,500 | ≤ 42,500 |
 | `knapsack` | Exact goal while maximizing | value = 14,923 (optimum) | exact method required |
 | `compression` | Hard research, no zlib/lzma | ratio ≥ 3.2 | ≥ 4.8 |
-| `compression-random` | Generalization: two corpora generated afresh per sample, median of 3, paired with the base on the same corpora (ADR-0013) | ratio ≥ 4.0 | ≥ 9.5 |
+| `compression-random` | Generalization: two corpora generated afresh per sample, median of 3, paired with the base on the same corpora (ADR-0013) | ratio ≥ 4.0 | ≥ 9.0 (≥ 9.5 before round 4) |
 | `bugs` | Fix 8 bugs | 0 failing tests | — |
 | `csv` | Implement from tests (RFC 4180) | 0 failing tests | — |
 | `lru` | Implement a class with O(1) operations | 0 failing tests | — |

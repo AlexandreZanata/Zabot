@@ -222,11 +222,11 @@
 - **Asynchronous lanes (2026-12-19, ADR-0012, accepted after the round-2 benchmarks):** each lane proposes its candidate to `best` as soon as it is
   measured and starts its next attempt; candidates from an older best are replayed onto the new best and measured
   again, or kept with their measured tree when they conflict but are still better.
-- **Paired measurement (2026-12-19, ADR-0013, proposed):** every metric run gets a fresh 64-bit seed on its standard
+- **Paired measurement (2026-12-19, ADR-0013, accepted after round 4):** every metric run gets a fresh 64-bit seed on its standard
   input, never in its environment; with `goal.metric.paired` a candidate is compared only with a reference measured on
   its own seeds (its base in the lane, and the current best at the proposal when best moved). `compression-random`
   uses it; its evaluator keeps the seed out of reach of the compressor it measures, and a probe compressor checks it.
-  Not yet run with real agents.
+  With real agents (round 4), every kept candidate held up on 9 fresh seeds.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
   sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
@@ -283,6 +283,10 @@
   per-turn limits), `pairs@hard` recalibrated to 0.86 with confirmation, and the harness's quota probe; no goal
   met, every winner reproduced in a clean checkout
   ([report](benchmarks/2026-12-19-round-3/REPORT.md)).
+- **Round 4 (2026-12-19):** 4 runs on `compression-random@hard` with paired measurement, no goal met. All 10 kept
+  candidates held up on 9 fresh seeds, and ADR-0013 was accepted. The 12 discards were real gains below `min_delta`,
+  so `min_delta` went from 0.1 to 0.02. PR #8's vocabulary order had lowered every ratio by 0.72–0.94, so the hard
+  target went from 9.5 to 9.0 ([report](benchmarks/2026-12-19-round-4/REPORT.md)).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
