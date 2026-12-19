@@ -90,7 +90,15 @@ python3 -I bench/goals/run_bench.py ... --hard --instructions v1
 python3 -I bench/goals/report.py --input /tmp/bench/r0 --export docs/benchmarks/<date>-<label>
 ```
 
+Before the batch starts, the harness sends a **quota probe**: one short ACP turn ("reply OK") to every real profile
+the batch uses (test profiles such as `fake-crash` or `missing-model` fail on purpose and are not probed). It speaks
+ACP like the engine (same pinned model, same quota classification as `AgentSlot`). A run that uses a profile
+answering with a quota error is skipped, with a message naming the profile and the runs; the probe result of every
+profile goes to `probes.jsonl`. Other probe failures (timeout, crash, model not offered) are printed, and their runs
+go ahead. In round 2 every free-tier run wasted 24 minutes waiting out quota cooldowns.
+
 Useful options:
+- `--no-probe`: skip the quota probe; `--probe-timeout S` (default 120): limit of each probe turn;
 - `--reps N`: repetitions;
 - `--stop-after S`: scheduled stop (`--stop-with stop|sigterm`); `--resume`: resume after the stop;
 - `--turn-timeout S`, `--session-max-turns N`, `--max-iterations N`, `--max-hours H`;
@@ -107,6 +115,7 @@ Useful options:
     reverted;
   - processes left and RSS.
 - `turns.jsonl`: one record per agent turn (event `goals.turn_finished`).
+- `probes.jsonl`: the quota probe of each profile (result and seconds).
 - `raw/<run>/`: journal, `run.json`, `results.tsv`, agent logs and `zabotctl` output. **Do not publish**: it holds
   prompts, answers and local paths.
 
