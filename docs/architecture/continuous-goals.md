@@ -83,6 +83,9 @@ flowchart TD
      2026-12-19 benchmarks). If the fresh value still meets the target, the goal is met; if it only improves on `best`,
      the candidate is kept with the fresh value and the loop goes on; otherwise it is discarded as `unconfirmed`. Every
      confirmation emits `goals.goal_confirmation`. A baseline that already meets the target is not confirmed.
+     Size `confirm_samples` to the noise of the metric: with real agents on `compression-random@hard`, 3 fresh runs
+     rejected two lucky 9.84s, but one of the two goals they confirmed measured 9.20 over 9 more runs; 9 runs
+     separate the two.
 - **Proposal:** measured candidates are proposed one at a time, in arrival order; `best` only advances with
   `git update-ref <ref> <new> <old>` (CAS).
   - **`best` did not move** since the attempt started: the candidate is kept if it beats `best` by `min_delta`
