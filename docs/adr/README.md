@@ -1,17 +1,19 @@
-# Registros de decisão de arquitetura (ADR)
+# Architecture decision records (ADR)
 
-Uma decisão por arquivo, numerada e **imutável depois de aceita**. Para mudar uma decisão, crie um ADR novo que a substitua e marque o antigo como `substituido`.
+One decision per file, numbered and **immutable once accepted**. To change a decision, create a new ADR that supersedes it and mark the old one as `superseded`.
 
-| ADR | Título | Status | Data |
+| ADR | Title | Status | Date |
 |---|---|---|---|
-| [0001](0001-separar-ui-e-zabotd.md) | Separar UI e núcleo (`zabotd`) em dois passos | aceito | 2026-12-18 |
-| [0002](0002-identidade-tecnica-e-dados.md) | Identidade técnica própria e importação somente leitura do 0.6.x | aceito | 2026-12-18 |
-| [0003](0003-sandbox-padrao-e-distribuicao.md) | Sandbox obrigatória por padrão; deb e RPM oficiais | aceito | 2026-12-18 |
-| [0004](0004-somente-agentes-nativos.md) | Somente agentes nativos via ACP | aceito | 2026-12-18 |
-| [0005](0005-rodizio-e-interacao-rapida.md) | Rodízio e interação rápida entre agentes | aceito | 2026-12-18 |
-| [0006](0006-ipc-json-rpc-uds.md) | IPC JSON-RPC 2.0 sobre socket Unix | aceito | 2026-12-18 |
-| [0007](0007-sqlite-escritor-unico.md) | SQLite com escritor único, outbox e migrações por módulo | aceito | 2026-12-18 |
-| [0008](0008-worktree-por-tarefa.md) | Worktree git por tarefa, checkpoints e merge CAS | aceito | 2026-12-18 |
-| [0009](0009-gateway-mcp-no-nucleo.md) | Gateway MCP no núcleo | aceito | 2026-12-18 |
+| [0001](0001-split-ui-and-zabotd.md) | Split the UI and the core (`zabotd`) in two steps | accepted | 2026-12-18 |
+| [0002](0002-technical-identity-and-data.md) | Own technical identity and read-only import from 0.6.x | accepted | 2026-12-18 |
+| [0003](0003-default-sandbox-and-distribution.md) | Mandatory sandbox by default; official deb and RPM | accepted | 2026-12-18 |
+| [0004](0004-native-agents-only.md) | Native agents only, via ACP | accepted | 2026-12-18 |
+| [0005](0005-rotation-and-fast-interaction.md) | Rotation and fast interaction between agents | accepted | 2026-12-18 |
+| [0006](0006-ipc-json-rpc-uds.md) | JSON-RPC 2.0 IPC over a Unix socket | accepted | 2026-12-18 |
+| [0007](0007-sqlite-single-writer.md) | SQLite with a single writer, outbox and per-module migrations | accepted | 2026-12-18 |
+| [0008](0008-worktree-per-task.md) | Git worktree per task, checkpoints and CAS merge | accepted | 2026-12-18 |
+| [0009](0009-mcp-gateway-in-core.md) | MCP gateway in the core | accepted | 2026-12-18 |
+| [0010](0010-continuous-goals.md) | Continuous goal: autonomous loop driven by an instruction file | accepted | 2026-12-18 |
+| [0011](0011-english-documentation.md) | English documentation; product UI stays PT-BR | accepted | 2026-12-18 |
 
-Modelo: [0000-modelo.md](0000-modelo.md). Status possíveis: `proposto`, `aceito`, `substituido`, `rejeitado`.
+Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.

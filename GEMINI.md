@@ -1,6 +1,6 @@
 @./AGENTS.md
 
-## Notas para Gemini CLI
+## Notes for Gemini CLI
 
-- `AGENTS.md` é a fonte única de regras deste repositório; não duplique regras aqui.
-- Constantes (nomes, caminhos, IDs, metas de latência) ficam em `docs/ai/manifest.yaml`.
+- `AGENTS.md` is the single source of rules for this repository; do not duplicate rules here.
+- Constants (names, paths, IDs, latency targets) live in `docs/ai/manifest.yaml`.

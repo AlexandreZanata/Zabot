@@ -1,117 +1,129 @@
 # AGENTS.md — Zabot
 
-> **Zabot** é um orquestrador de programação enterprise para devs, nativo para Linux (C++17 / Qt 6.8.3 / QML).
-> Ele **não tem cérebro próprio**: orquestra **agentes nativos** (Claude Code, Codex, Gemini CLI, OpenCode, Cursor,
-> Copilot, Qwen…) via **ACP**, com **rodízio** entre eles e **interação agente↔agente em milissegundos**.
-> Este arquivo é a porta de entrada para agentes de IA (Codex, OpenCode, Gemini CLI, Claude Code) e para humanos.
-> Constantes (nomes, caminhos, IDs, metas) ficam em [`docs/ai/manifest.yaml`](docs/ai/manifest.yaml).
+> **Zabot** is an enterprise programming orchestrator for developers, native to Linux (C++17 / Qt 6.8.3 / QML).
+> It **has no brain of its own**: it orchestrates **native agents** (Claude Code, Codex, Gemini CLI, OpenCode, Cursor,
+> Copilot, Qwen…) through **ACP**, with **rotation** between them and **agent↔agent interaction in milliseconds**.
+> This file is the entry point for AI agents (Codex, OpenCode, Gemini CLI, Claude Code) and for humans.
+> Constants (names, paths, IDs, targets) live in [`docs/ai/manifest.yaml`](docs/ai/manifest.yaml).
+> All documentation is in English; the product UI and user-facing messages are in PT-BR (INV-13, ADR-0011).
 
-## 1. Leia primeiro (roteamento de contexto)
+## 1. Read first (context routing)
 
-Carregue só o que a tarefa pede. Sempre: este arquivo + `docs/ai/manifest.yaml` + [`docs/arquitetura/principios-e-invariantes.md`](docs/arquitetura/principios-e-invariantes.md).
+Load only what the task needs. Always: this file + `docs/ai/manifest.yaml` + [`docs/architecture/principles-and-invariants.md`](docs/architecture/principles-and-invariants.md).
 
-| Se a tarefa envolve… | Leia também |
+| If the task involves… | Also read |
 |---|---|
-| Onde um código está hoje / para onde vai | [`docs/ai/modulos.yaml`](docs/ai/modulos.yaml) |
-| Agentes, sessões ACP, pool quente, rodízio, latência | [`docs/arquitetura/agentes-nativos-e-rotatividade.md`](docs/arquitetura/agentes-nativos-e-rotatividade.md), ADR-0004, ADR-0005, ADR-0009 |
-| Runs, tarefas, worktrees, merge, PR/CI | [`docs/arquitetura/orquestrador.md`](docs/arquitetura/orquestrador.md), ADR-0008 |
-| UI, QML, ViewModels | [`docs/arquitetura/ui-e-contratos-qml.md`](docs/arquitetura/ui-e-contratos-qml.md), playbook [`adicionar-membro-viewmodel`](docs/ai/playbooks/adicionar-membro-viewmodel.md) |
-| Protocolo UI↔núcleo | [`docs/protocolo/core-rpc.md`](docs/protocolo/core-rpc.md), [`core-rpc.schema.json`](docs/protocolo/schemas/core-rpc.schema.json) |
-| Ferramentas do hub (MCP) | [`docs/protocolo/hub-tools.md`](docs/protocolo/hub-tools.md), [`hub-tools.schema.json`](docs/protocolo/schemas/hub-tools.schema.json), playbook [`adicionar-ferramenta-hub`](docs/ai/playbooks/adicionar-ferramenta-hub.md) |
-| Banco, migrações, eventos, blobs | [`docs/arquitetura/persistencia.md`](docs/arquitetura/persistencia.md), [`docs/ai/eventos.yaml`](docs/ai/eventos.yaml), playbook [`adicionar-migracao`](docs/ai/playbooks/adicionar-migracao.md) |
-| Sandbox, políticas, segredos, auditoria | [`docs/arquitetura/seguranca.md`](docs/arquitetura/seguranca.md), ADR-0003 |
-| systemd, empacotamento, atualização | [`docs/arquitetura/linux-e-distribuicao.md`](docs/arquitetura/linux-e-distribuicao.md) |
-| Testes, logs, métricas, regressão de QML | [`docs/arquitetura/observabilidade-e-qualidade.md`](docs/arquitetura/observabilidade-e-qualidade.md) |
-| Planejar trabalho, critérios de aceite | [`docs/plano/fases.md`](docs/plano/fases.md), [`docs/plano/riscos-e-alternativas.md`](docs/plano/riscos-e-alternativas.md) |
-| Refatorar o monólito (Fase 0) | playbook [`extrair-servico-do-monolito`](docs/ai/playbooks/extrair-servico-do-monolito.md) |
-| Novo agente nativo no catálogo | playbook [`adicionar-agente-nativo`](docs/ai/playbooks/adicionar-agente-nativo.md) |
-| O que já existe e foi verificado | [`docs/baseline/estado-atual.md`](docs/baseline/estado-atual.md), [`docs/status.md`](docs/status.md) |
-| Termos (PT ↔ código ↔ tabela) | [`docs/ai/glossario.md`](docs/ai/glossario.md) |
+| Where code lives today / where it is going | [`docs/ai/modules.yaml`](docs/ai/modules.yaml) |
+| Agents, ACP sessions, warm pool, rotation, latency | [`docs/architecture/native-agents-and-rotation.md`](docs/architecture/native-agents-and-rotation.md), ADR-0004, ADR-0005, ADR-0009 |
+| Runs, tasks, worktrees, merge, PR/CI | [`docs/architecture/orchestrator.md`](docs/architecture/orchestrator.md), ADR-0008 |
+| Continuous goals, autonomous research loop, `zabotctl goal` | [`docs/architecture/continuous-goals.md`](docs/architecture/continuous-goals.md), ADR-0010, [`goal-spec.schema.json`](docs/protocol/schemas/goal-spec.schema.json) |
+| Benchmarks with real agents (`bench/goals/`) | [`bench/goals/README.md`](bench/goals/README.md), [`docs/benchmarks/`](docs/benchmarks/README.md) |
+| UI, QML, ViewModels | [`docs/architecture/ui-and-qml-contracts.md`](docs/architecture/ui-and-qml-contracts.md), playbook [`add-viewmodel-member`](docs/ai/playbooks/add-viewmodel-member.md) |
+| UI↔core protocol | [`docs/protocol/core-rpc.md`](docs/protocol/core-rpc.md), [`core-rpc.schema.json`](docs/protocol/schemas/core-rpc.schema.json) |
+| Hub tools (MCP) | [`docs/protocol/hub-tools.md`](docs/protocol/hub-tools.md), [`hub-tools.schema.json`](docs/protocol/schemas/hub-tools.schema.json), playbook [`add-hub-tool`](docs/ai/playbooks/add-hub-tool.md) |
+| Database, migrations, events, blobs | [`docs/architecture/persistence.md`](docs/architecture/persistence.md), [`docs/ai/events.yaml`](docs/ai/events.yaml), playbook [`add-migration`](docs/ai/playbooks/add-migration.md) |
+| Sandbox, policies, secrets, audit | [`docs/architecture/security.md`](docs/architecture/security.md), ADR-0003 |
+| systemd, packaging, updates | [`docs/architecture/linux-and-distribution.md`](docs/architecture/linux-and-distribution.md) |
+| Tests, logs, metrics, QML regression | [`docs/architecture/observability-and-quality.md`](docs/architecture/observability-and-quality.md) |
+| Planning work, acceptance criteria | [`docs/plan/phases.md`](docs/plan/phases.md), [`docs/plan/risks-and-alternatives.md`](docs/plan/risks-and-alternatives.md) |
+| Refactoring the monolith (Phase 0) | playbook [`extract-service-from-monolith`](docs/ai/playbooks/extract-service-from-monolith.md) |
+| New native agent in the catalog | playbook [`add-native-agent`](docs/ai/playbooks/add-native-agent.md) |
+| What already exists and was verified | [`docs/baseline/current-state.md`](docs/baseline/current-state.md), [`docs/status.md`](docs/status.md) |
+| Terms (English ↔ PT-BR UI ↔ code ↔ table) | [`docs/ai/glossary.md`](docs/ai/glossary.md) |
 
-## 2. Regras invioláveis (resumo)
+## 2. Inviolable rules (summary)
 
-Texto completo e forma de verificação em `principios-e-invariantes.md`. Violar um invariante exige um ADR novo **antes** do código.
+Full text and how each is verified: `principles-and-invariants.md`. Breaking an invariant requires a new ADR **before** the code.
 
-- **INV-01** Trabalho de agente só em **agentes nativos via ACP**. Nada de chamar APIs de modelo para executar, planejar ou resumir.
-- **INV-02** Os **140 QML/JS** em `ui/qml/` estão congelados. Só os pontos de extensão EXT-1/EXT-2, com ADR e captura antes/depois.
-- **INV-03** A superfície dos **28 objetos de contexto** (nomes, tipos, assinaturas, sinais, papéis de modelo) é preservada.
-- **INV-04** A thread da UI nunca bloqueia: sem `QEventLoop` aninhado, `waitFor*`, `sleep`, nem IO síncrono de disco/rede.
-- **INV-05** Só o `StoreWriter` do núcleo escreve no SQLite. UI, sidecars e agentes nunca abrem o banco.
-- **INV-06** Evento e projeção vão na mesma transação; o push aos clientes só acontece depois do commit.
-- **INV-07** Toda tarefa tem worktree próprio, `zabot-sandbox` e principal com token.
-- **INV-08** Nenhuma garantia de segurança depende só de `session/request_permission`.
-- **INV-09** Segredos nunca ficam em texto puro em disco nem no worktree, e são redigidos em logs e eventos.
-- **INV-10** O caminho agente↔agente não tem polling nem spawn quando há agente quente; toda espera é orientada a evento.
-- **INV-11** Esquema muda só por migração por módulo (expandir/contrair), com backup prévio; a versão N-1 lê o banco.
-- **INV-12** O diretório de dados do zabot 0.6.x (`~/.local/share/zabot`) é **somente leitura** para o produto novo.
-- **INV-13** UI e docs em PT-BR; identificadores de código, métodos, eventos e tabelas em inglês.
-- **INV-14** Docs e catálogos (`modulos.yaml`, `eventos.yaml`, schemas) mudam no **mesmo PR** que o comportamento.
-- **INV-15** Testes usam `ZABOT_DATA_DIR` temporário; nenhum segredo ou dado pessoal em fixtures, logs ou docs.
+- **INV-01** Agent work runs only in **native agents through ACP**. Never call model APIs to execute, plan or summarize.
+- **INV-02** The **140 QML/JS files** in `ui/qml/` are frozen. Only extension points EXT-1/EXT-2, with an ADR and before/after screenshots.
+- **INV-03** The surface of the **28 context objects** (names, types, signatures, signals, model roles) is preserved.
+- **INV-04** The UI thread never blocks: no nested `QEventLoop`, `waitFor*`, `sleep`, or synchronous disk/network IO.
+- **INV-05** Only the core's `StoreWriter` writes to SQLite. UI, sidecars and agents never open the database.
+- **INV-06** Event and projection go in the same transaction; pushes to clients happen only after the commit.
+- **INV-07** Every task has its own worktree, `zabot-sandbox` and a token-bearing principal.
+- **INV-08** No security guarantee depends only on `session/request_permission`.
+- **INV-09** Secrets are never stored in plain text on disk or in the worktree, and are redacted from logs and events.
+- **INV-10** The agent↔agent path has no polling and no spawn when a warm agent exists; every wait is event-driven.
+- **INV-11** The schema changes only through per-module migrations (expand/contract), with a prior backup; version N-1 reads the database.
+- **INV-12** The zabot 0.6.x data directory (`~/.local/share/zabot`) is **read-only** for the new product.
+- **INV-13** The product UI and user-facing messages (app, CLI and engine output) are in PT-BR. Documentation, code identifiers, code comments, commit messages, events and tables are in English (ADR-0011).
+- **INV-14** Docs and catalogs (`modules.yaml`, `events.yaml`, schemas) change in the **same PR** as the behaviour.
+- **INV-15** Tests use a temporary `ZABOT_DATA_DIR`; no secrets or personal data in fixtures, logs or docs.
 
-## 3. Estado atual × alvo
+## 3. Current state × target
 
-- **Hoje (baseline, [existe]):** um executável `zabot` monolítico. [`src/main.cpp`](src/main.cpp) cria e liga 28 objetos de contexto. [`src/core/Features.cpp`](src/core/Features.cpp) (~7,7 mil linhas) e [`src/core/Chat.cpp`](src/core/Chat.cpp) (~3,5 mil) misturam domínio, IO e UI. Detalhes em `docs/baseline/estado-atual.md`.
-- **Alvo:** `zabotd` (núcleo sob systemd --user), `zabot` (UI fina), `zabotctl` (CLI e ponte ACP/MCP) e os helpers `zabot-sandbox` e `zabot-hub-bridge`. Visão em [`docs/arquitetura/visao-geral.md`](docs/arquitetura/visao-geral.md).
-- **Caminho:** F0 fundação → F1 MVP do orquestrador → F2 v1 com `zabotd` → F3 enterprise ([`docs/plano/fases.md`](docs/plano/fases.md)).
-- Caminhos marcados **[planejado: Fx]** em `docs/ai/modulos.yaml` ainda não existem. Não os referencie no código antes da fase.
+- **Today (baseline, [exists]):** a monolithic `zabot` executable. [`src/main.cpp`](src/main.cpp) creates and wires 28 context objects. [`src/core/Features.cpp`](src/core/Features.cpp) (~7.7k lines) and [`src/core/Chat.cpp`](src/core/Chat.cpp) (~3.5k) mix domain, IO and UI. Details in `docs/baseline/current-state.md`.
+- **Continuous goals [exists]:** the `zabotgoals` engine (`src/core/goals/`) and `zabotctl goal` (`src/tools/zabotctl/`), ADR-0010.
+- **Target:** `zabotd` (core under systemd --user), `zabot` (thin UI), `zabotctl` (CLI and ACP/MCP bridge) and the helpers `zabot-sandbox` and `zabot-hub-bridge`. Overview in [`docs/architecture/overview.md`](docs/architecture/overview.md).
+- **Path:** F0 foundation → F1 orchestrator MVP → F2 v1 with `zabotd` → F3 enterprise ([`docs/plan/phases.md`](docs/plan/phases.md)).
+- Paths marked **[planned: Fx]** in `docs/ai/modules.yaml` do not exist yet. Do not reference them in code before their phase.
 
-## 4. Mapa rápido do código atual
+## 4. Quick map of the current code
 
-| Arquivo | Conteúdo | Destino (alvo) |
+| File | Contents | Target |
 |---|---|---|
-| `src/main.cpp` | Cria e liga os 28 objetos, carrega o QML, ganchos `ZABOT_TEST_*` | `src/ui/main.cpp` + `src/daemon/main.cpp` |
-| `src/core/AcpClient.*` | Cliente ACP v1 (JSON-RPC stdio) e servidor MCP-over-ACP | `src/core/acp/` |
-| `src/core/Chat.*` | `MessagesModel`, `ChatViewModel` (sessões, hub, MCP, persistência), `TerminalView` | `ui/viewmodels`, `core/{pool,bus,hub,connectors,chat}`, `ui/render` |
-| `src/core/Features.*` | 16 ViewModels (Connectors … Channels) | Um módulo por domínio em `src/core/` |
-| `src/core/Bots.*` | Catálogo dos 15 agentes nativos + bots (`bots/<id>.json`) | `core/agents` + `ui/viewmodels` |
-| `src/core/AppItems.*` | App, Ui, Background, Updates, Attention, AgentFolders, Actions | Maioria na UI; `core/updates`, `core/policy` |
-| `src/core/ImageProviders.*`, `MarkdownSupport.*` | Renderização | `src/ui/render/` |
-| `ui/qml/` | 140 QML/JS (congelados) | Inalterado |
-| `ui/qmltypes/zabot_ui_qt.qmltypes` | Contrato do módulo QML `Zabot` | Inalterado |
+| `src/main.cpp` | Creates and wires the 28 objects, loads the QML, `ZABOT_TEST_*` hooks | `src/ui/main.cpp` + `src/daemon/main.cpp` |
+| `src/core/AcpClient.*` | ACP v1 client (JSON-RPC over stdio) and MCP-over-ACP server | `src/core/acp/` |
+| `src/core/Chat.*` | `MessagesModel`, `ChatViewModel` (sessions, hub, MCP, persistence), `TerminalView` | `ui/viewmodels`, `core/{pool,bus,hub,connectors,chat}`, `ui/render` |
+| `src/core/Features.*` | 16 ViewModels (Connectors … Channels) | One module per domain in `src/core/` |
+| `src/core/Bots.*` | Catalog of the 15 native agents + bots (`bots/<id>.json`) | `core/agents` + `ui/viewmodels` |
+| `src/core/AppItems.*` | App, Ui, Background, Updates, Attention, AgentFolders, Actions | Mostly UI; `core/updates`, `core/policy` |
+| `src/core/ImageProviders.*`, `MarkdownSupport.*` | Rendering | `src/ui/render/` |
+| `src/core/goals/` | Continuous-goal engine: spec, graph/lanes, agent slots, bubblewrap sandbox, run store | Unchanged (moves under `zabotd` in F2) |
+| `src/tools/zabotctl/` | `zabotctl goal` CLI | Unchanged |
+| `ui/qml/` | 140 QML/JS files (frozen) | Unchanged |
+| `ui/qmltypes/zabot_ui_qt.qmltypes` | Contract of the `Zabot` QML module | Unchanged |
 
-## 5. Build, execução e testes
+## 5. Build, run and test
 
 ```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH=/caminho/para/Qt/6.8.3/gcc_64 -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ZABOT_DATA_DIR="$(mktemp -d)" ZABOT_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen ./build/zabot
+ctest --test-dir build --output-on-failure
 ```
 
-- Ainda **não há suíte automatizada**; ela chega na F0 em `tests/`. Até lá use os ganchos `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_ANSWER_CARD`, `ZABOT_TEST_QUIT_MS`, `ZABOT_TEST_SIDECAR_PROGRAM`, `ZABOT_TEST_UPDATE_*`, `ZABOT_TEST_LINK_WHATSAPP` (veja `src/main.cpp`).
-- **Sempre** use `ZABOT_DATA_DIR` temporário em testes (INV-15).
+- **Goal engine and `zabotctl` only** (qtbase is enough): configure with `-DZABOT_BUILD_APP=OFF`.
+- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`.
+- **Benchmarks with real agents** (manual, spends provider quota): `bench/goals/run_bench.py`, see [`bench/goals/README.md`](bench/goals/README.md).
+- **Rest of the code base:** the suite arrives in F0. Until then use the hooks `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_ANSWER_CARD`, `ZABOT_TEST_QUIT_MS`, `ZABOT_TEST_SIDECAR_PROGRAM`, `ZABOT_TEST_UPDATE_*`, `ZABOT_TEST_LINK_WHATSAPP` (see `src/main.cpp`).
+- **Always** use a temporary `ZABOT_DATA_DIR` in tests (INV-15).
 
-## 6. Como trabalhar aqui
+## 6. How to work here
 
-1. Localize a fase (`docs/plano/fases.md`) e o módulo (`docs/ai/modulos.yaml`).
-2. Se a mudança contraria um ADR ou invariante, **pare** e proponha um ADR com [`docs/adr/0000-modelo.md`](docs/adr/0000-modelo.md).
-3. Siga o playbook correspondente em `docs/ai/playbooks/`.
-4. Testes no mesmo PR: ACP falso para fluxos de agente, auditoria de superfície QML, capturas de tela.
-5. Atualize docs e catálogos no mesmo PR (INV-14).
-6. Uma branch por tarefa e commits convencionais em PT-BR (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
+1. Find the phase (`docs/plan/phases.md`) and the module (`docs/ai/modules.yaml`).
+2. If the change contradicts an ADR or invariant, **stop** and propose an ADR using [`docs/adr/0000-template.md`](docs/adr/0000-template.md).
+3. Follow the matching playbook in `docs/ai/playbooks/`.
+4. Tests in the same PR: fake ACP agent for agent flows, QML surface audit, screenshots.
+5. Update docs and catalogs in the same PR (INV-14), in English (INV-13).
+6. One branch per task and conventional commits in English (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
 
-## 7. Definição de pronto
+## 7. Definition of done
 
-- [ ] Build Release sem avisos novos; teste de fumaça offscreen passa.
-- [ ] Nenhum diff em `ui/qml/`, ou ADR + capturas antes/depois para EXT-1/EXT-2.
-- [ ] Auditoria de superfície QML e testes de contrato passam (a partir da F0).
-- [ ] Fluxos de agente cobertos com o ACP falso; metas SLO de latência dentro do orçamento (a partir da F1).
-- [ ] Thread da UI sem bloqueios (INV-04).
-- [ ] Docs, `modulos.yaml`, `eventos.yaml` e schemas atualizados.
-- [ ] Nenhum segredo, token, telefone, QR ou dado de conta no diff.
+- [ ] Release build with no new warnings; the offscreen smoke test passes.
+- [ ] No diff in `ui/qml/`, or an ADR + before/after screenshots for EXT-1/EXT-2.
+- [ ] QML surface audit and contract tests pass (from F0 on).
+- [ ] Agent flows covered with the fake ACP agent; latency SLO targets within budget (from F1 on).
+- [ ] UI thread never blocks (INV-04).
+- [ ] Docs, `modules.yaml`, `events.yaml` and schemas updated, in English.
+- [ ] No secrets, tokens, phone numbers, QR codes or account data in the diff.
 
-## 8. Convenções
+## 8. Conventions
 
-- **IDs estáveis:** `INV-nn`, `P-nn`, `ADR-nnnn`, `F0–F3`, `AC-Fx-nn`, `R-nn`, `SLO-nn`, `EXT-n`. Nunca renumere; marque como obsoleto.
-- **Marcadores de estado:** **[existe]**, **[planejado: Fx]**, **[proposto]**.
-- **Datas absolutas** (AAAA-MM-DD).
-- **Nomes:** classes em CamelCase; tabelas e eventos em `snake_case` com prefixo de módulo (`or_`, `ws_`, `po_`, `ev_`…); eventos no formato `modulo.algo_no_passado`.
+- **Stable IDs:** `INV-nn`, `P-nn`, `ADR-nnnn`, `F0–F3`, `AC-Fx-nn`, `R-nn`, `SLO-nn`, `EXT-n`. Never renumber; mark as superseded.
+- **State markers:** **[exists]**, **[planned: Fx]**, **[proposed]**.
+- **Absolute dates** (YYYY-MM-DD).
+- **Names:** classes in CamelCase; tables and events in `snake_case` with a module prefix (`or_`, `ws_`, `po_`, `ev_`…); events shaped like `module.something_in_past_tense`.
+- **Language:** docs, comments and commits in English; UI strings and user-facing messages in PT-BR (INV-13).
 
-## 9. Não faça
+## 9. Do not
 
-- Não chame APIs de LLM diretamente para trabalho de agente (INV-01).
-- Não "melhore" o visual editando os 140 QML (INV-02).
-- Não abra o SQLite fora da camada de persistência do núcleo (INV-05).
-- Não use `QEventLoop` aninhado, `waitForFinished` ou `QThread::msleep` na thread principal (INV-04).
-- Não adicione polling nem `sleep` no caminho entre agentes (INV-10).
-- Não leia nem escreva `~/.local/share/zabot` em testes (INV-12, INV-15).
-- Não commite segredos, telefones, QR, `connectors/secrets.json` nem dumps de banco.
+- Do not call LLM APIs directly for agent work (INV-01).
+- Do not "improve" the look by editing the 140 QML files (INV-02).
+- Do not open SQLite outside the core persistence layer (INV-05).
+- Do not use a nested `QEventLoop`, `waitForFinished` or `QThread::msleep` on the main thread (INV-04).
+- Do not add polling or `sleep` on the agent↔agent path (INV-10).
+- Do not read or write `~/.local/share/zabot` in tests (INV-12, INV-15).
+- Do not commit secrets, phone numbers, QR codes, `connectors/secrets.json` or database dumps.
+- Do not write new documentation in Portuguese (INV-13).

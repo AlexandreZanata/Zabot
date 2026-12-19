@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AlexandreZanata/Zabot/docs/protocol/schemas/hub-tools.schema.json",
+  "title": "Zabot hub tools — inputSchema of the new tools",
+  "description": "Each $defs entry is the MCP inputSchema of a hub tool. x-tools lists the name, the description for the agent, the scopes and the phase (fase). Semantics in docs/protocol/hub-tools.md.",
+  "x-tools": [
+    { "name": "task_create", "input": "#/$defs/task_create", "scopes": ["orchestrator", "implement"], "phase": "F1",
+      "description": "Creates a subtask in its own worktree and returns its id. Omit agent to let the router choose (quota, latency, diversity). Use a stable idempotency_key: repeating the call does not duplicate the task." },
+    { "name": "task_status", "input": "#/$defs/task_status", "scopes": ["orchestrator", "implement"], "phase": "F1",
+      "description": "Current state of one or more tasks, without waiting." },
+    { "name": "task_wait", "input": "#/$defs/task_wait", "scopes": ["orchestrator", "implement"], "phase": "F1",
+      "description": "Waits until one (any) or all (all) of the tasks change state, for at most timeout_s. Prefer this to polling in a loop." },
+    { "name": "task_result", "input": "#/$defs/task_result", "scopes": ["orchestrator", "implement", "review"], "phase": "F1",
+      "description": "Result of a task: summary, branch, diffstat, verification and artifacts." },
+    { "name": "task_cancel", "input": "#/$defs/task_cancel", "scopes": ["orchestrator"], "phase": "F1",
+      "description": "Cancels a task (and, by default, its children)." },
+    { "name": "handoff", "input": "#/$defs/handoff", "scopes": ["implement", "review", "room"], "phase": "F1",
+      "description": "Passes the turn to another agent with a short summary, the next step and references. The target receives only what it has not seen yet." },
+    { "name": "board_read", "input": "#/$defs/board_read", "scopes": ["orchestrator", "implement", "review", "room"], "phase": "F1",
+      "description": "Reads entries from the run's shared board." },
+    { "name": "board_write", "input": "#/$defs/board_write", "scopes": ["orchestrator", "implement", "review", "room"], "phase": "F1",
+      "description": "Writes an entry to the run's board. Use expected_version to avoid overwriting another agent's edit." },
+    { "name": "artifact_put", "input": "#/$defs/artifact_put", "scopes": ["implement", "review"], "phase": "F1",
+      "description": "Publishes a worktree file or a text as a run artifact and returns the reference." },
+    { "name": "artifact_get", "input": "#/$defs/artifact_get", "scopes": ["orchestrator", "implement", "review"], "phase": "F1",
+      "description": "Reads an artifact by id or sha256, with a byte limit." },
+    { "name": "agents_available", "input": "#/$defs/agents_available", "scopes": ["orchestrator"], "phase": "F1",
+      "description": "Lists the candidate agents for a role, with warm/cold state, quota headroom and average latency." },
+    { "name": "message_agent", "input": "#/$defs/message_agent", "scopes": ["chat", "channel", "implement", "orchestrator"], "phase": "exists (new optional fields in F1)",
+      "description": "Sends a request to another agent on the team. It works in parallel and the reply arrives in a new message." }
+  ],
+  "x-outputs": {
+    "task_create": ["task_id", "status", "agent", "account", "warm"],
+    "task_status": ["tasks[].task_id", "tasks[].status", "tasks[].substatus", "tasks[].agent"],
+    "task_wait": ["changed[]", "tasks[].task_id", "tasks[].status", "timed_out"],
+    "task_result": ["status", "summary", "branch", "diffstat", "verify", "artifacts[]", "diff_ref"],
+    "task_cancel": ["cancelled[]"],
+    "handoff": ["handoff_id", "delivered", "warm", "queued_position"],
+    "board_read": ["entries[].key", "entries[].text", "entries[].version", "entries[].author"],
+    "board_write": ["key", "version"],
+    "artifact_put": ["artifact_id", "sha256", "size_bytes"],
+    "artifact_get": ["artifact_id", "sha256", "text", "truncated", "size_bytes"],
+    "agents_available": ["candidates[].agent", "candidates[].account", "candidates[].warm", "candidates[].quota_headroom", "candidates[].ttft_ms_avg"],
+    "message_agent": ["delivered", "warm", "queued_position"]
+  },
+  "$defs": {
+    "TaskId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "Ref": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["blob", "board", "commit", "artifact", "task"] },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "key": { "type": "string", "maxLength": 128 },
+        "rev": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string", "maxLength": 64 }
+      },
+      "additionalProperties": false
+    },
+    "task_create": {
+      "type": "object",
+      "required": ["title", "prompt", "idempotency_key"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "role": { "enum": ["implement", "review", "test", "research", "integrate"], "default": "implement" },
+        "agent": { "type": "string", "description": "Native agent id (e.g. codex). If omitted, the router chooses." },
+        "bot_id": { "type": "string" },
+        "model": { "type": "string" },
+        "effort": { "type": "string" },
+        "mode": { "type": "string" },
+        "workspace": { "enum": ["new", "inherit", "readonly"], "default": "new" },
+        "depends_on": { "type": "array", "items": { "$ref": "#/$defs/TaskId" }, "maxItems": 32, "uniqueItems": true },
+        "verify": { "type": "boolean", "default": true },
+        "priority": { "type": "integer", "minimum": -10, "maximum": 10, "default": 0 },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "max_tokens": { "type": "integer", "minimum": 0 },
+            "max_cost_micros": { "type": "integer", "minimum": 0 },
+            "max_minutes": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        "idempotency_key": { "type": "string", "minLength": 8, "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "task_status": {
+      "type": "object",
+      "required": ["task_ids"],
+      "properties": {
+        "task_ids": { "type": "array", "items": { "$ref": "#/$defs/TaskId" }, "minItems": 1, "maxItems": 64, "uniqueItems": true }
+      },
+      "additionalProperties": false
+    },
+    "task_wait": {
+      "type": "object",
+      "required": ["task_ids"],
+      "properties": {
+        "task_ids": { "type": "array", "items": { "$ref": "#/$defs/TaskId" }, "minItems": 1, "maxItems": 64, "uniqueItems": true },
+        "until": { "enum": ["any", "all"], "default": "any" },
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 60, "default": 60 }
+      },
+      "additionalProperties": false
+    },
+    "task_result": {
+      "type": "object",
+      "required": ["task_id"],
+      "properties": {
+        "task_id": { "$ref": "#/$defs/TaskId" },
+        "include_diff": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    },
+    "task_cancel": {
+      "type": "object",
+      "required": ["task_id"],
+      "properties": {
+        "task_id": { "$ref": "#/$defs/TaskId" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "cascade": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": false
+    },
+    "handoff": {
+      "type": "object",
+      "required": ["to", "summary"],
+      "properties": {
+        "to": { "type": "string", "pattern": "^(bot|role|room|principal):.+$" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "next_step": { "type": "string", "maxLength": 300 },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/Ref" }, "maxItems": 16 }
+      },
+      "additionalProperties": false
+    },
+    "board_read": {
+      "type": "object",
+      "properties": {
+        "keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 }, "maxItems": 64 },
+        "prefix": { "type": "string", "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "board_write": {
+      "type": "object",
+      "required": ["key", "text"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 4096 },
+        "expected_version": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "artifact_put": {
+      "type": "object",
+      "required": ["description"],
+      "properties": {
+        "path": { "type": "string", "description": "Relative to the task worktree." },
+        "text": { "type": "string", "maxLength": 1048576 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      },
+      "oneOf": [ { "required": ["path"] }, { "required": ["text"] } ],
+      "additionalProperties": false
+    },
+    "artifact_get": {
+      "type": "object",
+      "properties": {
+        "artifact_id": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "max_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576, "default": 65536 }
+      },
+      "oneOf": [ { "required": ["artifact_id"] }, { "required": ["sha256"] } ],
+      "additionalProperties": false
+    },
+    "agents_available": {
+      "type": "object",
+      "required": ["role"],
+      "properties": {
+        "role": { "enum": ["implement", "review", "test", "research", "integrate"] },
+        "exclude_providers": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "message_agent": {
+      "type": "object",
+      "required": ["agent", "message"],
+      "properties": {
+        "agent": { "type": "string", "description": "Teammate name or id (as today)." },
+        "message": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["ask", "inform", "result"], "default": "ask", "description": "New in F1, optional." },
+        "refs": { "type": "array", "items": { "$ref": "#/$defs/Ref" }, "maxItems": 16, "description": "New in F1, optional." },
+        "priority": { "type": "integer", "minimum": -10, "maximum": 10, "default": 0, "description": "New in F1, optional." }
+      }
+    }
+  }
+}

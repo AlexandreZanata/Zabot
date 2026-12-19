@@ -1,47 +1,47 @@
-# Zabot — orquestrador de programação enterprise para Linux
+# Zabot — enterprise programming orchestrator for Linux
 
-**Orquestrador de programação enterprise voltado para desenvolvedores**, nativo para Linux, em C++17/Qt 6.8.3 + QML.
-O Zabot não tem loop de LLM próprio: ele orquestra **agentes nativos** (Claude Code, Codex, Gemini CLI, OpenCode, Cursor,
-Copilot, Qwen e outros) via **ACP**, com **rodízio** entre eles e **interação agente↔agente em milissegundos**.
-Cada tarefa roda num worktree git próprio, dentro de uma sandbox.
+**Enterprise programming orchestrator built for developers**, native to Linux, in C++17/Qt 6.8.3 + QML.
+Zabot has no LLM loop of its own: it orchestrates **native agents** (Claude Code, Codex, Gemini CLI, OpenCode, Cursor,
+Copilot, Qwen and others) via **ACP**, with **rotation** among them and **agent↔agent interaction in milliseconds**.
+Each task runs in its own git worktree, inside a sandbox.
 
-A base visual e funcional vem do aplicativo **zabot 0.6.4-1**: os **140 arquivos QML/JS** (26.801 linhas) em `ui/qml/`,
-ícones, logos, avatares, conectores, catálogo e temas em `ui/assets/`, e o backend C++/Qt 6 dos 28 objetos consumidos pelo QML.
-A referência de arquitetura e UX é o novo cliente do OpenCode reconstruído como app nativo, mantendo o visual do Zabot.
+The visual and functional base comes from the **zabot 0.6.4-1** app: the **140 QML/JS files** (26,801 lines) in `ui/qml/`,
+icons, logos, avatars, connectors, catalog and themes in `ui/assets/`, and the C++/Qt 6 backend of the 28 objects consumed by QML.
+The architecture and UX reference is the new OpenCode client rebuilt as a native app, keeping Zabot's look.
 
-## Arquitetura em uma frase
+## Architecture in one sentence
 
-Um núcleo por usuário (`zabotd`, sob systemd --user) coordena agentes nativos com **pool de sessões quentes**,
-**barramento por push** e **roteador de rodízio**. A UI QML original vira cliente fino via JSON-RPC sobre socket Unix.
-Persistência em SQLite com escritor único e eventos; segurança por sandbox de kernel e políticas em camadas.
-Chega-se lá em fases: F0 fundação → F1 MVP do orquestrador → F2 `zabotd` → F3 enterprise.
+A per-user core (`zabotd`, under systemd --user) coordinates native agents with a **warm session pool**,
+a **push bus** and a **rotation router**. The original QML UI becomes a thin client over JSON-RPC on a Unix socket.
+Persistence in SQLite with a single writer and events; security through a kernel sandbox and layered policies.
+We get there in phases: F0 foundation → F1 orchestrator MVP → F2 `zabotd` → F3 enterprise.
 
-## Documentação (AI-first)
+## Documentation (AI-first)
 
-| Comece por | Para |
+| Start with | For |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | Regras, roteamento de contexto, comandos e definição de pronto (para agentes de IA e pessoas) |
-| [`docs/ai/manifest.yaml`](docs/ai/manifest.yaml) | Constantes do produto: identidade, caminhos, binários, metas de latência, decisões |
-| [`docs/arquitetura/visao-geral.md`](docs/arquitetura/visao-geral.md) | Processos e quem fala com quem |
-| [`docs/arquitetura/agentes-nativos-e-rotatividade.md`](docs/arquitetura/agentes-nativos-e-rotatividade.md) | Pool quente, barramento, rodízio e metas de latência |
-| [`docs/adr/`](docs/adr/README.md) | Decisões aceitas |
-| [`docs/plano/fases.md`](docs/plano/fases.md) | Plano e critérios de aceite |
-| [`docs/baseline/estado-atual.md`](docs/baseline/estado-atual.md) e [`docs/status.md`](docs/status.md) | Como o código está hoje e o que foi verificado |
-| [`llms.txt`](llms.txt) | Índice para LLMs |
+| [`AGENTS.md`](AGENTS.md) | Rules, context routing, commands and definition of done (for AI agents and people) |
+| [`docs/ai/manifest.yaml`](docs/ai/manifest.yaml) | Product constants: identity, paths, binaries, latency targets, decisions |
+| [`docs/architecture/overview.md`](docs/architecture/overview.md) | Processes and who talks to whom |
+| [`docs/architecture/native-agents-and-rotation.md`](docs/architecture/native-agents-and-rotation.md) | Warm pool, bus, rotation and latency targets |
+| [`docs/adr/`](docs/adr/README.md) | Accepted decisions |
+| [`docs/plan/phases.md`](docs/plan/phases.md) | Plan and acceptance criteria |
+| [`docs/baseline/current-state.md`](docs/baseline/current-state.md) and [`docs/status.md`](docs/status.md) | What the code looks like today and what has been verified |
+| [`llms.txt`](llms.txt) | Index for LLMs |
 
-## Estrutura do repositório
+## Repository layout
 
-- `src/`: backend C++/Qt 6 (`src/main.cpp`, `src/core/`), com agentes ACP, chat, salas, canais (WhatsApp/Telegram/Discord via sidecars), rotinas, conectores MCP, navegador interno, uso de provedores, atualizador APT e terminal. Hoje é monolítico; o mapa de migração está em `docs/ai/modulos.yaml`.
-- `ui/`: interface QML (`ui/qml/`, módulo `Zabot`, **congelada**), assets e conectores.
-- `docs/`: arquitetura-alvo, protocolos com JSON Schema, ADRs, plano, catálogos legíveis por máquina e playbooks.
-- `CMakeLists.txt`: build Qt 6.
+- `src/`: C++/Qt 6 backend (`src/main.cpp`, `src/core/`), with ACP agents, chat, rooms, channels (WhatsApp/Telegram/Discord via sidecars), routines, MCP connectors, built-in browser, provider usage, APT updater and terminal. It is a monolith today; the migration map is in `docs/ai/modules.yaml`.
+- `ui/`: QML interface (`ui/qml/`, `Zabot` module, **frozen**), assets and connectors.
+- `docs/`: target architecture, protocols with JSON Schema, ADRs, plan, machine-readable catalogs and playbooks.
+- `CMakeLists.txt`: Qt 6 build.
 
-Repo privado de preservação: `AlexandreZanata/ZaturoBot` (código Rust legado em `arquivo/rust-legado-2026`/tag `pre-zabot-2026-12-18` e snapshot desta base).
+Private preservation repo: `AlexandreZanata/ZaturoBot` (legacy Rust code in `arquivo/rust-legado-2026`/tag `pre-zabot-2026-12-18` and a snapshot of this base).
 
-## Compilar e executar
+## Build and run
 
 ```bash
-# Qt 6.8.3 com os módulos usados pelo app (WebEngine, PDF, WebChannel, Positioning)
+# Qt 6.8.3 with the modules the app uses (WebEngine, PDF, WebChannel, Positioning)
 aqt install-qt linux desktop 6.8.3 linux_gcc_64 \
     -m qtwebengine qtpdf qtwebchannel qtpositioning -O /tmp/opencode/Qt
 
@@ -50,19 +50,19 @@ cmake --build build -j4
 ./build/zabot
 ```
 
-Variáveis úteis:
+Useful variables:
 
-- `ZABOT_DATA_DIR`: diretório de dados (padrão atual `~/.local/share/zabot`; muda para o diretório próprio na F0, ver ADR-0002). Use sempre um diretório temporário em testes.
-- `ZABOT_SMOKE_TEST=1`: abre a janela e encerra após 1,5 s (teste de fumaça).
-- `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_QUIT_MS`: ganchos de verificação para enviar um prompt ao agente aberto, aprovar pedidos automaticamente e encerrar após N ms.
+- `ZABOT_DATA_DIR`: data directory (currently defaults to `~/.local/share/zabot`; moves to its own directory in F0, see ADR-0002). Always use a temporary directory in tests.
+- `ZABOT_SMOKE_TEST=1`: opens the window and exits after 1.5 s (smoke test).
+- `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_QUIT_MS`: verification hooks to send a prompt to the open agent, approve requests automatically and exit after N ms.
 
-Teste rápido sem tela:
+Quick headless test:
 
 ```bash
 ZABOT_DATA_DIR="$(mktemp -d)" ZABOT_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen ./build/zabot
 ```
 
-## Aviso
+## Notice
 
-A base visual/estrutural referencia o app zabot original, cujas marcas e recursos pertencem aos seus autores. O código deste
-repositório é a base inicial do novo projeto.
+The visual/structural base references the original zabot app, whose trademarks and assets belong to their authors. The code in this
+repository is the initial base of the new project.

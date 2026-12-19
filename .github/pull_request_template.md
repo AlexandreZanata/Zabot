@@ -1,21 +1,21 @@
-## O que muda
+## What changes
 
-<!-- Uma ou duas frases. Fase (F0–F3) e módulo de docs/ai/modulos.yaml. -->
+<!-- One or two sentences. Phase (F0–F3) and module from docs/ai/modules.yaml. -->
 
-## Por quê
+## Why
 
-<!-- Critério de aceite (AC-Fx-nn), ADR ou bug que motiva a mudança. -->
+<!-- Acceptance criterion (AC-Fx-nn), ADR or bug that motivates the change. -->
 
 ## Checklist (AGENTS.md §7)
 
-- [ ] Nenhum diff em `ui/qml/`, ou EXT-1/EXT-2 com ADR e capturas antes/depois (INV-02)
-- [ ] Superfície dos objetos de contexto preservada (INV-03)
-- [ ] Sem bloqueio na thread da UI (INV-04)
-- [ ] Banco só via `src/core/store/`; evento e projeção na mesma transação (INV-05, INV-06)
-- [ ] Trabalho de agente só via agentes nativos ACP (INV-01); caminho entre agentes sem polling (INV-10)
-- [ ] Testes com `ZABOT_DATA_DIR` temporário; sem segredos ou dados pessoais (INV-15)
-- [ ] Docs e catálogos (`docs/ai/*.yaml`, `docs/protocolo/schemas/*.json`) atualizados no mesmo PR (INV-14)
+- [ ] No diff in `ui/qml/`, or EXT-1/EXT-2 with an ADR and before/after screenshots (INV-02)
+- [ ] Context object surface preserved (INV-03)
+- [ ] No blocking on the UI thread (INV-04)
+- [ ] Database only via `src/core/store/`; event and projection in the same transaction (INV-05, INV-06)
+- [ ] Agent work only via native ACP agents (INV-01); agent-to-agent path without polling (INV-10)
+- [ ] Tests with a temporary `ZABOT_DATA_DIR`; no secrets or personal data (INV-15)
+- [ ] Docs and catalogs (`docs/ai/*.yaml`, `docs/protocol/schemas/*.json`) updated in the same PR (INV-14)
 
-## Como foi verificado
+## How it was verified
 
-<!-- Comandos executados e resultado. -->
+<!-- Commands run and their results. -->

@@ -1,7 +1,8 @@
 @AGENTS.md
 
-## Notas para Claude Code
+## Notes for Claude Code
 
-- `AGENTS.md` é a fonte única de regras deste repositório; não duplique regras aqui.
-- Constantes (nomes, caminhos, IDs, metas de latência) ficam em `docs/ai/manifest.yaml`.
-- Decisão de arquitetura nova ou que contrarie um invariante: escreva um ADR em `docs/adr/` antes de codar.
+- `AGENTS.md` is the single source of rules for this repository; do not duplicate rules here.
+- Constants (names, paths, IDs, latency targets) live in `docs/ai/manifest.yaml`.
+- A new architecture decision, or one that contradicts an invariant: write an ADR in `docs/adr/` before coding.
+- Documentation is always in English (INV-13, ADR-0011); talk to the user in their language.

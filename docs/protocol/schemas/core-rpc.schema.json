@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AlexandreZanata/Zabot/docs/protocol/schemas/core-rpc.schema.json",
+  "title": "Zabot core-rpc v1",
+  "description": "Messages between clients (UI, zabotctl) and zabotd. Semantics in docs/protocol/core-rpc.md.",
+  "oneOf": [
+    { "$ref": "#/$defs/Request" },
+    { "$ref": "#/$defs/Notification" },
+    { "$ref": "#/$defs/Response" }
+  ],
+  "$defs": {
+    "Ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "Method": { "type": "string", "pattern": "^[a-z]+/[a-z_]+$" },
+    "Request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["integer", "string"] },
+        "method": { "$ref": "#/$defs/Method" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "Notification": {
+      "type": "object",
+      "required": ["jsonrpc", "method"],
+      "not": { "required": ["id"] },
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "method": { "type": "string" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "Response": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "type": ["integer", "string", "null"] },
+        "result": {},
+        "error": { "$ref": "#/$defs/Error" }
+      },
+      "oneOf": [
+        { "required": ["result"], "not": { "required": ["error"] } },
+        { "required": ["error"], "not": { "required": ["result"] } }
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "integer",
+          "enum": [-32700, -32600, -32601, -32602, -32603, -32001, -32002, -32003, -32004, -32005, -32006, -32050, -32060, -32070]
+        },
+        "message": { "type": "string" },
+        "data": {
+          "type": "object",
+          "properties": {
+            "code_name": {
+              "type": "string",
+              "enum": ["not_found", "conflict", "denied_by_policy", "budget_exceeded", "unavailable", "invalid_state", "protocol_mismatch", "draining", "overloaded", "internal"]
+            },
+            "detail": { "type": "string" },
+            "retry_after_ms": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "HelloParams": {
+      "type": "object",
+      "required": ["protocol", "client"],
+      "properties": {
+        "protocol": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+        "client": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": "string" },
+            "instance": { "$ref": "#/$defs/Ulid" }
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "providers": { "type": "array", "items": { "enum": ["browser"] }, "uniqueItems": true },
+            "coalesce_ms": { "type": "integer", "minimum": 8, "maximum": 1000, "default": 33 }
+          }
+        }
+      }
+    },
+    "HelloResult": {
+      "type": "object",
+      "required": ["protocol", "server", "epoch", "last_seq", "features"],
+      "properties": {
+        "protocol": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
+        "server": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+        },
+        "epoch": { "type": "string" },
+        "last_seq": { "type": "integer", "minimum": 0 },
+        "features": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+      }
+    },
+    "SubscribeParams": {
+      "type": "object",
+      "required": ["from_seq"],
+      "properties": {
+        "from_seq": { "type": "integer", "minimum": 0 },
+        "streams": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "EventParams": {
+      "type": "object",
+      "required": ["seq", "id", "type", "stream", "version", "at_ms", "payload"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "id": { "type": "string" },
+        "type": { "type": "string", "pattern": "^[a-z]+\\.[a-z_]+$" },
+        "stream": { "type": "string", "pattern": "^[a-z_]+:.+$" },
+        "version": { "type": "integer", "minimum": 1 },
+        "at_ms": { "type": "integer" },
+        "correlation_id": { "type": "string" },
+        "payload": { "type": "object" }
+      }
+    },
+    "TurnDeltaParams": {
+      "type": "object",
+      "required": ["session_key"],
+      "properties": {
+        "session_key": { "type": "string" },
+        "text": { "type": "string" },
+        "thought": { "type": "string" },
+        "blocks": { "type": "array" }
+      }
+    },
+    "MutationParams": {
+      "type": "object",
+      "description": "Fields common to every method that changes state.",
+      "properties": {
+        "client_op_id": { "$ref": "#/$defs/Ulid" }
+      }
+    }
+  }
+}
