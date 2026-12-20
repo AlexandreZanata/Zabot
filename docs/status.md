@@ -229,9 +229,10 @@
   With real agents (rounds 4 and 5), every kept candidate held up on 9 fresh seeds.
 - **Repair turn for verification failures (2026-12-19, ADR-0014, opt-in):** with `goal.verify.repair_turns`, a
   candidate that improves the metric but fails `goal.verify` on the current best goes back to the agent that wrote it,
-  with the verification's output, instead of being discarded (in round 5 a salvaged candidate that improved the metric was
-  discarded over an indentation error that the readability gate caught). The repaired candidate is measured and verified again from scratch. Not yet measured
-  with real agents; `run_bench.py --verify-repairs N` turns it on for a round.
+  with the verification's output, instead of being discarded (in round 5 a salvaged candidate that improved the
+  metric was discarded over an indentation error that the readability gate caught). The repaired candidate is
+  measured and verified again from scratch. Round 6 ran with it on, and no candidate failed verification, so it never
+  ran: in rounds 4–6 the only failure came from salvaged work. `run_bench.py --verify-repairs N` turns it on.
 - **Protected paths hold the measured commit (2026-12-19):** before every metric command and verification run (each
   sample, baseline, confirmation, re-measurement, paired reference) the engine removes untracked and git-ignored files under
   `workspace.protected` and restores tracked files changed since the commit; the reset at the start of each attempt
@@ -305,6 +306,17 @@
   - A candidate salvaged from a timed-out turn is now credited to that turn's agent.
 
   [Report](benchmarks/2026-12-19-round-5/REPORT.md).
+- **Round 6 (2026-12-19):** the round-5 matrix with repair turns on (`goal.verify.repair_turns` 1), on a host loaded
+  by other jobs; no goal met.
+  - No candidate failed verification, so no repair ran. In rounds 4–6, none of the 37 candidates from finished turns
+    failed verification, and 1 of the 4 from salvaged turns did.
+  - All 16 kept candidates were better on 9 of 9 fresh seeds. The best compressor ties round 4's on 30 shared seeds
+    (0.004 below).
+  - Goal confirmation caught a second lucky score (9.040 on 3 seeds, 8.694 on 21).
+  - Fixed: a timed-out turn that changed nothing was reported as salvaged work, after a retry announced with an agent
+    that did not exist.
+
+  [Report](benchmarks/2026-12-19-round-6/REPORT.md).
 - **Not verified:**
   - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
   - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);

@@ -196,8 +196,8 @@ def notes(r, manual):
         n.append(f"{r['verify_rejections']} candidate(s) improved the metric but failed verification: state the rule "
                  "in the instructions and ask the agent to run the checks before finishing.")
     if r["no_changes"]:
-        n.append(f"{r['no_changes']} experiment(s) changed nothing: the agent only answered; instruct it to always "
-                 "apply the change to the files.")
+        n.append(f"{r['no_changes']} experiment(s) changed nothing: the agent only answered, or tried an idea and "
+                 "restored the code itself; read its summary, and instruct it to leave its best change in the files.")
     if r["protected_reverted"]:
         n.append(f"Touched protected paths {r['protected_reverted']} time(s) (reverted by the engine): the "
                  "instructions should list what must not change.")

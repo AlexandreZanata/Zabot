@@ -399,6 +399,26 @@ def test_timeout_salvages_partial_work():
     check(not c2.events("goals.node_salvaged"), "aproveitou mesmo com salvage_on_timeout = false")
     kinds = [e["payload"].get("kind") for e in c2.events("goals.lane_failed")]
     check(kinds and set(kinds) <= {"node_failed", "no_agent"}, f"motivo da falha: {kinds}")
+    # Round 6: the only agent of the role times out without changing anything. Nothing is salvaged, no retry with
+    # "another agent" is announced, and the attempt fails as node_failed instead of a "no changes" discard.
+    c4 = Ctx("salvar-nada")
+    c4.init_repo(20)
+    c4.spec(
+        goal={"description": "Reduzir value.txt.",
+              "metric": {"command": "./bench.sh", "pattern": "value=(-?\\d+)", "direction": "minimize", "target": 17}},
+        agents={"travado": c4.agent("hang")},
+        roles={"pesquisador": {"agents": ["travado"]}},
+        resilience={"turn_timeout_s": 1, "backoff_s": [0], "failure_cooldown_s": 0},
+        loop={"max_iterations": 2, "pause_s": 0},
+    )
+    p = c4.run_goal("r1", expect=4)
+    check(not c4.events("goals.node_salvaged"), f"salvou um turno sem mudanças: {c4.events('goals.node_salvaged')}")
+    check("outro agente" not in p.stdout, "anunciou uma nova tentativa com um agente que não existe")
+    failed = [e["payload"] for e in c4.events("goals.lane_failed")]
+    check([f["kind"] for f in failed] == ["node_failed", "node_failed"]
+          and all("tempo limite" in f["reason"] for f in failed), f"falhas: {failed}")
+    check(not c4.events("goals.candidate_discarded"), "o turno sem mudanças não é um candidato")
+    check_attempts_closed(c4)
 
 
 def test_stall_is_reported_to_the_owner():

@@ -3,7 +3,7 @@ id: ADR-0014
 title: A candidate that improves the metric but fails verification gets a repair turn before it is discarded (opt-in)
 status: accepted
 date: 2026-12-19
-related: [ADR-0010, ADR-0012, ADR-0013, ADR-0004, arch-continuous-goals, benchmarks-2026-12-19-round-5, INV-01, INV-08]
+related: [ADR-0010, ADR-0012, ADR-0013, ADR-0004, arch-continuous-goals, benchmarks-2026-12-19-round-5, benchmarks-2026-12-19-round-6, INV-01, INV-08]
 supersedes: null
 ---
 
