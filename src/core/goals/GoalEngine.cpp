@@ -863,10 +863,13 @@ void GoalEngine::startAgentNode(int k, int i)
         slotKey = QStringLiteral("lane%1|%2|%3").arg(k + 1).arg(node.continueFrom.isEmpty() ? node.id : node.continueFrom, profile);
     }
     if (profile.isEmpty()) {
-        if (salvageNode(k, i))
-            return;
-        nr.st = NodeRun::St::Failed;
-        failLane(k, QStringLiteral("no_agent"), QStringLiteral("nenhum agente disponível para o papel \"%1\" na etapa \"%2\"").arg(node.role, node.id));
+        if (nr.timedOut)
+            endNodeWithoutRetry(k, i, QStringLiteral("node_failed"),
+                                QStringLiteral("a etapa \"%1\" terminou por tempo limite e nenhum outro agente do papel \"%2\" está disponível para refazê-la")
+                                        .arg(node.id, node.role));
+        else
+            endNodeWithoutRetry(k, i, QStringLiteral("no_agent"),
+                                QStringLiteral("nenhum agente disponível para o papel \"%1\" na etapa \"%2\"").arg(node.role, node.id));
         return;
     }
     AgentSlot *slot = obtainSlot(slotKey, profile, lane.dir);
@@ -947,7 +950,7 @@ void GoalEngine::retryOrFailNode(int k, int i, const TurnResult &r)
 {
     NodeRun &nr = m_lanes[k].nodes[i];
     const NodeSpec &node = m_spec.nodes[i];
-    if (nr.attempts < m_spec.nodeRetries) {
+    if (nr.attempts < m_spec.nodeRetries && retryAgentAvailable(k, i)) {
         ++nr.attempts;
         nr.st = NodeRun::St::Pending;
         say(QStringLiteral("  faixa %1 · %2: %3 (%4); nova tentativa com outro agente.")
@@ -955,11 +958,55 @@ void GoalEngine::retryOrFailNode(int k, int i, const TurnResult &r)
         scheduleNodes(k);
         return;
     }
-    if (salvageNode(k, i))
+    // Benchmarks round 6 (2026-12-19): with one agent per role the engine announced a retry with another agent that
+    // did not exist, then reported a timed-out turn that had changed nothing as salvaged.
+    endNodeWithoutRetry(k, i, QStringLiteral("node_failed"),
+                        QStringLiteral("etapa \"%1\" falhou: %2 %3").arg(node.id, QLatin1String(TurnResult::kindName(r.kind)),
+                                                                       oneLine(r.error, 200)));
+}
+
+bool GoalEngine::retryAgentAvailable(int k, int i) const
+{
+    // The same choice startAgentNode makes: the session the node continues, or another agent of its role.
+    const Lane &lane = m_lanes[k];
+    const NodeRun &nr = lane.nodes[i];
+    const NodeSpec &node = m_spec.nodes[i];
+    if (!node.continueFrom.isEmpty()) {
+        const NodeRun &prev = lane.nodes[m_spec.nodeIndex(node.continueFrom)];
+        if (!prev.profile.isEmpty() && !nr.tried.contains(prev.profile) && profileAvailable(prev.profile))
+            return true;
+    }
+    return !pickProfile(node.role, k, nr.tried).isEmpty();
+}
+
+void GoalEngine::endNodeWithoutRetry(int k, int i, const QString &kind, const QString &reason)
+{
+    Lane &lane = m_lanes[k];
+    auto fail = [this, k, i, kind, reason]() {
+        m_lanes[k].nodes[i].st = NodeRun::St::Failed;
+        failLane(k, kind, reason);
+    };
+    if (!lane.nodes[i].timedOut || !m_spec.salvageOnTimeout || m_stopRequested) {
+        fail();
         return;
-    nr.st = NodeRun::St::Failed;
-    failLane(k, QStringLiteral("node_failed"), QStringLiteral("etapa \"%1\" falhou: %2 %3").arg(node.id, QLatin1String(TurnResult::kindName(r.kind)),
-                                                               oneLine(r.error, 200)));
+    }
+    // Salvage only real partial work: the worktree must hold changes (the agent may also have written after the
+    // check made when its turn timed out). Running while it checks, so scheduleNodes does not start the node again.
+    lane.nodes[i].st = NodeRun::St::Running;
+    const quint64 gen = lane.gen;
+    git::run(this, lane.dir, { QStringLiteral("status"), QStringLiteral("--porcelain"), QStringLiteral("--untracked-files=all") },
+             [this, gen, k, i, fail](const ProcessResult &rs) {
+        if (gen != m_lanes[k].gen || m_finished)
+            return;
+        if (m_stopRequested) {
+            m_lanes[k].nodes[i].st = NodeRun::St::Failed;
+            failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
+            return;
+        }
+        if (rs.ok() && !rs.output.trimmed().isEmpty() && salvageNode(k, i))
+            return;
+        fail();
+    });
 }
 
 void GoalEngine::reportStall(int k)

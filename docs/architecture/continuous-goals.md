@@ -196,7 +196,8 @@ Only for one of these reasons:
 - **Turn out of time on a writing node:** if the turn left changes in the worktree, they go straight to measurement
   (`resilience.salvage_on_timeout`, default on, event `goals.node_salvaged`) instead of being thrown away; the metric
   and `goal.verify` decide whether they stay, and a kept candidate is credited to the agent whose turn timed out
-  (`agents` in `goals.candidate_kept`). If it left nothing, another agent of the role retries the node.
+  (`agents` in `goals.candidate_kept`). If it left nothing, another agent of the role retries the node; with no
+  other agent available, the attempt fails as `node_failed` and nothing is reported as salvaged.
 - **No progress:** after 3, 6, 12, 24… iterations without improvement (one iteration is worth `graph.lanes` finished
   attempts) the engine emits `goals.stalled` with the
   agents' last summaries, so the owner learns when agents report that the goal cannot be met as specified (for

@@ -190,6 +190,10 @@ private:
     // goal.verify.repair_turns (ADR-0014): gives the candidate's agent one turn to make the verification pass; the
     // repaired tree is then committed, measured and verified again. False when no repair can run.
     bool requestRepair(int lane, const QString &reason);
+    // A node that no other agent can retry: salvage its timed-out partial work if the worktree really holds some,
+    // otherwise fail the lane with kind and reason.
+    void endNodeWithoutRetry(int lane, int node, const QString &kind, const QString &reason);
+    bool retryAgentAvailable(int lane, int node) const;
     void onRepairTurn(quint64 gen, int lane, int node, const QString &profile, const QString &reason,
                       const TurnResult &r);
     // Under workspace.protected the lane is made to hold exactly what its HEAD holds: untracked and ignored files
