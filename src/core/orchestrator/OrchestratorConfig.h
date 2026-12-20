@@ -41,6 +41,12 @@ struct OrchestratorConfig {
     bool allowPermissions = true;
     bool diversityForReview = true;
 
+    // Benchmark-driven Auto routing and economic cascade (ADR-0017).
+    bool autoEnabled = false;
+    router::AutoConfig autoConfig;
+    QString autoCatalogPath;
+    QHash<QString, router::BillingInfo> billingOverrides;
+
     QString verifyCommand;
     QString metricCommand;
     QString metricPattern;

@@ -64,6 +64,21 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this]() { onControlChanged(); });
 
     m_router.setProfiles(m_cfg.profiles);
+    m_router.setAutoConfig(m_cfg.autoConfig);
+    for (auto bit = m_cfg.billingOverrides.constBegin(); bit != m_cfg.billingOverrides.constEnd(); ++bit)
+        m_router.scoringEngine().setBillingOverride(bit.key(), bit.value());
+    {
+        router::ModelCatalog cat;
+        const QString userCat = router::ModelCatalog::defaultUserCatalogPath();
+        const QString bundledCat = router::ModelCatalog::bundledCatalogPath();
+        if (!m_cfg.autoCatalogPath.isEmpty() && QFileInfo::exists(m_cfg.autoCatalogPath))
+            cat.loadFromFile(m_cfg.autoCatalogPath);
+        else if (!userCat.isEmpty() && QFileInfo::exists(userCat))
+            cat.loadFromFile(userCat);
+        else if (!bundledCat.isEmpty())
+            cat.loadFromFile(bundledCat);
+        m_router.scoringEngine().setCatalog(cat);
+    }
     for (auto it = m_cfg.roleOrder.begin(); it != m_cfg.roleOrder.end(); ++it)
         m_router.setRoleOrder(it.key(), it.value(), m_cfg.roleStrategy.value(it.key(), router::Strategy::Rotate));
 
@@ -410,8 +425,17 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
                   ExitLimit);
         return;
     }
-    const QString profileId = m_router.select({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {},
-                                                m_router.roleStrategy(m_cfg.orchestratorRole, router::Strategy::Failover) });
+    const router::Strategy orchStrat = m_router.roleStrategy(m_cfg.orchestratorRole, router::Strategy::Failover);
+    QString profileId;
+    if (orchStrat == router::Strategy::Auto) {
+        const router::RoutingDecision dec = m_router.selectDetailed({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {}, orchStrat });
+        if (dec.found) {
+            profileId = dec.selectedProfile;
+            event(QStringLiteral("router.decision_recorded"), QStringLiteral("run:%1").arg(m_state.runId), dec.toJson());
+        }
+    } else {
+        profileId = m_router.select({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {}, orchStrat });
+    }
     const router::ProfileEntry *entry = m_router.profile(profileId);
     if (!entry) {
         finishRun(QStringLiteral("failed"),
@@ -456,10 +480,13 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
     m_pool.runTurn(sc, prompt, m_cfg.turnTimeoutS * 1000, m_cfg.maxToolCalls,
                    [this, profileId](const pool::TurnResult &r) {
         m_router.setBusyDelta(profileId, -1);
-        if (r.ok())
+        if (r.ok()) {
             m_router.recordSuccess(profileId, r.firstTextMs, r.durationMs);
-        else if (r.kind != pool::TurnResult::Kind::Cancelled)
+            m_router.scoringEngine().recordLocalOutcome(profileId, m_cfg.orchestratorRole, true, false, false, 0, r.durationMs);
+        } else if (r.kind != pool::TurnResult::Kind::Cancelled) {
             m_router.recordFailure(profileId, r.kind == pool::TurnResult::Kind::Quota, r.error);
+            m_router.scoringEngine().recordLocalOutcome(profileId, m_cfg.orchestratorRole, false, false, false, 0, r.durationMs);
+        }
         onOrchestratorTurn(r);
     });
 }
@@ -607,11 +634,24 @@ void OrchestratorEngine::startTask(const QString &taskId)
     req.preferredProfile = t->requestedAgent;
     req.excludeProviders = excludeProviders;
     req.strategy = m_router.roleStrategy(t->role, router::Strategy::Rotate);
-    QString profileId = m_router.select(req);
-    if (profileId.isEmpty() && !excludeProviders.isEmpty()) {
-        // Relax diversity if no second provider is available.
-        req.excludeProviders.clear();
+    QString profileId;
+    if (req.strategy == router::Strategy::Auto) {
+        router::RoutingDecision dec = m_router.selectDetailed(req);
+        if (!dec.found && !excludeProviders.isEmpty()) {
+            req.excludeProviders.clear();
+            dec = m_router.selectDetailed(req);
+        }
+        if (dec.found) {
+            profileId = dec.selectedProfile;
+            event(QStringLiteral("router.decision_recorded"), QStringLiteral("task:%1").arg(taskId), dec.toJson());
+        }
+    } else {
         profileId = m_router.select(req);
+        if (profileId.isEmpty() && !excludeProviders.isEmpty()) {
+            // Relax diversity if no second provider is available.
+            req.excludeProviders.clear();
+            profileId = m_router.select(req);
+        }
     }
     if (profileId.isEmpty()) {
         failTask(taskId, QStringLiteral("Nenhum agente disponível para o papel \"%1\".").arg(t->role));
@@ -758,10 +798,15 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     m_pool.runTurn(sc, prompt, timeoutMs, m_cfg.maxToolCalls,
                    [this, taskId, profileId](const pool::TurnResult &r) {
         m_router.setBusyDelta(profileId, -1);
-        if (r.ok())
+        if (r.ok()) {
             m_router.recordSuccess(profileId, r.firstTextMs, r.durationMs);
-        else if (r.kind != pool::TurnResult::Kind::Cancelled)
+            if (TaskRecord *rt = m_graph.find(taskId))
+                m_router.scoringEngine().recordLocalOutcome(profileId, rt->role, true, false, false, 0, r.durationMs);
+        } else if (r.kind != pool::TurnResult::Kind::Cancelled) {
             m_router.recordFailure(profileId, r.kind == pool::TurnResult::Kind::Quota, r.error);
+            if (TaskRecord *rt = m_graph.find(taskId))
+                m_router.scoringEngine().recordLocalOutcome(profileId, rt->role, false, false, false, 0, r.durationMs);
+        }
         onTaskTurn(taskId, r);
     });
 }
@@ -846,10 +891,35 @@ void OrchestratorEngine::finalizeWriteTask(const QString &taskId)
                 if (!r3 || r3->isTerminal())
                     return;
                 r3->verified = vok;
+                if (r3->verify && !m_cfg.verifyCommand.isEmpty()) {
+                    m_router.scoringEngine().recordLocalOutcome(r3->assignedProfile, r3->role,
+                                                                true, true, vok, r3->verifyAttempts);
+                }
                 if (!vok) {
                     if (r3->verifyAttempts < m_cfg.verifyRetries) {
                         ++r3->verifyAttempts;
                         r3->substatus = QStringLiteral("running");
+                        if (m_cfg.autoEnabled && m_cfg.autoConfig.cascade
+                            && r3->verifyAttempts <= m_cfg.autoConfig.cascadeMaxSteps) {
+                            const router::RoutingDecision esc = m_router.selectEscalation(r3->role, r3->assignedProfile);
+                            if (esc.found) {
+                                const QString prevProfile = r3->assignedProfile;
+                                r3->assignedProfile = esc.selectedProfile;
+                                r3->assignedAgent = esc.selectedAgent;
+                                if (const router::ProfileEntry *pe = m_router.profile(esc.selectedProfile))
+                                    r3->assignedAccount = pe->account;
+                                event(QStringLiteral("router.escalated"), QStringLiteral("task:%1").arg(taskId),
+                                      QJsonObject{ { "task_id", taskId },
+                                                   { "from_profile", prevProfile },
+                                                   { "to_profile", esc.selectedProfile },
+                                                   { "role", r3->role },
+                                                   { "to_q_eff", esc.qEff },
+                                                   { "reason", esc.reason } });
+                                event(QStringLiteral("router.decision_recorded"), QStringLiteral("task:%1").arg(taskId), esc.toJson());
+                                say(QStringLiteral("  tarefa %1: escalonada de %2 para %3 após falha na verificação.")
+                                            .arg(taskId, prevProfile, esc.selectedProfile));
+                            }
+                        }
                         say(QStringLiteral("  tarefa %1: verificação falhou; tentativa de conserto %2/%3.")
                                     .arg(taskId).arg(r3->verifyAttempts).arg(m_cfg.verifyRetries));
                         runTaskAgent(taskId, QStringLiteral("A verificação `%1` falhou com a saída abaixo. Corrija mantendo o objetivo da tarefa.\n```\n%2\n```")

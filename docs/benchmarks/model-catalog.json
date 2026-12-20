@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-20",
+  "sources": [
+    {
+      "id": "zabot-bundled-prior",
+      "name": "Zabot bundled offline prior (replace via zabotctl catalog sync)",
+      "kind": "bundled_prior",
+      "url": "https://artificialanalysis.ai/",
+      "fetched_at": "2026-12-20",
+      "attribution": "Bundled baseline prior only — run `zabotctl catalog sync` with Artificial Analysis API (https://artificialanalysis.ai) and benchmark snapshots for live rankings."
+    }
+  ],
+  "models": [
+    {
+      "id": "deepseek-v4.1-flash-free",
+      "provider": "opencode",
+      "display_name": "DeepSeek V4.1 Flash (Free)",
+      "aliases": ["opencode/deepseek-v4.1-flash-free", "deepseek-v4.1-flash-free"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.62,
+        "aa_coding_agent": 0.64,
+        "swe_bench_verified": 0.60,
+        "live_code_bench": 0.68,
+        "terminal_bench": 0.56,
+        "aider_polyglot": 0.61,
+        "bfcl": 0.66,
+        "reasoning": 0.60
+      },
+      "speed": { "output_tps": 95.0, "ttft_ms": 900.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "muse-ember-1.1-free",
+      "provider": "opencode",
+      "display_name": "Muse Ember 1.1 (Free)",
+      "aliases": ["opencode/muse-ember-1.1-free", "muse-ember-1.1-free"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.56,
+        "aa_coding_agent": 0.58,
+        "swe_bench_verified": 0.54,
+        "live_code_bench": 0.60,
+        "terminal_bench": 0.52,
+        "aider_polyglot": 0.55,
+        "bfcl": 0.60,
+        "reasoning": 0.54
+      },
+      "speed": { "output_tps": 120.0, "ttft_ms": 750.0, "verbosity_factor": 0.9 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "deepseek-v4.1-flash-go",
+      "provider": "opencode-go",
+      "display_name": "DeepSeek V4.1 Flash (OpenCode Go)",
+      "aliases": ["opencode-go/deepseek-v4.1-flash", "deepseek-v4.1-flash"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.66,
+        "aa_coding_agent": 0.68,
+        "swe_bench_verified": 0.65,
+        "live_code_bench": 0.72,
+        "terminal_bench": 0.60,
+        "aider_polyglot": 0.66,
+        "bfcl": 0.71,
+        "reasoning": 0.64
+      },
+      "speed": { "output_tps": 110.0, "ttft_ms": 650.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 300, "relative_weight": 0.2 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "claude-haiku-5.5",
+      "provider": "claude-code",
+      "display_name": "Claude Haiku 5.5",
+      "aliases": ["haiku", "claude-haiku-5.5", "claude-haiku"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.68,
+        "aa_coding_agent": 0.70,
+        "swe_bench_verified": 0.68,
+        "live_code_bench": 0.67,
+        "terminal_bench": 0.66,
+        "aider_polyglot": 0.69,
+        "bfcl": 0.78,
+        "reasoning": 0.66
+      },
+      "speed": { "output_tps": 105.0, "ttft_ms": 600.0, "verbosity_factor": 0.95 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 250, "relative_weight": 0.35 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "claude-sonnet",
+      "provider": "claude-code",
+      "display_name": "Claude Sonnet",
+      "aliases": ["sonnet", "claude-sonnet"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.84,
+        "aa_coding_agent": 0.88,
+        "swe_bench_verified": 0.86,
+        "swe_bench_pro": 0.74,
+        "live_code_bench": 0.80,
+        "terminal_bench": 0.82,
+        "aider_polyglot": 0.85,
+        "bfcl": 0.87,
+        "reasoning": 0.83
+      },
+      "speed": { "output_tps": 65.0, "ttft_ms": 1100.0, "verbosity_factor": 1.1 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 60, "relative_weight": 1.0 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "claude-opus",
+      "provider": "claude-code",
+      "display_name": "Claude Opus",
+      "aliases": ["opus", "claude-opus"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.91,
+        "aa_coding_agent": 0.92,
+        "swe_bench_verified": 0.90,
+        "swe_bench_pro": 0.82,
+        "live_code_bench": 0.86,
+        "terminal_bench": 0.87,
+        "aider_polyglot": 0.90,
+        "bfcl": 0.89,
+        "reasoning": 0.92
+      },
+      "speed": { "output_tps": 42.0, "ttft_ms": 1600.0, "verbosity_factor": 1.25 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 100.0, "est_turns_per_window": 40, "relative_weight": 3.0 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "codex-gpt",
+      "provider": "codex",
+      "display_name": "Codex (GPT)",
+      "aliases": ["codex", "gpt-5-codex", "o4-codex"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.87,
+        "aa_coding_agent": 0.89,
+        "swe_bench_verified": 0.85,
+        "swe_bench_pro": 0.78,
+        "live_code_bench": 0.88,
+        "terminal_bench": 0.84,
+        "aider_polyglot": 0.84,
+        "bfcl": 0.86,
+        "reasoning": 0.88
+      },
+      "speed": { "output_tps": 70.0, "ttft_ms": 1200.0, "verbosity_factor": 1.15 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 80, "relative_weight": 1.0 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "gemini-flash",
+      "provider": "gemini",
+      "display_name": "Gemini Flash",
+      "aliases": ["gemini-flash", "gemini-2.5-flash"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.67,
+        "aa_coding_agent": 0.66,
+        "swe_bench_verified": 0.63,
+        "live_code_bench": 0.70,
+        "terminal_bench": 0.61,
+        "aider_polyglot": 0.64,
+        "bfcl": 0.74,
+        "reasoning": 0.65
+      },
+      "speed": { "output_tps": 140.0, "ttft_ms": 500.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "payg", "input_per_1m_usd": 0.15, "output_per_1m_usd": 0.60, "cache_per_1m_usd": 0.04 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "gemini-pro",
+      "provider": "gemini",
+      "display_name": "Gemini Pro",
+      "aliases": ["gemini-pro", "gemini-2.5-pro"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.85,
+        "aa_coding_agent": 0.84,
+        "swe_bench_verified": 0.80,
+        "live_code_bench": 0.85,
+        "terminal_bench": 0.78,
+        "aider_polyglot": 0.82,
+        "bfcl": 0.84,
+        "reasoning": 0.86
+      },
+      "speed": { "output_tps": 75.0, "ttft_ms": 1150.0, "verbosity_factor": 1.15 },
+      "billing": { "mode": "payg", "input_per_1m_usd": 1.25, "output_per_1m_usd": 10.0, "cache_per_1m_usd": 0.31 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    },
+    {
+      "id": "qwen-coder",
+      "provider": "qwen",
+      "display_name": "Qwen Coder",
+      "aliases": ["qwen-coder", "qwen3-coder"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {
+        "aa_intelligence": 0.70,
+        "aa_coding_agent": 0.73,
+        "swe_bench_verified": 0.71,
+        "live_code_bench": 0.75,
+        "terminal_bench": 0.68,
+        "aider_polyglot": 0.74,
+        "bfcl": 0.72,
+        "reasoning": 0.68
+      },
+      "speed": { "output_tps": 90.0, "ttft_ms": 800.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "payg", "input_per_1m_usd": 0.30, "output_per_1m_usd": 1.20, "cache_per_1m_usd": 0.08 },
+      "notes": "Offline prior only; sync live metrics before production tuning."
+    }
+  ]
+}

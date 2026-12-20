@@ -90,6 +90,8 @@ std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QS
                 e.profile.sandboxReadable << goals::sandbox::expandHome(r.toString());
             e.maxConcurrent = qMax(0, ao.value("max_concurrent").toInt(2));
             e.enabled = ao.value("enabled").toBool(true);
+            if (ao.value("billing").isObject())
+                cfg.billingOverrides.insert(it.key(), router::BillingInfo::fromJson(ao.value("billing").toObject()));
             cfg.profiles.append(e);
         }
     }
@@ -136,6 +138,36 @@ std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QS
     cfg.autoIntegrate = o.value("auto_integrate").toBool(true);
     cfg.diversityForReview = o.value("diversity_for_review").toBool(true);
     cfg.allowPermissions = o.value("permissions").toString(QStringLiteral("allow")) != QLatin1String("deny");
+
+    const QJsonObject autoObj = o.value("auto").toObject();
+    if (!autoObj.isEmpty()) {
+        cfg.autoEnabled = autoObj.value("enabled").toBool(true);
+        cfg.autoConfig.profile = router::parseAutoProfile(autoObj.value("profile").toString(QStringLiteral("value")));
+        for (const QJsonValue &av : autoObj.value("allow_models").toArray()) {
+            const QString s = av.toString().trimmed();
+            if (!s.isEmpty())
+                cfg.autoConfig.allowedModels << s;
+        }
+        const bool defaultCascade = (cfg.autoConfig.profile == router::AutoProfile::FreeFirst
+                                     || cfg.autoConfig.profile == router::AutoProfile::Value
+                                     || cfg.autoConfig.profile == router::AutoProfile::BudgetGuard);
+        cfg.autoConfig.cascade = autoObj.value("cascade").toBool(defaultCascade);
+        cfg.autoConfig.cascadeMaxSteps = qBound(0, autoObj.value("cascade_max_steps").toInt(2), 5);
+        if (autoObj.contains("min_quality") && autoObj.value("min_quality").isDouble())
+            cfg.autoConfig.minQuality = qBound(0.0, autoObj.value("min_quality").toDouble(), 1.0);
+        const QString cat = autoObj.value("catalog_path").toString().trimmed();
+        if (!cat.isEmpty())
+            cfg.autoCatalogPath = QDir::cleanPath(QFileInfo(cat).isAbsolute() ? cat : (cfg.configDir + QLatin1Char('/') + cat));
+        if (cfg.autoEnabled) {
+            // Default all roles to Auto unless caller explicitly gave another strategy.
+            for (auto it = roles.begin(); it != roles.end(); ++it) {
+                if (!it.value().toObject().contains("assign"))
+                    cfg.roleStrategy.insert(it.key(), router::Strategy::Auto);
+            }
+            if (!cfg.roleOrder.contains(cfg.orchestratorRole) || !roles.value(cfg.orchestratorRole).toObject().contains("assign"))
+                cfg.roleStrategy.insert(cfg.orchestratorRole, router::Strategy::Auto);
+        }
+    }
 
     const QJsonObject ver = o.value("verify").toObject();
     if (!ver.isEmpty()) {

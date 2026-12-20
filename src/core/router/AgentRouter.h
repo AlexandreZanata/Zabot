@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../goals/GoalSpec.h"
+#include "ModelScoringEngine.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -12,8 +13,8 @@
 
 namespace zabot::router {
 
-// Selection strategies from docs/architecture/native-agents-and-rotation.md §7.
-enum class Strategy { Rotate, LeastLoaded, Fastest, Quota, Cost, Spread, Failover };
+// Selection strategies from docs/architecture/native-agents-and-rotation.md §7 + ADR-0017 Auto.
+enum class Strategy { Rotate, LeastLoaded, Fastest, Quota, Cost, Spread, Failover, Auto };
 
 QString strategyName(Strategy s);
 Strategy parseStrategy(const QString &text, Strategy fallback = Strategy::Rotate);
@@ -78,6 +79,12 @@ public:
     void setQuotaCooldownMs(qint64 ms) { m_quotaCooldownMs = qMax<qint64>(0, ms); }
     void setFailureCooldownMs(qint64 ms) { m_failureCooldownMs = qMax<qint64>(0, ms); }
 
+    // Benchmark-driven Auto routing (ADR-0017).
+    void setAutoConfig(const AutoConfig &cfg) { m_autoConfig = cfg; }
+    AutoConfig autoConfig() const { return m_autoConfig; }
+    ModelScoringEngine &scoringEngine() { return m_scoring; }
+    const ModelScoringEngine &scoringEngine() const { return m_scoring; }
+
     void setProfiles(const QList<ProfileEntry> &entries);
     void upsertProfile(const ProfileEntry &entry);
     void setRoleOrder(const QString &role, const QStringList &profileIds, Strategy strategy = Strategy::Rotate);
@@ -98,6 +105,12 @@ public:
 
     // Picks the best available profile id, or empty string if all candidates are cooling down / excluded.
     QString select(const SelectionRequest &req, qint64 nowMs = 0) const;
+    // Detailed selection with full score/prior/local/cost/savings receipt (ADR-0017).
+    RoutingDecision selectDetailed(const SelectionRequest &req, qint64 nowMs = 0) const;
+    // Picks the next strictly stronger model within the allowlist for economic cascade escalation.
+    RoutingDecision selectEscalation(const QString &role, const QString &currentProfileId,
+                                     const QSet<QString> &excludeProfiles = {},
+                                     qint64 nowMs = 0) const;
     qint64 earliestAvailabilityMs(const QString &role, qint64 nowMs = 0) const;
 
     // Health, quota, latency, warm state and concurrency updates.
@@ -126,6 +139,8 @@ private:
     qint64 m_circuitOpenMs = 60000;
     qint64 m_quotaCooldownMs = 1800000;
     qint64 m_failureCooldownMs = 120000;
+    AutoConfig m_autoConfig;
+    ModelScoringEngine m_scoring;
 };
 
 } // namespace zabot::router

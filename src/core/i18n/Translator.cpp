@@ -120,6 +120,28 @@ constexpr Entry kCatalog[] = {
       "Client output queue exceeded limit; reconnect from last seq." },
     { "daemon.rollback", "Falhas consecutivas de inicialização detectadas (%1); rollback sinalizado em update-rollback.json.",
       "Consecutive startup failures detected (%1); rollback flagged in update-rollback.json." },
+
+    // Benchmark catalog & Auto router (ADR-0017)
+    { "router.no_candidate", "Nenhum modelo elegível na allowlist para o papel %1.",
+      "No eligible model in allowlist for role %1." },
+    { "router.selected_reason", "Selecionado %1 (perfil %2, papel %3): Q_eff=%4, custo_eff=%5, economia est.=%6%.",
+      "Selected %1 (profile %2, role %3): Q_eff=%4, eff_cost=%5, est. savings=%6%." },
+    { "router.no_escalation", "Nenhum modelo mais forte elegível para escalonar %1 no papel %2.",
+      "No stronger eligible model available to escalate %1 for role %2." },
+    { "router.escalated_reason", "Escalonado de %1 (Q=%3) para %2 (Q=%4) após falha na verificação.",
+      "Escalated from %1 (Q=%3) to %2 (Q=%4) after verification failure." },
+    { "catalog.not_found", "Catálogo de modelos não encontrado: %1.",
+      "Model catalog not found: %1." },
+    { "catalog.model_not_found", "Modelo não encontrado no catálogo: %1.",
+      "Model not found in catalog: %1." },
+    { "catalog.synced", "Catálogo salvo em %1 (%2 modelo(s), %3 fonte(s)).",
+      "Catalog saved to %1 (%2 model(s), %3 source(s))." },
+    { "catalog.curl_missing", "Utilitário curl não encontrado para sincronização HTTP.",
+      "curl utility not found for HTTP sync." },
+    { "catalog.aa_key_missing", "Variável de ambiente %1 não definida para a API da Artificial Analysis.",
+      "Environment variable %1 is not set for the Artificial Analysis API." },
+    { "catalog.fetch_fail", "Falha ao baixar dados de %1: %2",
+      "Failed to fetch data from %1: %2" },
 };
 
 std::atomic<int> g_lang{ -1 };

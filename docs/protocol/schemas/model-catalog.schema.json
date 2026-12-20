@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zabot.dev/schemas/model-catalog.schema.json",
+  "title": "Zabot Model Benchmark Catalog",
+  "description": "Modular benchmark, speed, and pricing catalog used by ModelScoringEngine (ADR-0017).",
+  "type": "object",
+  "required": ["schema_version", "updated", "sources", "models"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "attribution"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["bundled_prior", "artificial_analysis_api", "external_snapshot", "local_override"]
+          },
+          "url": { "type": "string" },
+          "fetched_at": { "type": "string" },
+          "attribution": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "provider", "display_name", "benchmarks", "speed", "billing"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "provider": { "type": "string", "minLength": 1 },
+          "display_name": { "type": "string", "minLength": 1 },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "source_ids": { "type": "array", "items": { "type": "string" } },
+          "benchmarks": {
+            "type": "object",
+            "description": "Normalized 0.0-1.0 scores per evaluation dimension.",
+            "properties": {
+              "aa_intelligence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "aa_coding_agent": { "type": "number", "minimum": 0, "maximum": 1 },
+              "swe_bench_verified": { "type": "number", "minimum": 0, "maximum": 1 },
+              "swe_bench_pro": { "type": "number", "minimum": 0, "maximum": 1 },
+              "live_code_bench": { "type": "number", "minimum": 0, "maximum": 1 },
+              "terminal_bench": { "type": "number", "minimum": 0, "maximum": 1 },
+              "aider_polyglot": { "type": "number", "minimum": 0, "maximum": 1 },
+              "bfcl": { "type": "number", "minimum": 0, "maximum": 1 },
+              "reasoning": { "type": "number", "minimum": 0, "maximum": 1 }
+            },
+            "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "speed": {
+            "type": "object",
+            "properties": {
+              "output_tps": { "type": "number", "minimum": 0 },
+              "ttft_ms": { "type": "number", "minimum": 0 },
+              "verbosity_factor": { "type": "number", "minimum": 0.1 }
+            },
+            "additionalProperties": false
+          },
+          "billing": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+              "mode": { "type": "string", "enum": ["free", "subscription", "payg"] },
+              "input_per_1m_usd": { "type": "number", "minimum": 0 },
+              "output_per_1m_usd": { "type": "number", "minimum": 0 },
+              "cache_per_1m_usd": { "type": "number", "minimum": 0 },
+              "monthly_cost_usd": { "type": "number", "minimum": 0 },
+              "est_turns_per_window": { "type": "number", "minimum": 1 },
+              "relative_weight": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": false
+          },
+          "notes": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -249,6 +249,23 @@ constexpr Migration kMigrations[] = {
       "  delivered_at_us INTEGER"
       ");" },
 
+    { "telemetry", 2,
+      "CREATE TABLE IF NOT EXISTS te_model_outcomes ("
+      "  profile_id TEXT NOT NULL,"
+      "  agent_id TEXT NOT NULL DEFAULT '',"
+      "  model TEXT NOT NULL DEFAULT '',"
+      "  role TEXT NOT NULL,"
+      "  successes INTEGER NOT NULL DEFAULT 0,"
+      "  failures INTEGER NOT NULL DEFAULT 0,"
+      "  verify_pass INTEGER NOT NULL DEFAULT 0,"
+      "  verify_fail INTEGER NOT NULL DEFAULT 0,"
+      "  repair_turns INTEGER NOT NULL DEFAULT 0,"
+      "  total_duration_ms INTEGER NOT NULL DEFAULT 0,"
+      "  total_cost_micros INTEGER NOT NULL DEFAULT 0,"
+      "  updated_at_ms INTEGER NOT NULL,"
+      "  PRIMARY KEY (profile_id, role)"
+      ");" },
+
     { "workspaces", 1,
       "CREATE TABLE IF NOT EXISTS ws_workspaces ("
       "  workspace_id TEXT PRIMARY KEY,"

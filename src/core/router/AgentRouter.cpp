@@ -34,6 +34,7 @@ QString strategyName(Strategy s)
     case Strategy::Cost: return QStringLiteral("cost");
     case Strategy::Spread: return QStringLiteral("spread");
     case Strategy::Failover: return QStringLiteral("failover");
+    case Strategy::Auto: return QStringLiteral("auto");
     }
     return QStringLiteral("rotate");
 }
@@ -48,6 +49,7 @@ Strategy parseStrategy(const QString &text, Strategy fallback)
     if (t == QLatin1String("cost")) return Strategy::Cost;
     if (t == QLatin1String("spread")) return Strategy::Spread;
     if (t == QLatin1String("failover")) return Strategy::Failover;
+    if (t == QLatin1String("auto")) return Strategy::Auto;
     return fallback;
 }
 
@@ -217,9 +219,42 @@ double AgentRouter::score(const ProfileEntry &entry, const AgentStats &st, int r
     case Strategy::Rotate:
     case Strategy::Spread:
     case Strategy::Failover:
+    case Strategy::Auto:
         return double(rank) - (st.warm ? 0.01 : 0.0);
     }
     return double(rank);
+}
+
+RoutingDecision AgentRouter::selectDetailed(const SelectionRequest &req, qint64 nowMs) const
+{
+    const qint64 t = currentMs(nowMs);
+    QList<const ProfileEntry *> eligibleEntries;
+    for (const QString &id : orderedForRole(req.role)) {
+        const ProfileEntry *entry = profile(id);
+        if (entry && eligible(*entry, req, t))
+            eligibleEntries.append(entry);
+    }
+    return m_scoring.rankAndSelect(eligibleEntries, m_stats, req.role, m_autoConfig);
+}
+
+RoutingDecision AgentRouter::selectEscalation(const QString &role, const QString &currentProfileId,
+                                              const QSet<QString> &excludeProfiles, qint64 nowMs) const
+{
+    const qint64 t = currentMs(nowMs);
+    SelectionRequest req;
+    req.role = role;
+    req.excludeProfiles = excludeProfiles;
+    req.excludeProfiles.insert(currentProfileId);
+    req.strategy = Strategy::Auto;
+
+    QList<const ProfileEntry *> eligibleEntries;
+    for (const QString &id : orderedForRole(role)) {
+        const ProfileEntry *entry = profile(id);
+        if (entry && eligible(*entry, req, t))
+            eligibleEntries.append(entry);
+    }
+    return m_scoring.selectEscalation(eligibleEntries, m_stats, role, currentProfileId,
+                                      m_autoConfig, profile(currentProfileId));
 }
 
 QString AgentRouter::select(const SelectionRequest &req, qint64 nowMs) const
@@ -235,6 +270,11 @@ QString AgentRouter::select(const SelectionRequest &req, qint64 nowMs) const
             if (eligible(*pref, req, t))
                 return pref->profile.id;
         }
+    }
+
+    if (req.strategy == Strategy::Auto) {
+        const RoutingDecision dec = selectDetailed(req, t);
+        return dec.found ? dec.selectedProfile : QString();
     }
 
     const Strategy strat = req.strategy;

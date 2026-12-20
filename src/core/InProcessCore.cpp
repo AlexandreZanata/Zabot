@@ -2,7 +2,11 @@
 
 #include "goals/GoalControl.h"
 #include "i18n/Translator.h"
+#include "router/AgentRouter.h"
+#include "router/ModelCatalog.h"
+#include "router/ModelScoringEngine.h"
 #include "store/LegacyImporter.h"
+#include "store/ModelTelemetryStore.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -410,6 +414,34 @@ void InProcessCore::call(const QString &method, const QJsonObject &params, Callb
             return;
         }
         ok(eventToJson(rec));
+        return;
+    }
+
+    if (method == QLatin1String("router/catalog")) {
+        router::ModelCatalog cat;
+        const QString userCat = router::ModelCatalog::defaultUserCatalogPath();
+        const QString bundledCat = router::ModelCatalog::bundledCatalogPath();
+        if (!userCat.isEmpty() && QFileInfo::exists(userCat))
+            cat.loadFromFile(userCat);
+        else if (!bundledCat.isEmpty())
+            cat.loadFromFile(bundledCat);
+        ok(cat.toJson());
+        return;
+    }
+
+    if (method == QLatin1String("router/savings")) {
+        store::Database ro;
+        QString err;
+        if (!openReadDb(ro, &err)) {
+            fail(-32000, err);
+            return;
+        }
+        const auto s = store::ModelTelemetryStore::summarizeSavings(ro);
+        QJsonObject res;
+        res.insert(QStringLiteral("decisions"), s.decisions);
+        res.insert(QStringLiteral("escalations"), s.escalations);
+        res.insert(QStringLiteral("avg_savings_pct"), s.avgSavingsPct);
+        ok(res);
         return;
     }
 

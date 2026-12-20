@@ -2,6 +2,7 @@
 // single-agent ACP facade, and stdio MCP hub bridge.
 
 #include "AcpServer.h"
+#include "CatalogCommands.h"
 #include "EnterpriseCommands.h"
 #include "HubBridge.h"
 #include "core/i18n/Translator.h"
@@ -77,6 +78,8 @@ int usage(int code)
          "  zabotctl [--lang pt|en] policy check|rules|add|remove ...\n"
          "  zabotctl [--lang pt|en] secret backend|list|set|get|delete|migrate ...\n"
          "  zabotctl [--lang pt|en] sandbox-test\n"
+         "  zabotctl [--lang pt|en] catalog list|show|sync [--aa-url URL] [--merge-json FILE] [--out PATH]\n"
+         "  zabotctl [--lang pt|en] auto recommend|plan --config <orchestrator.json> [--profile P] [--allow M1,M2]\n"
          "\n"
          "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
          "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";
@@ -790,6 +793,15 @@ int main(int argc, char **argv)
         return usage(args.isEmpty() ? 1 : 0);
 
     const QString top = args.first();
+    if (top == QLatin1String("catalog") || top == QLatin1String("auto")) {
+        QStringList rest = args.mid(1);
+        const int code = (top == QLatin1String("catalog"))
+            ? zabot::ctl::runCatalogCommand(rest)
+            : zabot::ctl::runAutoCommand(rest);
+        out().flush();
+        err().flush();
+        return code;
+    }
     if (top == QLatin1String("daemon") || top == QLatin1String("audit") ||
         top == QLatin1String("backup") || top == QLatin1String("restore") ||
         top == QLatin1String("import-legacy") || top == QLatin1String("policy") ||

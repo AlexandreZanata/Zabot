@@ -48,8 +48,8 @@ binaries:
     role: core (orchestrator, ACP sessions, policies, audit, persistence)
     state: "exists (headless core-rpc v1 daemon under systemd --user, ADR-0016)"
   - name: zabotctl
-    role: CLI, backup/restore/import-legacy, audit, policy, secret, sandbox-test, ACP facade and stdio MCP hub bridge
-    state: "exists (goal ADR-0010; run/acp/hub-bridge ADR-0015; daemon/audit/backup/restore/import-legacy/policy/secret/sandbox-test ADR-0016)"
+    role: CLI, backup/restore/import-legacy, audit, policy, secret, sandbox-test, catalog/auto routing, ACP facade and stdio MCP hub bridge
+    state: "exists (ADR-0010, ADR-0015, ADR-0016, ADR-0017)"
   - name: zabot-sandbox
     role: per-task kernel-hardening wrapper (no_new_privs + Landlock + seccomp; chained inside bwrap)
     state: "exists (ADR-0016)"
@@ -119,6 +119,7 @@ decisions:
   ADR-0011: {title: "English documentation; product UI stays PT-BR", status: accepted}
   ADR-0015: {title: "Dynamic graph orchestrator and single-agent ACP facade brought forward from F1/F2", status: accepted}
   ADR-0016: {title: "Enterprise security, transactional SQLite store, zabotd daemon, lightweight client, and PT/EN runtime i18n", status: accepted}
+  ADR-0017: {title: "Benchmark-driven Auto model router and economic cascade", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.

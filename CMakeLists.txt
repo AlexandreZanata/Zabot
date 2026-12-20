@@ -40,6 +40,8 @@ qt_add_library(zabotgoals STATIC
     src/core/goals/RunStore.cpp
     src/core/goals/Sandbox.h
     src/core/goals/Sandbox.cpp
+    src/core/i18n/Translator.h
+    src/core/i18n/Translator.cpp
 )
 target_include_directories(zabotgoals PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotgoals PUBLIC Qt6::Core)
@@ -62,6 +64,10 @@ qt_add_library(zabotorch STATIC
     src/core/pool/AgentPool.cpp
     src/core/router/AgentRouter.h
     src/core/router/AgentRouter.cpp
+    src/core/router/ModelCatalog.h
+    src/core/router/ModelCatalog.cpp
+    src/core/router/ModelScoringEngine.h
+    src/core/router/ModelScoringEngine.cpp
     src/core/workspace/WorkspaceManager.h
     src/core/workspace/WorkspaceManager.cpp
 )
@@ -74,8 +80,6 @@ qt_add_library(zabotcore STATIC
     src/core/CoreApi.h
     src/core/InProcessCore.h
     src/core/InProcessCore.cpp
-    src/core/i18n/Translator.h
-    src/core/i18n/Translator.cpp
     src/core/secrets/SecretVault.h
     src/core/secrets/SecretVault.cpp
     src/core/store/Database.h
@@ -88,6 +92,8 @@ qt_add_library(zabotcore STATIC
     src/core/store/StoreWriter.cpp
     src/core/store/LegacyImporter.h
     src/core/store/LegacyImporter.cpp
+    src/core/store/ModelTelemetryStore.h
+    src/core/store/ModelTelemetryStore.cpp
     src/core/audit/AuditLog.h
     src/core/audit/AuditLog.cpp
     src/core/policy/PolicyEngine.h
@@ -106,7 +112,7 @@ qt_add_library(zabotcore STATIC
     src/daemon/RpcServer.cpp
 )
 target_include_directories(zabotcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(zabotcore PUBLIC zabotgoals Qt6::Core PkgConfig::SQLITE3)
+target_link_libraries(zabotcore PUBLIC zabotgoals zabotorch Qt6::Core PkgConfig::SQLITE3)
 if(SYSTEMD_FOUND)
     target_compile_definitions(zabotcore PUBLIC ZABOT_HAVE_SYSTEMD=1)
     target_link_libraries(zabotcore PUBLIC PkgConfig::SYSTEMD)
@@ -123,6 +129,8 @@ qt_add_executable(zabotctl
     src/tools/zabotctl/main.cpp
     src/tools/zabotctl/AcpServer.h
     src/tools/zabotctl/AcpServer.cpp
+    src/tools/zabotctl/CatalogCommands.h
+    src/tools/zabotctl/CatalogCommands.cpp
     src/tools/zabotctl/EnterpriseCommands.h
     src/tools/zabotctl/EnterpriseCommands.cpp
     src/tools/zabotctl/HubBridge.h
@@ -235,7 +243,7 @@ if(ZABOT_BUILD_TESTS)
     set_tests_properties(goals_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     qt_add_executable(tst_orchestrator tests/orchestrator/tst_orchestrator.cpp)
-    target_link_libraries(tst_orchestrator PRIVATE zabotorch zabotgoals Qt6::Test)
+    target_link_libraries(tst_orchestrator PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
     add_test(NAME orchestrator_unit COMMAND tst_orchestrator)
     set_tests_properties(orchestrator_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
@@ -243,6 +251,11 @@ if(ZABOT_BUILD_TESTS)
     target_link_libraries(tst_enterprise PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
     add_test(NAME enterprise_unit COMMAND tst_enterprise)
     set_tests_properties(enterprise_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    qt_add_executable(tst_autorouter tests/router/tst_autorouter.cpp)
+    target_link_libraries(tst_autorouter PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    add_test(NAME autorouter_unit COMMAND tst_autorouter)
+    set_tests_properties(autorouter_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
@@ -260,6 +273,10 @@ if(ZABOT_BUILD_TESTS)
                          --zabotd $<TARGET_FILE:zabotd>
                          --zabot-sandbox $<TARGET_FILE:zabot-sandbox>)
         set_tests_properties(enterprise_e2e PROPERTIES TIMEOUT 180)
+        add_test(NAME autorouter_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/router/test_auto_router_e2e.py
+                         --zabotctl $<TARGET_FILE:zabotctl>)
+        set_tests_properties(autorouter_e2e PROPERTIES TIMEOUT 180)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
         set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)
