@@ -1,4 +1,7 @@
 #include "Features.h"
+#include "policy/PolicyEngine.h"
+#include "store/Database.h"
+#include "store/Migrator.h"
 #include "Bots.h"
 #include "Chat.h"
 #include "AcpClient.h"
@@ -3403,8 +3406,47 @@ void ApprovalsViewModel::deny(const QString &id)
     }
 }
 
-void ApprovalsViewModel::reloadRules() { emit rulesChanged(); }
-void ApprovalsViewModel::removeRule(const QString &id) { Q_UNUSED(id); emit rulesChanged(); }
+void ApprovalsViewModel::reloadRules()
+{
+    zabot::policy::PolicyEngine engine;
+    engine.reload();
+    const QString dbPath = dataDir() + QStringLiteral("/zabot.db");
+    if (QFileInfo::exists(dbPath)) {
+        zabot::store::Database db;
+        if (db.open(dbPath, true))
+            engine.reloadFromDb(db);
+    }
+    QVariantList out;
+    for (const auto &r : engine.rules()) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), r.ruleId);
+        m.insert(QStringLiteral("layer"), zabot::policy::PolicyEngine::layerName(r.layer));
+        m.insert(QStringLiteral("effect"), zabot::policy::PolicyEngine::effectName(r.effect));
+        m.insert(QStringLiteral("action"), r.action);
+        m.insert(QStringLiteral("target"), r.target);
+        m.insert(QStringLiteral("scope"), r.scope);
+        out.append(m);
+    }
+    m_rules = std::move(out);
+    emit rulesChanged();
+}
+
+void ApprovalsViewModel::removeRule(const QString &id)
+{
+    zabot::policy::PolicyEngine engine;
+    const QString dbPath = dataDir() + QStringLiteral("/zabot.db");
+    QString err;
+    zabot::store::Database db;
+    if (db.open(dbPath, false)) {
+        zabot::store::Migrator::migrate(db, dataDir() + QStringLiteral("/backups"));
+        engine.reloadFromDb(db);
+        if (!engine.removeRule(id, &db, &err)) {
+            emit failed(err);
+            return;
+        }
+    }
+    reloadRules();
+}
 
 // ===========================================================================
 // RoomsViewModel

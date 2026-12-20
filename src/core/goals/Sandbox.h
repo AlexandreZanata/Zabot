@@ -18,6 +18,14 @@ struct SandboxPolicy {
     QStringList readable;   // mounted read-only (missing ones are ignored)
     QStringList masked;     // covered by an empty tmpfs (e.g. host daemon sockets)
     QString cwd;
+    // Optional kernel-hardening wrapper (zabot-sandbox), HTTP CONNECT proxy, and cgroup limits (ADR-0003).
+    QString zabotSandboxBin;
+    QString proxyUrl;
+    QString memoryMax;
+    int cpuWeight = 0;
+    int tasksMax = 0;
+    bool useSystemdScope = false;
+    QString scopeUnitName;
 };
 
 namespace sandbox {

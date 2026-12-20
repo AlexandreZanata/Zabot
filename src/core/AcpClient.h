@@ -44,6 +44,15 @@ public:
                              const QJsonObject &structuredContent, const QByteArray &imagePng);
     // Restricts fs/read_text_file and fs/write_text_file to these roots (empty = unrestricted).
     void setFsRoots(const QStringList &roots);
+    // Optional policy mediation callback invoked for fs.read / fs.write (INV-08).
+    using PolicyCheck = std::function<bool(const QString &action, const QString &target, QString *reason)>;
+    void setPolicyCheck(PolicyCheck check);
+    // Optional mediated ACP terminal/* handler. Setting this enables `clientCapabilities.terminal = true`.
+    using TerminalReply = std::function<void(bool ok, const QJsonObject &result, const QString &error)>;
+    using TerminalHandler = std::function<void(const QString &method, const QJsonObject &params, TerminalReply reply)>;
+    void setTerminalHandler(TerminalHandler handler);
+    // Optional secret redactor applied to stderr logs and emitted stderrText (INV-09).
+    void setRedactor(std::function<QByteArray(const QByteArray &)> redactor);
     // With a strict model, a requested model that the agent does not offer (or rejects) emits
     // configRejected and the session does not become ready, instead of falling back to the default model.
     void setStrictModel(bool strict) { m_strictModel = strict; }
@@ -128,6 +137,9 @@ private:
     QList<QPair<QString, QJsonValue>> m_configQueue;
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
     QStringList m_fsRoots;
+    PolicyCheck m_policyCheck;
+    TerminalHandler m_terminalHandler;
+    std::function<QByteArray(const QByteArray &)> m_redactor;
     bool m_strictModel = false;
     QString m_currentModel;
     QString m_modelConfigId;

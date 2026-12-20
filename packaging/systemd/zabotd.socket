@@ -1,0 +1,10 @@
+[Unit]
+Description=Zabot Orchestrator RPC Socket
+
+[Socket]
+ListenStream=%t/zabot-orq/core.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

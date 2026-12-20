@@ -148,9 +148,9 @@ DeliveryReceipt AgentBus::send(Envelope env)
         receipt.latencyUs = timer.nsecsElapsed() / 1000;
         return receipt;
     }
-    m_seenIds.insert(env.id);
+    rememberSeenId(env.id);
     if (!dedupeFull.isEmpty())
-        m_seenDedupe.insert(dedupeFull);
+        rememberSeenDedupe(dedupeFull);
 
     m_history.append(env);
     if (m_history.size() > 500)
@@ -209,6 +209,26 @@ void AgentBus::deliverNow(Recipient &r, const Envelope &env)
     const bool w = r.warm;
     if (h)
         h(env, w);
+}
+
+void AgentBus::rememberSeenId(const QString &id)
+{
+    m_seenIds.insert(id);
+    m_seenIdOrder.append(id);
+    while (m_seenIdOrder.size() > m_maxSeen) {
+        const QString old = m_seenIdOrder.takeFirst();
+        m_seenIds.remove(old);
+    }
+}
+
+void AgentBus::rememberSeenDedupe(const QString &key)
+{
+    m_seenDedupe.insert(key);
+    m_seenDedupeOrder.append(key);
+    while (m_seenDedupeOrder.size() > m_maxSeen) {
+        const QString old = m_seenDedupeOrder.takeFirst();
+        m_seenDedupe.remove(old);
+    }
 }
 
 int AgentBus::queueLength(const QString &address) const

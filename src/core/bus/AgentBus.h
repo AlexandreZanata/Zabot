@@ -90,11 +90,16 @@ private:
     };
 
     void deliverNow(Recipient &r, const Envelope &env);
+    void rememberSeenId(const QString &id);
+    void rememberSeenDedupe(const QString &key);
 
     QHash<QString, Recipient> m_recipients;
     QSet<QString> m_seenIds;
+    QList<QString> m_seenIdOrder;
     QSet<QString> m_seenDedupe;
+    QList<QString> m_seenDedupeOrder;
     QList<Envelope> m_history;
+    int m_maxSeen = 2000;
 };
 
 } // namespace zabot::bus

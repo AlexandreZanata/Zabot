@@ -2,7 +2,7 @@
 # Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
 # state: exists | partial | planned. Cited lines checked on 2026-12-18.
 version: 1
-updated: "2026-12-19"
+updated: "2026-12-20"
 
 processes:
   zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
@@ -24,23 +24,23 @@ modules:
   - id: store
     process: zabotd
     target: src/core/store/
-    state: planned
+    state: exists
     source:
-      - "src/core/Chat.cpp: withChatDb (l. 519), loadMessagesForTopic, persistMessageRow, loadTopicsFromDb"
-      - "src/core/Bots.cpp, src/core/Features.cpp: QSqlDatabase opened per call"
-    responsibility: StoreWriter (single writer), read connections, EventLog (ev_events + outbox), per-module migrations, BlobStore, backup
-    target_classes: [Database, StoreWriter, EventLog, Migrator, BlobStore, BackupService]
-    tables: [ev_events, ev_migrations, ev_blobs, ev_blob_refs]
-    phase: F0
-    adr: [ADR-0007]
+      - "src/core/store/{Database,Migrator,BlobStore,StoreWriter,LegacyImporter}.{h,cpp}"
+    responsibility: StoreWriter (single writer QThread, batching, SHA-256 event hash chain), read connections, ev_events + ev_outbox, per-module expand/contract migrations with online backup, FTS5 (me_fts), BlobStore fan-out/GC, backup/restore
+    target_classes: [Database, StoreWriter, Migrator, BlobStore, LegacyImporter]
+    tables: [ev_events, ev_outbox, ev_migrations, ev_blobs, ev_blob_refs, ev_audit_anchors, me_fts]
+    phase: "early (ADR-0016, zabotcore)"
+    adr: [ADR-0007, ADR-0016]
 
   - id: store-legacy
     process: helper
-    target: src/core/store/legacy/
-    state: planned
-    responsibility: zabotctl import-legacy (read-only access to zabot 0.6.x, INV-12)
-    phase: F0
-    adr: [ADR-0002]
+    target: src/core/store/LegacyImporter.h
+    state: exists
+    source: ["src/core/store/LegacyImporter.{h,cpp}"]
+    responsibility: zabotctl import-legacy (strictly SQLITE_OPEN_READONLY access to zabot 0.6.x, INV-12)
+    phase: "early (ADR-0016)"
+    adr: [ADR-0002, ADR-0016]
 
   - id: agents
     process: zabotd
@@ -61,12 +61,12 @@ modules:
     process: zabotd
     target: src/core/acp/
     state: exists
-    source: [src/core/AcpClient.h, src/core/AcpClient.cpp]
-    responsibility: "ACP v1 client, MCP-over-ACP, mediated terminal/* and fs/* (setFsRoots and the exited signal already exist)"
-    target_classes: [AcpClient, AcpSession, AgentLauncher, AcpTerminalHost, AcpFsGate]
+    source: [src/core/AcpClient.h, src/core/AcpClient.cpp, src/core/acp/AcpTerminalHost.h, src/core/acp/AcpTerminalHost.cpp]
+    responsibility: "ACP v1 client, MCP-over-ACP, policy-gated fs/*, mediated terminal/* inside zabot-sandbox (terminal=true when attached), stderr redaction"
+    target_classes: [AcpClient, AcpTerminalHost]
     tables: [ag_profiles, ex_transcript, ex_snapshots]
     events: [execution.session_opened, execution.session_closed, execution.turn_started, execution.turn_ended]
-    phase: "F0 (move), F1 (terminal/fs: today terminal=false in src/core/AcpClient.cpp:74)"
+    phase: "exists (ADR-0016)"
 
   - id: pool
     process: zabotd
@@ -170,35 +170,47 @@ modules:
   - id: policy
     process: zabotd
     target: src/core/policy/
-    state: partial
+    state: exists
     source:
-      - "src/core/Features.cpp: ApprovalsViewModel (l. 3374; stub rules in reloadRules, l. 3406)"
-      - "src/core/AppItems.cpp: AgentFoldersViewModel (agent-folders.json)"
-      - "bots/<id>.json: permissions"
-    responsibility: PolicyEngine, layered rules (managed > project > agent > session), approvals, MCP tool hash pinning
-    target_classes: [PolicyEngine, RuleStore, ManagedPolicy, ApprovalService, ToolPinning]
+      - "src/core/policy/PolicyEngine.{h,cpp}"
+      - "src/core/Features.cpp: ApprovalsViewModel wired to PolicyEngine"
+    responsibility: PolicyEngine, layered TOML rules (managed with [locks] > project > agent > session), default ask gates for git.push/pr.merge, approvals, MCP tool hash pinning
+    target_classes: [PolicyEngine]
     tables: [po_rules, po_approvals, po_tool_definitions]
     events: [policy.*]
     qml_contracts: [Approvals, AgentFolders]
-    phase: F1
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0003, ADR-0016]
 
   - id: sandbox
     process: zabotd
     target: src/core/sandbox/
-    state: planned
-    responsibility: sandbox profiles, launch through zabot-sandbox, systemd scopes (StartTransientUnit), network proxy
-    target_classes: [SandboxProfile, SandboxLauncher, SystemdScope, NetProxy]
-    phase: "F1 (Landlock + scope), F2 (bwrap + proxy)"
-    adr: [ADR-0003]
+    state: exists
+    source: ["src/core/sandbox/{NetProxy,SystemdScope}.{h,cpp}", "src/core/goals/Sandbox.{h,cpp}"]
+    responsibility: sandbox profiles, bwrap + zabot-sandbox chaining, systemd --user scopes (cgroups v2 limits + tree kill), fail-closed HTTP CONNECT allowlist proxy
+    target_classes: [NetProxy, SystemdScope]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0003, ADR-0016]
 
   - id: secrets
     process: zabotd
     target: src/core/secrets/
-    state: planned
-    source: ["src/core/Features.cpp: connectors/secrets.json (0600, plain text)"]
-    responsibility: SecretVault (libsecret, systemd-creds, file with explicit opt-in), just-in-time injection, redaction
-    target_classes: [SecretVault, LibsecretBackend, SystemdCredsBackend, Redactor]
-    phase: F2
+    state: exists
+    source: ["src/core/secrets/SecretVault.{h,cpp}"]
+    responsibility: SecretVault (secret-tool, systemd-creds, explicit opt-in 0600 file), migrateLegacyJson with secureDelete, Redactor
+    target_classes: [SecretVault, Redactor]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0003, ADR-0016]
+
+  - id: i18n
+    process: common
+    target: src/core/i18n/
+    state: exists
+    source: ["src/core/i18n/Translator.{h,cpp}"]
+    responsibility: thread-safe runtime PT-BR (default) / EN message catalog (ZABOT_LANG, LC_ALL/LANG, --lang, core/set_lang)
+    target_classes: [Translator]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0016]
 
   - id: connectors
     process: zabotd
@@ -300,9 +312,12 @@ modules:
   - id: audit
     process: zabotd
     target: src/core/audit/
-    state: planned
-    responsibility: hash chain in ev_events, verification, exporters (JSONL, journald, OTLP)
-    phase: F2
+    state: exists
+    source: ["src/core/audit/AuditLog.{h,cpp}"]
+    responsibility: SHA-256 hash chain verification in ev_events, retention/purge with anchors, exporters (JSONL, journald, OTLP JSON)
+    target_classes: [AuditLog]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0016]
 
   - id: telemetry
     process: zabotd
@@ -315,25 +330,33 @@ modules:
   - id: core-api
     process: zabotd
     target: src/core/CoreApi.h
-    state: planned
-    responsibility: asynchronous interface (commands + events with seq); InProcessCore
-    phase: F0
-    adr: [ADR-0001]
+    state: exists
+    source: ["src/core/CoreApi.h", "src/core/InProcessCore.{h,cpp}"]
+    responsibility: asynchronous core-rpc v1 interface (commands + events with seq); InProcessCore
+    target_classes: [CoreApi, InProcessCore]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0001, ADR-0016]
 
   - id: daemon
     process: zabotd
     target: src/daemon/
-    state: planned
-    responsibility: zabotd main, RpcServer (core.sock), subscriptions, sd_notify/watchdog, D-Bus (Notifications, login1)
-    phase: F2
-    adr: [ADR-0001, ADR-0006]
+    state: exists
+    source: ["src/daemon/RpcServer.{h,cpp}", "src/daemon/main.cpp", "packaging/systemd/"]
+    responsibility: zabotd main, RpcServer (core.sock 0600/0700, SO_PEERCRED, flock, 8 MiB cap, 33 ms coalescing), sd_notify/watchdog, drain, update-rollback.json
+    target_classes: [RpcServer]
+    events: [daemon.*]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0001, ADR-0006, ADR-0016]
 
   - id: client
     process: ui
     target: src/client/
-    state: planned
-    responsibility: RpcConnection, RemoteCore, ClientStore (read cache fed by snapshot + events)
-    phase: "F0 (ClientStore with InProcessCore), F2 (RemoteCore)"
+    state: exists
+    source: ["src/client/{ClientStore,RemoteCore}.{h,cpp}"]
+    responsibility: non-blocking RemoteCore (AF_UNIX + QSocketNotifier + seq reconnect) and bounded-ring ClientStore (zero SQLite, flat RSS)
+    target_classes: [RemoteCore, ClientStore]
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0016]
 
   - id: ui-viewmodels
     process: ui
@@ -362,13 +385,14 @@ modules:
   - id: zabotctl
     process: helper
     target: src/tools/zabotctl/
-    state: partial
+    state: exists
     source:
-      - "src/tools/zabotctl/main.cpp: goal, run, acp, hub-bridge subcommands"
+      - "src/tools/zabotctl/main.cpp: goal, run, acp, hub-bridge, daemon, audit, backup, restore, import-legacy, policy, secret, sandbox-test"
       - "src/tools/zabotctl/AcpServer.*: single-agent ACP v1 facade over OrchestratorEngine"
+      - "src/tools/zabotctl/EnterpriseCommands.*: enterprise store, audit, policy, secret, sandbox, and daemon CLI commands"
       - "src/tools/zabotctl/HubBridge.*: stdio MCP bridge to hub.sock"
-    responsibility: CLI (continuous goals, dynamic orchestrator runs, logs, backup, import-legacy, audit verify), ACP bridge for editors, stdio MCP hub bridge
-    phase: "early (goal ADR-0010; run/acp/hub-bridge ADR-0015), F0 (import-legacy), F2 (the rest)"
+    responsibility: CLI (continuous goals, dynamic orchestrator runs, daemon, audit, backup/restore, import-legacy, policy, secret, sandbox-test), ACP bridge for editors, stdio MCP hub bridge
+    phase: "exists (ADR-0010, ADR-0015, ADR-0016)"
 
   - id: goals
     process: zabotd
@@ -394,10 +418,11 @@ modules:
   - id: zabot-sandbox
     process: helper
     target: src/tools/zabot-sandbox/
-    state: planned
-    responsibility: applies Landlock, seccomp, no_new_privs and (F2) bwrap namespaces; execve of the agent
-    phase: F1
-    adr: [ADR-0003]
+    state: exists
+    source: ["src/tools/zabot-sandbox/main.cpp"]
+    responsibility: applies no_new_privs, Landlock (runtime ABI detection), BPF seccomp filter, and --proxy env before execvp; --self-test JSON report
+    phase: "exists (ADR-0016)"
+    adr: [ADR-0003, ADR-0016]
 
   - id: zabot-hub-bridge
     process: helper

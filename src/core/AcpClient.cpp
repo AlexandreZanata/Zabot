@@ -71,7 +71,7 @@ void AcpClient::start(const QString &program, const QStringList &args, const QSt
     fs.insert("readTextFile", true);
     fs.insert("writeTextFile", true);
     caps.insert("fs", fs);
-    caps.insert("terminal", false);
+    caps.insert("terminal", bool(m_terminalHandler));
     QJsonObject info;
     info.insert("name", "zabot");
     info.insert("title", "zabot");
@@ -337,6 +337,21 @@ void AcpClient::setMcpServerFactory(std::function<QJsonArray(const QJsonObject &
     m_mcpServerFactory = std::move(factory);
 }
 
+void AcpClient::setPolicyCheck(PolicyCheck check)
+{
+    m_policyCheck = std::move(check);
+}
+
+void AcpClient::setTerminalHandler(TerminalHandler handler)
+{
+    m_terminalHandler = std::move(handler);
+}
+
+void AcpClient::setRedactor(std::function<QByteArray(const QByteArray &)> redactor)
+{
+    m_redactor = std::move(redactor);
+}
+
 void AcpClient::setFsRoots(const QStringList &roots)
 {
     m_fsRoots.clear();
@@ -568,7 +583,8 @@ void AcpClient::onStderr()
     m_errBuf += m_proc.readAllStandardError();
     int nl;
     while ((nl = m_errBuf.indexOf('\n')) >= 0) {
-        const QByteArray line = m_errBuf.left(nl);
+        const QByteArray rawLine = m_errBuf.left(nl);
+        const QByteArray line = m_redactor ? m_redactor(rawLine) : rawLine;
         m_errBuf.remove(0, nl + 1);
         if (!m_logPath.isEmpty()) {
             QFile f(m_logPath);
@@ -635,6 +651,13 @@ void AcpClient::handleRequest(const QJsonObject &msg)
             sendError(id, -32603, QStringLiteral("Acesso negado fora do diretório de trabalho: %1").arg(path));
             return;
         }
+        if (m_policyCheck) {
+            QString reason;
+            if (!m_policyCheck(QStringLiteral("fs.read"), path, &reason)) {
+                sendError(id, -32003, reason.isEmpty() ? QStringLiteral("Leitura negada pela política: %1").arg(path) : reason);
+                return;
+            }
+        }
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) {
             sendError(id, -32603, QStringLiteral("Não foi possível ler o arquivo: %1").arg(path));
@@ -658,6 +681,13 @@ void AcpClient::handleRequest(const QJsonObject &msg)
             sendError(id, -32603, QStringLiteral("Escrita negada fora do diretório de trabalho: %1").arg(path));
             return;
         }
+        if (m_policyCheck) {
+            QString reason;
+            if (!m_policyCheck(QStringLiteral("fs.write"), path, &reason)) {
+                sendError(id, -32003, reason.isEmpty() ? QStringLiteral("Escrita negada pela política: %1").arg(path) : reason);
+                return;
+            }
+        }
         const QString content = params.value("content").toString();
         QDir().mkpath(QFileInfo(path).absolutePath());
         QFile f(path);
@@ -668,6 +698,15 @@ void AcpClient::handleRequest(const QJsonObject &msg)
         f.write(content.toUtf8());
         f.close();
         sendResult(id, QJsonObject());
+        return;
+    }
+    if (method.startsWith(QLatin1String("terminal/")) && m_terminalHandler) {
+        m_terminalHandler(method, params, [this, id](bool ok, const QJsonObject &res, const QString &err) {
+            if (ok)
+                sendResult(id, res);
+            else
+                sendError(id, -32003, err);
+        });
         return;
     }
     sendError(id, -32601, QStringLiteral("Método não suportado: %1").arg(method));

@@ -1,0 +1,22 @@
+[Unit]
+Description=Zabot Headless Orchestrator Daemon
+Requires=zabotd.socket
+After=zabotd.socket
+PartOf=zabot.slice
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/zabotd --data-dir %h/.local/share/zabot-orq
+Restart=on-failure
+RestartSec=2
+WatchdogSec=30
+TimeoutStopSec=20
+Slice=zabot.slice
+MemoryHigh=2G
+MemoryMax=4G
+TasksMax=512
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

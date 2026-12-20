@@ -15,6 +15,9 @@ if(ZABOT_BUILD_APP)
 else()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
 endif()
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
 qt_standard_project_setup(REQUIRES 6.5)
 
 # Continuous-goal engine (ADR-0010): QtCore only, no UI.
@@ -65,18 +68,71 @@ qt_add_library(zabotorch STATIC
 target_include_directories(zabotorch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotorch PUBLIC zabotgoals Qt6::Core)
 
+# Enterprise foundation library (ADR-0016): i18n, secrets, SQLite store, audit, policy, sandbox helpers,
+# ACP mediation, CoreApi, lightweight client, and daemon RPC server. QtCore + sqlite3 (+ optional libsystemd).
+qt_add_library(zabotcore STATIC
+    src/core/CoreApi.h
+    src/core/InProcessCore.h
+    src/core/InProcessCore.cpp
+    src/core/i18n/Translator.h
+    src/core/i18n/Translator.cpp
+    src/core/secrets/SecretVault.h
+    src/core/secrets/SecretVault.cpp
+    src/core/store/Database.h
+    src/core/store/Database.cpp
+    src/core/store/Migrator.h
+    src/core/store/Migrator.cpp
+    src/core/store/BlobStore.h
+    src/core/store/BlobStore.cpp
+    src/core/store/StoreWriter.h
+    src/core/store/StoreWriter.cpp
+    src/core/store/LegacyImporter.h
+    src/core/store/LegacyImporter.cpp
+    src/core/audit/AuditLog.h
+    src/core/audit/AuditLog.cpp
+    src/core/policy/PolicyEngine.h
+    src/core/policy/PolicyEngine.cpp
+    src/core/sandbox/NetProxy.h
+    src/core/sandbox/NetProxy.cpp
+    src/core/sandbox/SystemdScope.h
+    src/core/sandbox/SystemdScope.cpp
+    src/core/acp/AcpTerminalHost.h
+    src/core/acp/AcpTerminalHost.cpp
+    src/client/ClientStore.h
+    src/client/ClientStore.cpp
+    src/client/RemoteCore.h
+    src/client/RemoteCore.cpp
+    src/daemon/RpcServer.h
+    src/daemon/RpcServer.cpp
+)
+target_include_directories(zabotcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(zabotcore PUBLIC zabotgoals Qt6::Core PkgConfig::SQLITE3)
+if(SYSTEMD_FOUND)
+    target_compile_definitions(zabotcore PUBLIC ZABOT_HAVE_SYSTEMD=1)
+    target_link_libraries(zabotcore PUBLIC PkgConfig::SYSTEMD)
+endif()
+
+add_executable(zabot-sandbox src/tools/zabot-sandbox/main.cpp)
+install(TARGETS zabot-sandbox RUNTIME DESTINATION bin)
+
+qt_add_executable(zabotd src/daemon/main.cpp)
+target_link_libraries(zabotd PRIVATE zabotcore zabotorch zabotgoals Qt6::Core)
+install(TARGETS zabotd RUNTIME DESTINATION bin)
+
 qt_add_executable(zabotctl
     src/tools/zabotctl/main.cpp
     src/tools/zabotctl/AcpServer.h
     src/tools/zabotctl/AcpServer.cpp
+    src/tools/zabotctl/EnterpriseCommands.h
+    src/tools/zabotctl/EnterpriseCommands.cpp
     src/tools/zabotctl/HubBridge.h
     src/tools/zabotctl/HubBridge.cpp
 )
-target_link_libraries(zabotctl PRIVATE zabotorch zabotgoals)
+target_link_libraries(zabotctl PRIVATE zabotcore zabotorch zabotgoals)
 install(TARGETS zabotctl RUNTIME DESTINATION bin)
 
-# Strict warnings only for the code that is clean today (goal engine, orchestrator and tools); the monolith and
-# AcpClient.cpp are not covered. Set per source file so moc output and other sources keep the defaults.
+# Strict warnings only for the code that is clean today (goal engine, orchestrator, enterprise core, daemon, client and tools);
+# the monolith and AcpClient.cpp are not covered. Set per source file so moc output and other sources keep the defaults.
 if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     file(GLOB ZABOT_STRICT_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/goals/*.cpp
@@ -86,6 +142,16 @@ if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/pool/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/router/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/workspace/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/i18n/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/secrets/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/store/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/audit/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/policy/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/sandbox/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/acp/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/InProcessCore.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/client/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*/*.cpp)
     set_source_files_properties(${ZABOT_STRICT_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror")
@@ -142,6 +208,7 @@ qt_add_resources(zabot "zabot_assets"
 )
 
 target_link_libraries(zabot PRIVATE
+    zabotcore
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -172,6 +239,11 @@ if(ZABOT_BUILD_TESTS)
     add_test(NAME orchestrator_unit COMMAND tst_orchestrator)
     set_tests_properties(orchestrator_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    qt_add_executable(tst_enterprise tests/enterprise/tst_enterprise.cpp)
+    target_link_libraries(tst_enterprise PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    add_test(NAME enterprise_unit COMMAND tst_enterprise)
+    set_tests_properties(enterprise_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME goals_e2e
@@ -182,6 +254,12 @@ if(ZABOT_BUILD_TESTS)
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_orchestrator_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(orchestrator_e2e PROPERTIES TIMEOUT 300)
+        add_test(NAME enterprise_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/enterprise/test_sandbox_and_daemon_e2e.py
+                         --zabotctl $<TARGET_FILE:zabotctl>
+                         --zabotd $<TARGET_FILE:zabotd>
+                         --zabot-sandbox $<TARGET_FILE:zabot-sandbox>)
+        set_tests_properties(enterprise_e2e PROPERTIES TIMEOUT 180)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
         set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)

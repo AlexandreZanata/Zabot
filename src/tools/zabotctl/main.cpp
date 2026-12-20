@@ -2,7 +2,9 @@
 // single-agent ACP facade, and stdio MCP hub bridge.
 
 #include "AcpServer.h"
+#include "EnterpriseCommands.h"
 #include "HubBridge.h"
+#include "core/i18n/Translator.h"
 #include "core/goals/GoalControl.h"
 #include "core/goals/GoalEngine.h"
 #include "core/goals/GoalSpec.h"
@@ -68,6 +70,13 @@ int usage(int code)
          "\n"
          "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
          "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
+         "  zabotctl [--lang pt|en] daemon ping|status|drain|stop [--socket PATH] [--json]\n"
+         "  zabotctl [--lang pt|en] audit verify|export|purge [--format jsonl|otlp|journald] [--out PATH] [--days N] [--json]\n"
+         "  zabotctl [--lang pt|en] backup <dest.db> | restore <backup.db> [--dest PATH]\n"
+         "  zabotctl [--lang pt|en] import-legacy <legacy_dir> [--json]\n"
+         "  zabotctl [--lang pt|en] policy check|rules|add|remove ...\n"
+         "  zabotctl [--lang pt|en] secret backend|list|set|get|delete|migrate ...\n"
+         "  zabotctl [--lang pt|en] sandbox-test\n"
          "\n"
          "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
          "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";
@@ -770,10 +779,35 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("zabotctl"));
     QStringList args = QCoreApplication::arguments().mid(1);
+    zabot::i18n::Translator::setLanguage(zabot::i18n::Translator::detectFromEnvironment());
+    const QString langOpt = optionValue(args, QStringLiteral("--lang"));
+    if (!langOpt.isEmpty() && !zabot::i18n::Translator::setLanguageCode(langOpt)) {
+        err() << zabot::i18n::tr("cli.invalid_lang", { langOpt }) << "\n";
+        err().flush();
+        return 2;
+    }
     if (args.isEmpty() || args.first() == QLatin1String("-h") || args.first() == QLatin1String("--help"))
         return usage(args.isEmpty() ? 1 : 0);
 
     const QString top = args.first();
+    if (top == QLatin1String("daemon") || top == QLatin1String("audit") ||
+        top == QLatin1String("backup") || top == QLatin1String("restore") ||
+        top == QLatin1String("import-legacy") || top == QLatin1String("policy") ||
+        top == QLatin1String("secret") || top == QLatin1String("sandbox-test")) {
+        QStringList rest = args.mid(1);
+        int code = 1;
+        if (top == QLatin1String("daemon")) code = zabot::ctl::runDaemonCommand(rest);
+        else if (top == QLatin1String("audit")) code = zabot::ctl::runAuditCommand(rest);
+        else if (top == QLatin1String("backup")) code = zabot::ctl::runBackupCommand(rest);
+        else if (top == QLatin1String("restore")) code = zabot::ctl::runRestoreCommand(rest);
+        else if (top == QLatin1String("import-legacy")) code = zabot::ctl::runImportLegacyCommand(rest);
+        else if (top == QLatin1String("policy")) code = zabot::ctl::runPolicyCommand(rest);
+        else if (top == QLatin1String("secret")) code = zabot::ctl::runSecretCommand(rest);
+        else if (top == QLatin1String("sandbox-test")) code = zabot::ctl::runSandboxTestCommand(rest);
+        out().flush();
+        err().flush();
+        return code;
+    }
     if (top == QLatin1String("hub-bridge")) {
         QStringList rest = args.mid(1);
         const QString sock = optionValue(rest, QStringLiteral("--socket"));

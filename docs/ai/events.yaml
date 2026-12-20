@@ -2,7 +2,7 @@
 # Durable: written to ev_events in the same transaction as the projections; delivered to clients after the commit.
 # Ephemeral: only in the core-rpc live stream, never persisted.
 version: 1
-updated: "2026-12-19"
+updated: "2026-12-20"
 
 convention:
   type: "<module>.<past_tense_action> (snake_case, in English)"
@@ -82,9 +82,15 @@ durable:
   - {type: scm.check_passed, source: new, stream: run, payload: [pr_id, name], projects: [scm_checks], phase: F2}
   - {type: scm.review_comment, source: new, stream: run, payload: [pr_id, author, path, line, body_ref], projects: [], phase: F2}
 
-  # --- updates ---
+  # --- updates & daemon ---
   - {type: updates.drain_started, source: new, stream: system, payload: [from_version, to_version], projects: [], phase: F2}
   - {type: updates.restarted, source: new, stream: system, payload: [version, epoch], projects: [], phase: F2}
+  - {type: store.legacy_imported, source: new, stream: system, payload: [topics, messages, runs, blobs, skipped], projects: [bt_topics, bt_chat, bt_runs], phase: early}
+  - {type: daemon.started, source: new, stream: daemon, payload: [socket, lang], projects: [], phase: early}
+  - {type: daemon.stopped, source: new, stream: daemon, payload: [], projects: [], phase: early}
+  - {type: daemon.draining, source: new, stream: daemon, payload: [], projects: [], phase: early}
+  - {type: daemon.resumed, source: new, stream: daemon, payload: [], projects: [], phase: early}
+  - {type: daemon.rollback_recommended, source: new, stream: daemon, payload: [consecutive_failures], projects: [], phase: early}
 
   # --- goals (continuous goal, ADR-0010) ---
   # Currently written to <data>/goals/<run_id>/journal.jsonl (same base fields); imported into ev_events by the F0 store.

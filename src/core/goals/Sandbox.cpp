@@ -142,26 +142,33 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
         a << QStringLiteral("--tmpfs") << home();
 
     const QString prog = resolveProgram(*program, env);
+    QStringList llRoPaths;
+    auto addRoTracked = [&](const QString &path) {
+        addRo(a, path);
+        llRoPaths << path;
+    };
     if (p.hideHome) {
         for (const QString &candidate : { prog, QFileInfo(prog).canonicalFilePath() }) {
             const QString top = topUnderHome(candidate);
             if (!top.isEmpty())
-                addRo(a, top);
+                addRoTracked(top);
         }
         if (p.toolchains) {
             for (const QString &t : toolchainDirs())
-                addRo(a, expandHome(t));
+                addRoTracked(expandHome(t));
             // PATH directories inside home (installers that put binaries in ~/.something/bin).
             const QStringList path = env.value(QStringLiteral("PATH")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
             for (const QString &d : path) {
                 const QString top = topUnderHome(QDir::cleanPath(d));
                 if (!top.isEmpty())
-                    addRo(a, top);
+                    addRoTracked(top);
             }
         }
+        if (!p.zabotSandboxBin.isEmpty() && underHome(p.zabotSandboxBin))
+            addRoTracked(p.zabotSandboxBin);
     }
     for (const QString &r : p.readable)
-        addRo(a, expandHome(r));
+        addRoTracked(expandHome(r));
     for (const QString &w : p.writable) {
         const QString path = expandHome(w);
         a << QStringLiteral("--bind-try") << path << path;
@@ -175,7 +182,32 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
         a << QStringLiteral("--unsetenv") << v;
     if (!p.cwd.isEmpty())
         a << QStringLiteral("--chdir") << p.cwd;
-    a << QStringLiteral("--") << prog;
+    a << QStringLiteral("--");
+    if (!p.zabotSandboxBin.isEmpty() && QFileInfo::exists(p.zabotSandboxBin)) {
+        a << p.zabotSandboxBin;
+        a << QStringLiteral("--ro") << QStringLiteral("/usr")
+          << QStringLiteral("--ro") << QStringLiteral("/lib")
+          << QStringLiteral("--ro") << QStringLiteral("/lib64")
+          << QStringLiteral("--ro") << QStringLiteral("/bin")
+          << QStringLiteral("--ro") << QStringLiteral("/sbin")
+          << QStringLiteral("--ro") << QStringLiteral("/etc")
+          << QStringLiteral("--ro") << QStringLiteral("/proc")
+          << QStringLiteral("--ro") << QStringLiteral("/dev")
+          << QStringLiteral("--rw") << QStringLiteral("/tmp")
+          << QStringLiteral("--rw") << QStringLiteral("/var/tmp");
+        for (const QString &r : llRoPaths)
+            a << QStringLiteral("--ro") << r;
+        for (const QString &w : p.writable)
+            a << QStringLiteral("--rw") << expandHome(w);
+        if (!p.cwd.isEmpty())
+            a << QStringLiteral("--rw") << p.cwd;
+        if (!p.network)
+            a << QStringLiteral("--no-net");
+        if (!p.proxyUrl.isEmpty())
+            a << QStringLiteral("--proxy") << p.proxyUrl;
+        a << QStringLiteral("--");
+    }
+    a << prog;
     a += *args;
     *program = bwrapPath();
     *args = a;

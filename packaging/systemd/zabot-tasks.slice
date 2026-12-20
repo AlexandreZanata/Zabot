@@ -1,0 +1,8 @@
+[Unit]
+Description=Zabot Isolated Agent Tasks Slice
+
+[Slice]
+MemoryHigh=8G
+MemoryMax=12G
+CPUWeight=80
+TasksMax=2048

@@ -19,5 +19,6 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0013](0013-paired-goal-measurement.md) | Paired measurement in the continuous-goal engine: candidate and reference on the same random inputs (opt-in) | accepted | 2026-12-19 |
 | [0014](0014-verify-repair-turn.md) | Repair turn for a candidate that improves the metric but fails verification (opt-in; amends ADR-0010, item 3) | accepted | 2026-12-19 |
 | [0015](0015-dynamic-graph-orchestrator-and-acp-facade.md) | Dynamic graph orchestrator and single-agent ACP facade brought forward from F1/F2 | accepted | 2026-12-20 |
+| [0016](0016-enterprise-security-store-daemon-and-i18n.md) | Enterprise security, transactional SQLite store, zabotd daemon, and PT/EN i18n | accepted | 2026-12-20 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.

@@ -1,0 +1,8 @@
+[Unit]
+Description=Zabot Core Slice
+
+[Slice]
+MemoryHigh=4G
+MemoryMax=6G
+CPUWeight=100
+TasksMax=1024

@@ -7,7 +7,7 @@ product:
   name: Zabot
   description: Enterprise programming orchestrator for developers, native to Linux.
   repository: AlexandreZanata/Zabot
-  ui_language: pt-BR
+  ui_language: "pt-BR (default) / en (runtime i18n, ADR-0016)"
   docs_language: en
   code_language: en
 
@@ -45,14 +45,14 @@ binaries:
     role: Qt Quick UI (a monolith today; thin client as the target)
     state: exists
   - name: zabotd
-    role: core (orchestrator, ACP sessions, policies, persistence)
-    state: "planned: F2 (as the libzabotcore library since F0)"
+    role: core (orchestrator, ACP sessions, policies, audit, persistence)
+    state: "exists (headless core-rpc v1 daemon under systemd --user, ADR-0016)"
   - name: zabotctl
-    role: CLI, backup/import, ACP facade (single-agent graph orchestrator) and stdio MCP hub bridge
-    state: "partial: goal (ADR-0010), run/acp/hub-bridge (ADR-0015) exist; import-legacy in F0; the rest in F2"
+    role: CLI, backup/restore/import-legacy, audit, policy, secret, sandbox-test, ACP facade and stdio MCP hub bridge
+    state: "exists (goal ADR-0010; run/acp/hub-bridge ADR-0015; daemon/audit/backup/restore/import-legacy/policy/secret/sandbox-test ADR-0016)"
   - name: zabot-sandbox
-    role: per-task sandbox (bwrap + Landlock + seccomp + no_new_privs)
-    state: "planned: F1"
+    role: per-task kernel-hardening wrapper (no_new_privs + Landlock + seccomp; chained inside bwrap)
+    state: "exists (ADR-0016)"
   - name: zabot-hub-bridge
     role: stdio MCP server that forwards to hub.sock (fallback for MCP-over-ACP)
     state: "planned: F1"
@@ -70,7 +70,7 @@ stack:
   qt_modules: [Core, Gui, Qml, Quick, QuickControls2, Svg, Sql, Network, WebEngineQuick, PdfQuick]
   cxx: 17
   cmake_minimum: "3.21"
-  sqlite: "today via QtSql; target is our own SQLite with FTS5 (ADR-0007)"
+  sqlite: "own SQLite C API (StoreWriter + FTS5 + SHA-256 chain + per-module migrations) in zabotcore (ADR-0007, ADR-0016)"
   protocols:
     agents: ACP v1 (JSON-RPC 2.0 NDJSON over stdio)
     tools: MCP (MCP-over-ACP preferred; zabot-hub-bridge as fallback)
@@ -118,6 +118,7 @@ decisions:
   ADR-0010: {title: "Continuous goal — autonomous loop driven by an instructions file", status: accepted}
   ADR-0011: {title: "English documentation; product UI stays PT-BR", status: accepted}
   ADR-0015: {title: "Dynamic graph orchestrator and single-agent ACP facade brought forward from F1/F2", status: accepted}
+  ADR-0016: {title: "Enterprise security, transactional SQLite store, zabotd daemon, lightweight client, and PT/EN runtime i18n", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.
@@ -132,7 +133,7 @@ invariants:
   INV-10: Agent↔agent path with no polling and no spawn when a warm agent is available.
   INV-11: Schema changes only through per-module migrations (expand/contract) with a backup; N-1 reads the database.
   INV-12: zabot 0.6.x data is read-only.
-  INV-13: The product UI and user-facing messages (app, CLI and engine output) are in PT-BR. Documentation, code identifiers, code comments, commit messages, events and tables are in English (ADR-0011).
+  INV-13: User-facing messages support PT-BR (default) and EN runtime i18n (ADR-0016). Documentation, code identifiers, code comments, commit messages, events and tables are in English (ADR-0011).
   INV-14: Docs and catalogs change in the same PR as the behavior.
   INV-15: Tests use a temporary ZABOT_DATA_DIR; no secrets or personal data in fixtures.
 
