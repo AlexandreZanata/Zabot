@@ -1,0 +1,313 @@
+#include "OrchestratorStore.h"
+
+#include "../goals/RunStore.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QUuid>
+
+#include <algorithm>
+
+namespace zabot::orchestrator {
+
+namespace {
+
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+
+} // namespace
+
+QString runsRoot()
+{
+    const QString root = goals::dataRoot();
+    return root.isEmpty() ? QString() : (root + QStringLiteral("/runs"));
+}
+
+QJsonObject BoardEntry::toJson() const
+{
+    return QJsonObject{
+        { "key", key },
+        { "text", text },
+        { "version", version },
+        { "author", author },
+        { "updated_at_ms", double(updatedAtMs) }
+    };
+}
+
+BoardEntry BoardEntry::fromJson(const QJsonObject &o)
+{
+    BoardEntry e;
+    e.key = o.value("key").toString();
+    e.text = o.value("text").toString();
+    e.version = o.value("version").toInt(1);
+    e.author = o.value("author").toString();
+    e.updatedAtMs = qint64(o.value("updated_at_ms").toDouble());
+    return e;
+}
+
+QJsonObject ArtifactRecord::toJson() const
+{
+    return QJsonObject{
+        { "artifact_id", artifactId },
+        { "sha256", sha256 },
+        { "description", description },
+        { "author", author },
+        { "size_bytes", double(sizeBytes) },
+        { "created_at_ms", double(createdAtMs) }
+    };
+}
+
+ArtifactRecord ArtifactRecord::fromJson(const QJsonObject &o)
+{
+    ArtifactRecord a;
+    a.artifactId = o.value("artifact_id").toString();
+    a.sha256 = o.value("sha256").toString();
+    a.description = o.value("description").toString();
+    a.author = o.value("author").toString();
+    a.sizeBytes = qint64(o.value("size_bytes").toDouble());
+    a.createdAtMs = qint64(o.value("created_at_ms").toDouble());
+    return a;
+}
+
+QJsonObject OrchestratorState::toJson() const
+{
+    QJsonObject o;
+    o.insert("run_id", runId);
+    if (!configPath.isEmpty()) o.insert("config_path", configPath);
+    o.insert("goal", goal);
+    o.insert("repo_root", repoRoot);
+    if (!projectRel.isEmpty()) o.insert("project_rel", projectRel);
+    o.insert("base_ref", baseRef);
+    o.insert("target_ref", targetRef);
+    o.insert("target_rev", targetRev);
+    o.insert("status", status);
+    if (!stopReason.isEmpty()) o.insert("stop_reason", stopReason);
+    if (!finalSummary.isEmpty()) o.insert("final_summary", finalSummary);
+    o.insert("boot_epoch", double(bootEpoch));
+    o.insert("orchestrator_turns", orchestratorTurns);
+    o.insert("handoffs", handoffs);
+    o.insert("warm_handoffs", warmHandoffs);
+    if (bestMetric) o.insert("best_metric", *bestMetric);
+    o.insert("created_at_ms", double(createdAtMs));
+    o.insert("updated_at_ms", double(updatedAtMs));
+    o.insert("graph", graph);
+    o.insert("health", health);
+    QJsonObject boardObj;
+    for (auto it = board.constBegin(); it != board.constEnd(); ++it)
+        boardObj.insert(it.key(), it.value().toJson());
+    o.insert("board", boardObj);
+    QJsonArray artArr;
+    for (const ArtifactRecord &a : artifacts)
+        artArr.append(a.toJson());
+    o.insert("artifacts", artArr);
+    return o;
+}
+
+OrchestratorState OrchestratorState::fromJson(const QJsonObject &o)
+{
+    OrchestratorState s;
+    s.runId = o.value("run_id").toString();
+    s.configPath = o.value("config_path").toString();
+    s.goal = o.value("goal").toString();
+    s.repoRoot = o.value("repo_root").toString();
+    s.projectRel = o.value("project_rel").toString();
+    s.baseRef = o.value("base_ref").toString();
+    s.targetRef = o.value("target_ref").toString();
+    s.targetRev = o.value("target_rev").toString();
+    s.status = o.value("status").toString(QStringLiteral("running"));
+    s.stopReason = o.value("stop_reason").toString();
+    s.finalSummary = o.value("final_summary").toString();
+    s.bootEpoch = qMax<qint64>(1, qint64(o.value("boot_epoch").toDouble(1)));
+    s.orchestratorTurns = o.value("orchestrator_turns").toInt();
+    s.handoffs = o.value("handoffs").toInt();
+    s.warmHandoffs = o.value("warm_handoffs").toInt();
+    if (o.contains("best_metric") && o.value("best_metric").isDouble())
+        s.bestMetric = o.value("best_metric").toDouble();
+    s.createdAtMs = qint64(o.value("created_at_ms").toDouble());
+    s.updatedAtMs = qint64(o.value("updated_at_ms").toDouble());
+    s.graph = o.value("graph").toObject();
+    s.health = o.value("health").toObject();
+    const QJsonObject boardObj = o.value("board").toObject();
+    for (auto it = boardObj.begin(); it != boardObj.end(); ++it) {
+        BoardEntry e = BoardEntry::fromJson(it.value().toObject());
+        if (!e.key.isEmpty())
+            s.board.insert(e.key, e);
+    }
+    for (const QJsonValue &v : o.value("artifacts").toArray())
+        s.artifacts.append(ArtifactRecord::fromJson(v.toObject()));
+    return s;
+}
+
+OrchestratorStore::OrchestratorStore(const QString &runDir) : m_dir(runDir)
+{
+    QDir().mkpath(m_dir);
+    QFile jf(path(QStringLiteral("journal.jsonl")));
+    if (jf.open(QIODevice::ReadOnly)) {
+        while (!jf.atEnd()) {
+            const QByteArray line = jf.readLine().trimmed();
+            if (line.isEmpty())
+                continue;
+            const QJsonObject obj = QJsonDocument::fromJson(line).object();
+            const qint64 seq = qint64(obj.value("seq").toDouble());
+            if (seq >= m_nextSeq)
+                m_nextSeq = seq + 1;
+        }
+    }
+}
+
+QString OrchestratorStore::path(const QString &rel) const
+{
+    return m_dir + QLatin1Char('/') + rel;
+}
+
+bool OrchestratorStore::saveState(const OrchestratorState &state)
+{
+    QDir().mkpath(m_dir);
+    QSaveFile f(path(QStringLiteral("run.json")));
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    f.write(QJsonDocument(state.toJson()).toJson(QJsonDocument::Indented));
+    return f.commit();
+}
+
+std::optional<OrchestratorState> OrchestratorStore::loadState(const QString &runDir)
+{
+    QFile f(runDir + QStringLiteral("/run.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return std::nullopt;
+    return OrchestratorState::fromJson(doc.object());
+}
+
+void OrchestratorStore::appendEvent(const QString &type, const QString &stream, const QJsonObject &payload)
+{
+    QJsonObject ev;
+    ev.insert("seq", double(m_nextSeq++));
+    ev.insert("event_id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    ev.insert("type", type);
+    ev.insert("version", 1);
+    ev.insert("stream_id", stream);
+    ev.insert("recorded_at_ms", double(nowMs()));
+    ev.insert("payload", payload);
+    QDir().mkpath(m_dir);
+    QFile f(path(QStringLiteral("journal.jsonl")));
+    if (f.open(QIODevice::Append))
+        f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+}
+
+ArtifactRecord OrchestratorStore::putArtifact(OrchestratorState &state, const QByteArray &data,
+                                              const QString &description, const QString &author)
+{
+    const QString sha = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    const QString shard = m_dir + QStringLiteral("/blobs/") + sha.left(2);
+    QDir().mkpath(shard);
+    const QString blobPath = shard + QLatin1Char('/') + sha;
+    if (!QFileInfo::exists(blobPath)) {
+        QSaveFile f(blobPath);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(data);
+            f.commit();
+        }
+    }
+    ArtifactRecord rec;
+    rec.artifactId = QStringLiteral("art_%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12));
+    rec.sha256 = sha;
+    rec.description = description.left(500);
+    rec.author = author;
+    rec.sizeBytes = data.size();
+    rec.createdAtMs = nowMs();
+    state.artifacts.append(rec);
+    return rec;
+}
+
+bool OrchestratorStore::getArtifact(const OrchestratorState &state, const QString &artifactId, const QString &sha256,
+                                    int maxBytes, ArtifactRecord *meta, QByteArray *data, bool *truncated) const
+{
+    const ArtifactRecord *found = nullptr;
+    for (const ArtifactRecord &a : state.artifacts) {
+        if ((!artifactId.isEmpty() && a.artifactId == artifactId)
+            || (!sha256.isEmpty() && a.sha256 == sha256)) {
+            found = &a;
+            break;
+        }
+    }
+    QString hash = found ? found->sha256 : sha256;
+    if (hash.size() != 64)
+        return false;
+    const QString blobPath = m_dir + QStringLiteral("/blobs/") + hash.left(2) + QLatin1Char('/') + hash;
+    QFile f(blobPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray all = f.readAll();
+    const int limit = maxBytes > 0 ? maxBytes : 65536;
+    if (truncated)
+        *truncated = all.size() > limit;
+    if (data)
+        *data = all.left(limit);
+    if (meta) {
+        if (found) {
+            *meta = *found;
+        } else {
+            meta->sha256 = hash;
+            meta->sizeBytes = all.size();
+        }
+    }
+    return true;
+}
+
+bool OrchestratorStore::writeBoard(OrchestratorState &state, const QString &key, const QString &text,
+                                   const QString &author, std::optional<int> expectedVersion,
+                                   int *newVersion, QString *error)
+{
+    const QString k = key.trimmed();
+    if (k.isEmpty() || k.size() > 128) {
+        if (error) *error = QStringLiteral("Chave do quadro inválida.");
+        return false;
+    }
+    const bool exists = state.board.contains(k);
+    const int current = exists ? state.board.value(k).version : 0;
+    if (expectedVersion && *expectedVersion != current) {
+        if (error)
+            *error = QStringLiteral("Conflito de versão no quadro \"%1\": esperada %2, atual %3.")
+                             .arg(k).arg(*expectedVersion).arg(current);
+        return false;
+    }
+    BoardEntry e;
+    e.key = k;
+    e.text = text.left(4096);
+    e.version = current + 1;
+    e.author = author;
+    e.updatedAtMs = nowMs();
+    state.board.insert(k, e);
+    if (newVersion)
+        *newVersion = e.version;
+    return true;
+}
+
+QList<BoardEntry> OrchestratorStore::readBoard(const OrchestratorState &state, const QStringList &keys,
+                                               const QString &prefix) const
+{
+    QList<BoardEntry> out;
+    if (!keys.isEmpty()) {
+        for (const QString &k : keys) {
+            if (state.board.contains(k))
+                out.append(state.board.value(k));
+        }
+        return out;
+    }
+    for (auto it = state.board.constBegin(); it != state.board.constEnd(); ++it) {
+        if (prefix.isEmpty() || it.key().startsWith(prefix))
+            out.append(it.value());
+    }
+    std::sort(out.begin(), out.end(), [](const BoardEntry &a, const BoardEntry &b) { return a.key < b.key; });
+    return out;
+}
+
+} // namespace zabot::orchestrator

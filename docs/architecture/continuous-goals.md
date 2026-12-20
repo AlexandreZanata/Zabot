@@ -377,11 +377,12 @@ judged documentation), several graph structures and instruction versions. Result
 
 ## 11. Next steps
 
-| Item | Phase |
-|---|---|
-| Full `zabot-sandbox` helper: seccomp, Landlock, cgroups (CPU/memory), network allowlist; `--accept-unsandboxed` goes away | F1 |
-| Owner notification of `goals.stalled` through the hub/UI | F1 |
-| Hub tools `goal_status`/`goal_stop`, to ask "stop the loop" from the chat | F1 |
-| Journal imported into `ev_events` (F0 store) | F0 |
-| Runs screen (EXT-1) and per-lane changes panel (EXT-2) | F1/F2 |
-| Execution inside `zabotd`, without a terminal | F2 |
+| Item | Phase | State |
+|---|---|---|
+| Full `zabot-sandbox` helper: seccomp, Landlock, cgroups (CPU/memory), network allowlist; `--accept-unsandboxed` goes away | F1 | planned |
+| Owner notification of `goals.stalled` / `goals.node_salvaged` (`<data>/goals/alerts.jsonl`, `zabotctl goal status`, `goal_status` hub tool) | F1 | exists (ADR-0015; UI banner in F1/F2) |
+| Hub tools `goal_status`/`goal_stop`, to ask "stop the loop" from the chat or orchestrator | F1 | exists (ADR-0015) |
+| Step-budgeted turns (`resilience.max_tool_calls`) and optional monitor `graph_patch` (`monitor.allow_graph_patch`) | F1 | exists (ADR-0015) |
+| Journal imported into `ev_events` (F0 store) | F0 | planned |
+| Runs screen (EXT-1) and per-lane changes panel (EXT-2) | F1/F2 | planned |
+| Execution inside `zabotd`, without a terminal | F2 | planned |

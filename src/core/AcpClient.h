@@ -33,8 +33,15 @@ public:
     void replyPermission(qint64 requestId, const QString &optionId, bool cancelled = false);
     // MCP-over-ACP server: tools exposed to the agent over `type: "acp"` MCP server.
     void setAcpMcpTools(const QString &serverName, const QJsonArray &tools);
+    void setAcpMcpInstructions(const QString &instructions) { m_acpInstructions = instructions; }
+    // Optional factory invoked after `initialize` with `agentCapabilities`, so callers can pick
+    // MCP-over-ACP, loopback HTTP, or stdio fallback based on what the native CLI actually supports.
+    void setMcpServerFactory(std::function<QJsonArray(const QJsonObject &agentCaps)> factory);
     void completeMcpToolCall(const QString &token, bool ok, const QString &text,
                              const QByteArray &imagePng = QByteArray());
+    // Optional extra metadata for MCP-over-ACP structuredContent (ignored if empty).
+    void completeMcpToolCall(const QString &token, bool ok, const QString &text,
+                             const QJsonObject &structuredContent, const QByteArray &imagePng);
     // Restricts fs/read_text_file and fs/write_text_file to these roots (empty = unrestricted).
     void setFsRoots(const QStringList &roots);
     // With a strict model, a requested model that the agent does not offer (or rejects) emits
@@ -63,6 +70,7 @@ signals:
     void exited(int exitCode);
     void promptUsage(const QJsonObject &usage);
     void configRejected(const QString &configId, const QString &value, const QString &message);
+    void initialized(const QJsonObject &agentCapabilities);
 
 private slots:
     void onStdout();
@@ -113,7 +121,9 @@ private:
     bool m_hasPendingPrompt = false;
     QJsonArray m_mcpServers;
     QString m_acpServerName;
+    QString m_acpInstructions;
     QJsonArray m_acpTools;
+    std::function<QJsonArray(const QJsonObject &)> m_mcpServerFactory;
     QHash<QString, QJsonValue> m_mcpPending;
     QList<QPair<QString, QJsonValue>> m_configQueue;
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;

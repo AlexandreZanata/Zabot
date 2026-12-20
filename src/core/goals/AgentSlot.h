@@ -27,6 +27,7 @@ struct TurnResult {
     qint64 firstEventMs = -1;  // from sending the prompt to the agent's first event (thought, text or tool)
     qint64 firstTextMs = -1;   // from sending the prompt to the first answer chunk
     int toolCalls = 0;
+    bool stepBudgetExceeded = false;
     QJsonObject usage;         // inputTokens, outputTokens, thoughtTokens, cachedReadTokens, totalTokens (if the agent reports them)
     QString model;             // model in use according to the agent ("" if it does not expose it)
     bool freshSession = false;
@@ -47,6 +48,7 @@ public:
     ~AgentSlot() override;
 
     using Done = std::function<void(const TurnResult &)>;
+    void setMaxToolCalls(int limit) { m_maxToolCalls = qMax(0, limit); }
     void runTurn(const QString &prompt, int timeoutMs, Done done);
     void cancelTurn();          // stop request: session/cancel and, if there is no answer, kills the process
     void renewSession();        // the next call starts a new session (clean context)
@@ -73,6 +75,8 @@ private:
     qint64 m_firstEventMs = -1;
     qint64 m_firstTextMs = -1;
     int m_toolCalls = 0;
+    int m_maxToolCalls = 0;
+    bool m_stepBudgetExceeded = false;
     QJsonObject m_usage;
     bool m_turnFreshSession = false;
     QPointer<AcpClient> m_client;

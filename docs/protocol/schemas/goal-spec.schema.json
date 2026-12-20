@@ -460,6 +460,11 @@
           "minimum": 0,
           "default": 0,
           "description": "Review every n iterations, where one iteration is worth graph.lanes finished attempts (ADR-0012). 0 = only by time."
+        },
+        "allow_graph_patch": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, the monitor may propose bounded graph_patch updates (role_assign, add_nodes, add_edges, remove_nodes), validated with the same DAG safety rules (ADR-0015). The monitor still cannot stop the loop or change the goal."
         }
       }
     },
@@ -515,6 +520,13 @@
           "type": "boolean",
           "default": true,
           "description": "A writing node whose turn times out and leaves changes in the worktree goes on to measurement with them instead of being retried or failing the lane; the metric and goal.verify decide whether they stay. A timed-out turn that left nothing is retried by another agent of the role."
+        },
+        "max_tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 0,
+          "description": "Step budget per agent turn (0 = unlimited). When a turn reaches this many tool calls, the engine cuts it cleanly so salvage_on_timeout can immediately measure partial work (ADR-0015)."
         }
       }
     },

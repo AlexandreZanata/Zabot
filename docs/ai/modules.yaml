@@ -71,82 +71,91 @@ modules:
   - id: pool
     process: zabotd
     target: src/core/pool/
-    state: planned
+    state: exists
     source:
+      - "src/core/pool/AgentPool.h, src/core/pool/AgentPool.cpp"
       - "src/core/Chat.cpp: ChatViewModel::m_sessions (struct ChatSession), startAgentTurn, warm() stub (l. 1945)"
-    responsibility: AgentPool of warm ACP sessions per (agent, account, sandbox profile); pre-warming; limits and eviction
-    target_classes: [AgentPool, PoolKey, WarmPolicy]
-    events: [execution.session_opened]
+    responsibility: AgentPool of warm ACP sessions per (key, profile, cwd, sandbox profile); pre-warming; limits, LRU/idle eviction, and step budgets (maxToolCalls)
+    target_classes: [AgentPool]
+    events: [execution.session_opened, execution.session_closed]
     qml_contracts: ["Chat.warm", "Chat.warming", "Chat.activeSessions"]
-    phase: F1
-    adr: [ADR-0005]
+    phase: "early (ADR-0015, headless zabotorch); UI wiring in F1"
+    adr: [ADR-0005, ADR-0015]
     slos: [SLO-02, SLO-03, SLO-04]
 
   - id: bus
     process: zabotd
     target: src/core/bus/
-    state: planned
+    state: exists
     source:
+      - "src/core/bus/AgentBus.h, src/core/bus/AgentBus.cpp"
       - "src/core/Chat.cpp: deliverToOrigin, flushDeliveries, updateRelayRow, answerOwnerText"
-    responsibility: AgentBus (push delivery between agents, per-recipient queues, dedupe), compact handoff
+    responsibility: AgentBus (push delivery between agents, per-recipient priority queues, dedupe), compact PT-BR handoff
     target_classes: [AgentBus, Envelope, HandoffComposer]
     tables: [te_handoffs, rm_members]
     events: [agents.message_sent, agents.message_delivered, agents.handoff]
-    phase: F1
-    adr: [ADR-0005]
+    phase: "early (ADR-0015, headless zabotorch); UI wiring in F1"
+    adr: [ADR-0005, ADR-0015]
     slos: [SLO-02]
 
   - id: router
     process: zabotd
     target: src/core/router/
-    state: planned
+    state: exists
     source:
+      - "src/core/router/AgentRouter.h, src/core/router/AgentRouter.cpp"
       - "ui/qml/features/bots/panels/settings/FallbackPage.qml: bot.fallback (fallback order already configurable)"
       - "src/core/Features.cpp: UsageViewModel (quota windows per account)"
-    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, failover, circuit breaker)
-    target_classes: [AgentRouter, RoutingStrategy, CircuitBreaker, LatencyStats]
+    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, diversity, failover, circuit breaker)
+    target_classes: [AgentRouter, ProfileEntry, CandidateInfo, AgentStats]
     tables: [bt_bots, te_turn_metrics, te_task_usage]
     events: [agents.failed_over]
-    phase: F1
-    adr: [ADR-0005]
+    phase: "early (ADR-0015, headless zabotorch); UI wiring in F1"
+    adr: [ADR-0005, ADR-0015]
 
   - id: hub
     process: zabotd
     target: src/core/hub/
-    state: partial
+    state: exists
     source:
-      - "src/core/Chat.cpp: handleHubTool, hubToolSchemas (l. 297), browserToolSchemas (l. 194)"
+      - "src/core/hub/HubServer.h, src/core/hub/HubServer.cpp (MCP-over-ACP, loopback HTTP, Unix hub.sock)"
+      - "src/core/Chat.cpp: handleHubTool, hubToolSchemas (includes goal_status, goal_stop), browserToolSchemas (l. 194)"
       - "src/core/Features.cpp: roomToolSchemas (l. 3515), channelToolSchemas (l. 6541)"
-    responsibility: HubServer (MCP), tool registry built from docs/protocol/schemas/hub-tools.schema.json, per-principal scopes, hub.sock for zabot-hub-bridge
-    target_classes: [HubServer, HubSocket, ToolRegistry, tools/*]
+    responsibility: HubServer (MCP), tool registry matching docs/protocol/schemas/hub-tools.schema.json, per-principal ephemeral tokens & scopes, hub.sock for zabotctl hub-bridge
+    target_classes: [HubServer, Principal]
     events: [hub.tool_called]
-    phase: "F0 (extract), F1 (task_*, board_*, handoff, hub.sock)"
-    adr: [ADR-0009]
+    phase: "early (ADR-0015, zabotorch); chat extraction in F0"
+    adr: [ADR-0009, ADR-0015]
     slos: [SLO-01]
 
   - id: orchestrator
     process: zabotd
     target: src/core/orchestrator/
-    state: planned
-    source: ["src/core/Features.cpp: ActivityViewModel (view of the active sessions)"]
-    responsibility: runs, tasks (DAG), Scheduler, ResumeManager, WorkflowTemplates, VerifyRunner
-    target_classes: [RunService, TaskGraph, Scheduler, ResumeManager, WorkflowTemplates, VerifyRunner]
+    state: exists
+    source:
+      - "src/core/orchestrator/TaskGraph.*, OrchestratorStore.*, OrchestratorConfig.*, OrchestratorEngine.*"
+      - "src/core/Features.cpp: ActivityViewModel (view of the active sessions)"
+    responsibility: dynamic task DAG (cycle detection, depth <= 3, idempotency), Scheduler, ResumeManager (boot_epoch), verification fix loop, CAS integration, JSON/JSONL persistence in <data>/runs/<run_id>/
+    target_classes: [TaskGraph, OrchestratorStore, OrchestratorConfig, OrchestratorEngine]
     tables: [or_runs, or_run_board, or_task_specs, or_task_deps, or_idempotency, id_principals, me_board, me_artifacts, me_results]
     events: [orchestration.*, identity.*]
     qml_contracts: [Activity]
-    phase: F1
+    phase: "early (ADR-0015, headless zabotorch); SQLite store in F0/F1"
+    adr: [ADR-0015]
 
   - id: workspace
     process: zabotd
     target: src/core/workspace/
-    state: planned
-    responsibility: projects, WorktreeManager, CheckpointService, MergeService (merge-tree + update-ref CAS)
-    target_classes: [ProjectService, WorktreeManager, CheckpointService, MergeService]
+    state: exists
+    source:
+      - "src/core/workspace/WorkspaceManager.h, src/core/workspace/WorkspaceManager.cpp"
+    responsibility: hardened git worktrees per task, per-turn checkpoints (temporary GIT_INDEX_FILE), CAS three-way merge (merge-tree + update-ref)
+    target_classes: [WorktreeManager, CheckpointService, MergeService]
     tables: [pj_projects, ws_workspaces, ws_checkpoints, ws_merge_ops]
     events: [workspaces.*]
     qml_contracts: [EXT-2]
-    phase: F1
-    adr: [ADR-0008]
+    phase: "early (ADR-0015, headless zabotorch); EXT-2 UI in F1"
+    adr: [ADR-0008, ADR-0015]
 
   - id: scm
     process: zabotd
@@ -354,27 +363,31 @@ modules:
     process: helper
     target: src/tools/zabotctl/
     state: partial
-    source: ["src/tools/zabotctl/main.cpp: goal subcommand (validate, run, resume, stop, status, list, clean)"]
-    responsibility: CLI (continuous goals, tasks, logs, backup, import-legacy, audit verify), ACP bridge for editors, MCP server
-    phase: "early (goal, ADR-0010), F0 (import-legacy), F2 (the rest)"
+    source:
+      - "src/tools/zabotctl/main.cpp: goal, run, acp, hub-bridge subcommands"
+      - "src/tools/zabotctl/AcpServer.*: single-agent ACP v1 facade over OrchestratorEngine"
+      - "src/tools/zabotctl/HubBridge.*: stdio MCP bridge to hub.sock"
+    responsibility: CLI (continuous goals, dynamic orchestrator runs, logs, backup, import-legacy, audit verify), ACP bridge for editors, stdio MCP hub bridge
+    phase: "early (goal ADR-0010; run/acp/hub-bridge ADR-0015), F0 (import-legacy), F2 (the rest)"
 
   - id: goals
     process: zabotd
     target: src/core/goals/
     state: exists
     source:
-      - "src/core/goals/GoalSpec.*: reading and validation of goal.json (graph, roles, profiles)"
-      - "src/core/goals/GoalEngine.*: asynchronous lanes (per-lane attempt loop), per-lane graph, measurement, serialized CAS proposals with rebase and re-measurement, monitor, stop"
-      - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, failure classification"
+      - "src/core/goals/GoalSpec.*: reading and validation of goal.json (graph, roles, profiles, validateGoalGraph)"
+      - "src/core/goals/GoalControl.*: shared goal_status/goal_stop control and alerts.jsonl helpers (also used by Chat.cpp)"
+      - "src/core/goals/GoalEngine.*: asynchronous lanes (per-lane attempt loop), per-lane graph, measurement, serialized CAS proposals with rebase and re-measurement, monitor (optional graph_patch), alerts, stop"
+      - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, step budget (max_tool_calls), failure classification"
       - "src/core/goals/RunStore.*: run.json, journal.jsonl, results.tsv"
       - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
       - "src/core/goals/Sandbox.*: bubblewrap policy for agents and commands (first step of zabot-sandbox, ADR-0003)"
       - "bench/goals/: benchmark harness with real agents (scenarios, structures, quota probe, report)"
     responsibility: continuous goal (autonomous research and goal loop) — the orchestrator's first flow model
-    target_classes: [GoalSpec, GoalEngine, AgentSlot, RunStore, ProcessTask]
+    target_classes: [GoalSpec, GoalEngine, GoalControl, AgentSlot, RunStore, ProcessTask]
     events: [goals.*]
-    phase: "early (ADR-0010); runs in zabotd in F2"
-    adr: [ADR-0010, ADR-0012, ADR-0013, ADR-0014, ADR-0005, ADR-0008]
+    phase: "early (ADR-0010, ADR-0015); runs in zabotd in F2"
+    adr: [ADR-0010, ADR-0012, ADR-0013, ADR-0014, ADR-0015, ADR-0005, ADR-0008]
     notes: "zabotgoals library (QtCore only) in CMake; uses AcpClient. State lives in the run's files until the F0 store (journal imported into ev_events)."
 
 

@@ -25,6 +25,8 @@ qt_add_library(zabotgoals STATIC
     src/core/goals/AgentSlot.cpp
     src/core/goals/Git.h
     src/core/goals/Git.cpp
+    src/core/goals/GoalControl.h
+    src/core/goals/GoalControl.cpp
     src/core/goals/GoalEngine.h
     src/core/goals/GoalEngine.cpp
     src/core/goals/GoalSpec.h
@@ -39,15 +41,51 @@ qt_add_library(zabotgoals STATIC
 target_include_directories(zabotgoals PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotgoals PUBLIC Qt6::Core)
 
-qt_add_executable(zabotctl src/tools/zabotctl/main.cpp)
-target_link_libraries(zabotctl PRIVATE zabotgoals)
+# Dynamic multi-agent graph orchestrator (ADR-0015): QtCore only, no UI.
+qt_add_library(zabotorch STATIC
+    src/core/bus/AgentBus.h
+    src/core/bus/AgentBus.cpp
+    src/core/hub/HubServer.h
+    src/core/hub/HubServer.cpp
+    src/core/orchestrator/OrchestratorConfig.h
+    src/core/orchestrator/OrchestratorConfig.cpp
+    src/core/orchestrator/OrchestratorEngine.h
+    src/core/orchestrator/OrchestratorEngine.cpp
+    src/core/orchestrator/OrchestratorStore.h
+    src/core/orchestrator/OrchestratorStore.cpp
+    src/core/orchestrator/TaskGraph.h
+    src/core/orchestrator/TaskGraph.cpp
+    src/core/pool/AgentPool.h
+    src/core/pool/AgentPool.cpp
+    src/core/router/AgentRouter.h
+    src/core/router/AgentRouter.cpp
+    src/core/workspace/WorkspaceManager.h
+    src/core/workspace/WorkspaceManager.cpp
+)
+target_include_directories(zabotorch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(zabotorch PUBLIC zabotgoals Qt6::Core)
+
+qt_add_executable(zabotctl
+    src/tools/zabotctl/main.cpp
+    src/tools/zabotctl/AcpServer.h
+    src/tools/zabotctl/AcpServer.cpp
+    src/tools/zabotctl/HubBridge.h
+    src/tools/zabotctl/HubBridge.cpp
+)
+target_link_libraries(zabotctl PRIVATE zabotorch zabotgoals)
 install(TARGETS zabotctl RUNTIME DESTINATION bin)
 
-# Strict warnings only for the code that is clean today (goal engine and tools); the monolith and
+# Strict warnings only for the code that is clean today (goal engine, orchestrator and tools); the monolith and
 # AcpClient.cpp are not covered. Set per source file so moc output and other sources keep the defaults.
 if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     file(GLOB ZABOT_STRICT_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/goals/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/bus/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/hub/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/orchestrator/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/pool/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/router/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/workspace/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*/*.cpp)
     set_source_files_properties(${ZABOT_STRICT_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror")
@@ -72,6 +110,10 @@ set(ZABOT_SOURCES
     src/core/MarkdownSupport.h
     src/core/MarkdownSupport.cpp
     src/core/Util.h
+    src/core/goals/GoalControl.h
+    src/core/goals/GoalControl.cpp
+    src/core/goals/RunStore.h
+    src/core/goals/RunStore.cpp
 )
 
 qt_add_executable(zabot ${ZABOT_SOURCES})
@@ -125,12 +167,21 @@ if(ZABOT_BUILD_TESTS)
     add_test(NAME goals_unit COMMAND tst_goalspec)
     set_tests_properties(goals_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    qt_add_executable(tst_orchestrator tests/orchestrator/tst_orchestrator.cpp)
+    target_link_libraries(tst_orchestrator PRIVATE zabotorch zabotgoals Qt6::Test)
+    add_test(NAME orchestrator_unit COMMAND tst_orchestrator)
+    set_tests_properties(orchestrator_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME goals_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(goals_e2e PROPERTIES TIMEOUT 600)
+        add_test(NAME orchestrator_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_orchestrator_e2e.py
+                         --zabotctl $<TARGET_FILE:zabotctl>)
+        set_tests_properties(orchestrator_e2e PROPERTIES TIMEOUT 300)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
         set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)

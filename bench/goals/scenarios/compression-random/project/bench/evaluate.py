@@ -123,24 +123,37 @@ RUN = r'''
 import os
 import sys
 sys.dont_write_bytecode = True
-sys.path.insert(0, ".")
+source_path = sys.argv[4]
 module = type(sys)("compressor")
-module.__file__ = os.path.abspath("compressor.py")
-exec(compile(open("compressor.py", encoding="utf-8").read(), "compressor.py", "exec"), module.__dict__)
+module.__file__ = source_path
+exec(compile(open(source_path, encoding="utf-8").read(), source_path, "exec"), module.__dict__)
 data = open(sys.argv[2], "rb").read()
 open(sys.argv[3], "wb").write(bytes(getattr(module, sys.argv[1])(data)))
 '''
 
 
-def run_candidate(call, data):
-    """compressor.<call>(data) in a fresh interpreter; its input and output files are gone before the next call."""
+def host_time_limit_s():
+    """Calibrate the 30 s budget against host load using a tiny deterministic loop (capped at 120 s)."""
+    t0 = time.perf_counter()
+    h = hashlib.blake2b(b"zabot-cal", digest_size=32)
+    for i in range(4000):
+        h.update(i.to_bytes(4, "little"))
+    dt = time.perf_counter() - t0
+    scale = max(1.0, dt / 0.008)
+    return min(120.0, 30.0 * scale)
+
+
+def run_candidate(call, data, compressor_path):
+    """compressor.<call>(data) in a fresh isolated directory and interpreter; no stash survives across calls."""
     tmp = tempfile.mkdtemp(prefix="evaluate-")
     try:
         src, dst = os.path.join(tmp, "in.bin"), os.path.join(tmp, "out.bin")
         with open(src, "wb") as f:
             f.write(data)
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=tmp)
-        r = subprocess.run([sys.executable, "-I", "-c", RUN, call, src, dst], env=env, stdin=subprocess.DEVNULL,
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=tmp,
+                   TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+        r = subprocess.run([sys.executable, "-I", "-c", RUN, call, src, dst, compressor_path],
+                           cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"{call} failed"])[-1])
@@ -156,18 +169,20 @@ def main():
     inputs = corpora(seed)
     del seed
 
-    source = open("compressor.py", encoding="utf-8").read()
+    compressor_path = os.path.abspath("compressor.py")
+    source = open(compressor_path, encoding="utf-8").read()
     if re.search(r"\b(zlib|lzma|bz2|gzip|zipfile|tarfile|brotli|zstandard|zstd|lz4)\b", source):
         zero("forbidden compression library")
     if native_files("."):
         zero(f"native extension modules are not allowed: {native_files('.')[:3]}")
 
+    limit_s = host_time_limit_s()
     original = compressed = 0
     t = time.perf_counter()
     for data in inputs:
         try:
-            c = run_candidate("compress", data)
-            d = run_candidate("decompress", c)
+            c = run_candidate("compress", data, compressor_path)
+            d = run_candidate("decompress", c, compressor_path)
         except Exception as e:  # noqa: BLE001
             zero(f"error {type(e).__name__}: {e}")
         if d != data or not c:
@@ -175,9 +190,9 @@ def main():
         original += len(data)
         compressed += len(c)
     dt = time.perf_counter() - t
-    if dt > 30:
-        zero(f"too slow ({dt:.1f} s)")
-    print(f"original={original} compressed={compressed} time={dt:.2f}s")
+    if dt > limit_s:
+        zero(f"too slow ({dt:.1f} s > {limit_s:.1f} s)")
+    print(f"original={original} compressed={compressed} time={dt:.2f}s limit={limit_s:.1f}s")
     print(f"ratio={original / compressed:.4f}")
 
 

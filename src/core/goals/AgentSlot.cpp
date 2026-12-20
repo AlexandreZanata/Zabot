@@ -60,6 +60,8 @@ QJsonObject TurnResult::metrics() const
         m.insert("first_text_ms", double(firstTextMs));
     m.insert("tool_calls", toolCalls);
     m.insert("fresh_session", freshSession);
+    if (stepBudgetExceeded)
+        m.insert("step_budget_exceeded", true);
     if (!model.isEmpty())
         m.insert("model", model);
     static const QList<QPair<const char *, const char *>> keys{
@@ -91,8 +93,10 @@ AgentSlot::AgentSlot(const AgentProfile &profile, const QString &cwd, const QStr
         if (!busy())
             return;
         finish(m_timedOut ? TurnResult::Kind::Timeout : TurnResult::Kind::Cancelled,
-               m_timedOut ? QStringLiteral("o agente não terminou o turno no tempo limite")
-                          : QStringLiteral("cancelado"));
+               m_stepBudgetExceeded
+                       ? QStringLiteral("orçamento de passos (%1 chamadas de ferramenta) atingido").arg(m_maxToolCalls)
+                       : (m_timedOut ? QStringLiteral("o agente não terminou o turno no tempo limite")
+                                     : QStringLiteral("cancelado")));
     });
 }
 
@@ -133,6 +137,12 @@ void AgentSlot::ensureClient()
         markEvent();
         ++m_toolCalls;
         appendLog(m_logPath, QStringLiteral("[ferramenta] %1 %2\n").arg(tool.value("kind").toString(), tool.value("title").toString()));
+        if (busy() && m_maxToolCalls > 0 && m_toolCalls >= m_maxToolCalls && !m_timedOut) {
+            m_timedOut = true;
+            m_stepBudgetExceeded = true;
+            client->cancel();
+            m_cancelGrace.start(10000);
+        }
     });
     connect(client, &AcpClient::promptUsage, this, [this, client](const QJsonObject &usage) {
         if (m_client == client)
@@ -175,7 +185,9 @@ void AgentSlot::ensureClient()
             return;
         if (stopReason == QLatin1String("cancelled")) {
             finish(m_timedOut ? TurnResult::Kind::Timeout : TurnResult::Kind::Cancelled,
-                   m_timedOut ? QStringLiteral("tempo limite do turno") : QStringLiteral("cancelado"), stopReason);
+                   m_stepBudgetExceeded
+                           ? QStringLiteral("orçamento de passos (%1 chamadas de ferramenta) atingido").arg(m_maxToolCalls)
+                           : (m_timedOut ? QStringLiteral("tempo limite do turno") : QStringLiteral("cancelado")), stopReason);
             return;
         }
         if (stopReason == QLatin1String("refusal")) {
@@ -245,6 +257,7 @@ void AgentSlot::runTurn(const QString &prompt, int timeoutMs, Done done)
     m_text.clear();
     m_stderrTail.clear();
     m_timedOut = false;
+    m_stepBudgetExceeded = false;
     m_cancelRequested = false;
     m_turnStartedMs = now();
     m_lastUsedMs = m_turnStartedMs;
@@ -305,6 +318,7 @@ void AgentSlot::finish(TurnResult::Kind kind, const QString &error, const QStrin
     r.firstEventMs = m_firstEventMs;
     r.firstTextMs = m_firstTextMs;
     r.toolCalls = m_toolCalls;
+    r.stepBudgetExceeded = m_stepBudgetExceeded;
     r.usage = m_usage;
     r.freshSession = m_turnFreshSession;
     r.model = m_client ? m_client->currentModel() : QString();

@@ -121,9 +121,11 @@ struct GoalSpec {
     QString monitorRole;     // empty = no monitor agent
     int monitorEveryMinutes = 0;
     int monitorEveryIterations = 0;
+    bool monitorAllowGraphPatch = false;  // ADR-0015: monitor may propose validated DAG patches
 
     int turnTimeoutS = 1800;
     bool salvageOnTimeout = true;  // a writing node that times out is measured instead of failing the lane
+    int maxToolCalls = 0;          // ADR-0015: step budget per turn (0 = unlimited)
     int nodeRetries = 2;
     int sessionMaxTurns = 20;
     QList<int> backoffS{ 15, 60, 300, 900 };
@@ -150,6 +152,9 @@ struct GoalSpec {
 
 // Reads and validates a goal.json. On error, returns std::nullopt and fills errors (PT-BR).
 std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors);
+
+// Validates and recomputes predecessors/topological order for a DAG (shared with monitor graph_patch).
+bool validateGoalGraph(GoalSpec *spec, QStringList *errors);
 
 const char *assignName(AssignStrategy a);
 

@@ -27,7 +27,11 @@
     { "name": "agents_available", "input": "#/$defs/agents_available", "scopes": ["orchestrator"], "phase": "F1",
       "description": "Lists the candidate agents for a role, with warm/cold state, quota headroom and average latency." },
     { "name": "message_agent", "input": "#/$defs/message_agent", "scopes": ["chat", "channel", "implement", "orchestrator"], "phase": "exists (new optional fields in F1)",
-      "description": "Sends a request to another agent on the team. It works in parallel and the reply arrives in a new message." }
+      "description": "Sends a request to another agent on the team. It works in parallel and the reply arrives in a new message." },
+    { "name": "goal_status", "input": "#/$defs/goal_status", "scopes": ["chat", "orchestrator"], "phase": "F1",
+      "description": "Reads the state (and recent alerts) of one or all continuous-goal runs." },
+    { "name": "goal_stop", "input": "#/$defs/goal_stop", "scopes": ["chat", "orchestrator"], "phase": "F1",
+      "description": "Sends a stop request to an active continuous-goal run." }
   ],
   "x-outputs": {
     "task_create": ["task_id", "status", "agent", "account", "warm"],
@@ -41,7 +45,9 @@
     "artifact_put": ["artifact_id", "sha256", "size_bytes"],
     "artifact_get": ["artifact_id", "sha256", "text", "truncated", "size_bytes"],
     "agents_available": ["candidates[].agent", "candidates[].account", "candidates[].warm", "candidates[].quota_headroom", "candidates[].ttft_ms_avg"],
-    "message_agent": ["delivered", "warm", "queued_position"]
+    "message_agent": ["delivered", "warm", "queued_position"],
+    "goal_status": ["runs[].run_id", "runs[].status", "runs[].best_metric", "runs[].iteration", "runs[].alerts[]"],
+    "goal_stop": ["run_id", "requested", "status"]
   },
   "$defs": {
     "TaskId": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -192,6 +198,22 @@
         "refs": { "type": "array", "items": { "$ref": "#/$defs/Ref" }, "maxItems": 16, "description": "New in F1, optional." },
         "priority": { "type": "integer", "minimum": -10, "maximum": 10, "default": 0, "description": "New in F1, optional." }
       }
+    },
+    "goal_status": {
+      "type": "object",
+      "properties": {
+        "run_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "goal_stop": {
+      "type": "object",
+      "required": ["run_id"],
+      "properties": {
+        "run_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 }
+      },
+      "additionalProperties": false
     }
   }
 }

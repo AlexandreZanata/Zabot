@@ -318,6 +318,32 @@
 
   [Report](benchmarks/2026-12-19-round-6/REPORT.md).
 - **Not verified:**
-  - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal): the Qt modules beyond qtbase are missing;
-  - runs with the other ACP CLIs (Claude Code, Codex, Gemini CLI);
+  - build of the full app after the additive change to `AcpClient` (`setFsRoots`, `setStrictModel`, `exited` signal, `setMcpServerFactory`, `initialized`) and `Chat.cpp` (`goal_status`/`goal_stop`): the Qt modules beyond qtbase are missing;
+  - live runs with Claude Code (Haiku 5.5 `haiku` via `@agentclientprotocol/claude-agent-acp` 0.118.1 was verified through `initialize`, `session/new`, `bwrap`, and model pinning on 2026-12-20, but the local OAuth session was expired: `Failed to authenticate: OAuth session expired and could not be refreshed`);
+  - runs with Codex and Gemini CLI;
   - runs longer than one hour (the longest soak was 45 minutes).
+
+## Dynamic graph orchestrator & single-agent ACP facade (2026-12-20, ADR-0015)
+
+- **Library:** `zabotorch` (QtCore only, `-Wall -Wextra -Wpedantic -Werror` clean under `-DZABOT_WARNINGS_AS_ERRORS=ON`):
+  - `src/core/router/AgentRouter.*`: role-ordered selection, affinity, warm tie-break, diversity (`excludeProviders`), quota headroom, circuit breaker, strategies (`rotate`, `least_loaded`, `fastest`, `quota`, `cost`, `spread`, `failover`).
+  - `src/core/pool/AgentPool.*`: warm ACP session pool, pre-warming, LRU/idle TTL eviction, strict model pinning, `bwrap` sandbox wrapping, and `maxToolCalls` step budget.
+  - `src/core/bus/AgentBus.*`: in-memory event-driven push delivery (zero polling, INV-10), dedupe, priority queue, and compact PT-BR `HandoffComposer`.
+  - `src/core/workspace/WorkspaceManager.*`: hardened git worktrees, checkpoints via temporary `GIT_INDEX_FILE`, and three-way CAS merge (`git merge-tree --write-tree` + `update-ref`).
+  - `src/core/hub/HubServer.*`: multi-transport MCP hub (`type: "acp"`, loopback HTTP `127.0.0.1:0/mcp` with ephemeral 256-bit Bearer token, and Unix `hub.sock` 0600 for `zabotctl hub-bridge`), scoped per principal token.
+  - `src/core/orchestrator/{TaskGraph,OrchestratorStore,OrchestratorConfig,OrchestratorEngine}.*`: dynamic DAG (cycle detection, depth <= 3, idempotency keys), `boot_epoch` resumption, verification fix loop, CAS integration into `refs/heads/zabot/run/<run_id>/head`, and optional metric-driven outer loop.
+- **CLI (`zabotctl`):** added `zabotctl run start|resume|stop|status|list|clean`, `zabotctl acp` (single-agent ACP v1 facade streaming `plan`, `agent_message_chunk`, `agent_thought_chunk`, and `tool_call`), and `zabotctl hub-bridge --socket <path>`.
+- **Continuous-goal & chat extensions:**
+  - `src/core/goals/GoalControl.*`: shared `goal_status`/`goal_stop` control and `<data>/goals/alerts.jsonl` (`goals.stalled`, `goals.node_salvaged`), wired into `zabotctl goal status`, `HubServer`, and `src/core/Chat.cpp`.
+  - `resilience.max_tool_calls` (step-budgeted turns triggering salvage) and `monitor.allow_graph_patch` (optional validated DAG patch proposal without letting the monitor stop the loop or change the goal).
+  - `bench/goals/scenarios/compression-random/project/bench/evaluate.py`: isolated empty per-call `cwd`/`TMPDIR` (closes the compress-to-decompress stash hole) and host-load-calibrated time limit (30 s baseline, capped at 120 s).
+- **Automated verification (2026-12-20):**
+  - `goals_unit` (`tst_goalspec`): 13/13 pass (includes `stepBudgetAndGraphPatchValidation`).
+  - `orchestrator_unit` (`tst_orchestrator`): 9/9 pass (`TaskGraph`, resume epoch, `AgentRouter` diversity/quota/warm tie-break, `AgentBus`, `HubServer` scopes/transports, board CAS/artifacts/alerts, worktree checkpoint & CAS merge).
+  - `goals_e2e`: 26/26 pass (including `test_candidate_code_cannot_recover_the_seed` after the `evaluate.py` isolation update).
+  - `orchestrator_e2e`: 5/5 pass (MCP-over-ACP + verify fix loop, loopback HTTP MCP, stdio `hub-bridge` inside `bwrap`, merge conflict reporting, and `zabotctl acp` facade).
+  - `bench_probe`: pass. `tools/check_docs.py`: OK. `git diff ui/qml/`: empty.
+- **Real-agent verification (2026-12-20, OpenCode 2.5.1, `bwrap` on, allowed models only):**
+  - Probe passed: `opencode-go/deepseek-v4.1-flash` (7.9 s), `opencode/deepseek-v4.1-flash-free` (6.6 s), `opencode/muse-ember-1.1-free` (6.9 s).
+  - `zabotctl acp` live graph run (55 s): `oc-ds` planned a 3-node DAG over loopback HTTP MCP; `oc-muse-free` implemented `clamp.py` (CAS merge `e6e5136c28`) and `oc-ds-free` implemented `stats.py` (CAS merge `2264158814`) in parallel isolated worktrees, both verified with `unittest`, followed by cross-task review (`t3-c6f52b`); `task_wait` blocked event-driven for 26.86 s and `task_result` returned in 18 us; main checkout untouched.
+  - `zabotctl goal` live run (`compression-random`, `max_tool_calls: 8`, `repair_turns: 1`, `monitor.allow_graph_patch: true`): `oc-muse-free` hit the step budget at 8 tool calls (`step_budget_exceeded: true`), triggered `goals.node_salvaged` and `alerts.jsonl` (`alerts: 1`), passed `goal.verify` on the salvaged code, and was kept at paired ratio 6.1934 vs baseline 1.0 (no repair turn was needed because verification passed).

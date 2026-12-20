@@ -3,6 +3,7 @@
 #include "Bots.h"
 #include "Features.h"
 #include "AcpClient.h"
+#include "goals/GoalControl.h"
 #include "Util.h"
 
 #include <QDateTime>
@@ -458,6 +459,25 @@ static QJsonArray hubToolSchemas()
         t.insert("name", "whatsapp_act");
         t.insert("description", QStringLiteral("Age no WhatsApp do dono (nunca pelo navegador). action: send (text e/ou file da sua pasta para to: número com DDI, endereço ou nome exato de contato; quote_id cita), react (emoji em message_id de chat; vazio tira), delete (apaga o que o zabot mandou) e download (baixa a mídia de message_id). Para quem o dono não citou, confirme com ask_user antes."));
         t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("action") }));
+        tools.append(t);
+    }
+    {
+        QJsonObject props;
+        props.insert("run_id", str("Id opcional de um run de meta contínua (omita para listar todos)."));
+        QJsonObject t;
+        t.insert("name", "goal_status");
+        t.insert("description", QStringLiteral("Mostra o estado e alertas recentes (stalls/salvages) de um ou todos os runs de meta contínua (zabotctl goal)."));
+        t.insert("inputSchema", schema(props));
+        tools.append(t);
+    }
+    {
+        QJsonObject props;
+        props.insert("run_id", str("Id do run de meta contínua."));
+        props.insert("reason", str("Motivo opcional da parada."));
+        QJsonObject t;
+        t.insert("name", "goal_stop");
+        t.insert("description", QStringLiteral("Envia pedido de parada para um run ativo de meta contínua (equivalente a zabotctl goal stop)."));
+        t.insert("inputSchema", schema(props, QJsonArray{ QStringLiteral("run_id") }));
         tools.append(t);
     }
     return tools;
@@ -1510,7 +1530,7 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
             for (const QVariant &sv : bot.value("skills").toList())
                 skillNames << sv.toString();
             systemPrompt += QStringLiteral("- Habilidades: %1\n").arg(skillNames.isEmpty() ? QStringLiteral("nenhuma") : skillNames.join(", "));
-            systemPrompt += QStringLiteral("- Ferramentas do zabot: `ask_user` (pergunta ao dono em cartão; depois de chamar, termine o turno), `propose_routine` (propõe rotina recorrente em cartão), `request_app` (pede para conectar/liberar um app), `attach_file` (anexa um arquivo da sua pasta à resposta), `list_teammates`/`message_agent` (delega a um colega), `find_tools`/`call_tool` (ferramentas dos apps conectados) e `whatsapp_read`/`whatsapp_act` (WhatsApp do dono, nunca pelo navegador). Para mandar mensagem no WhatsApp, achar contato, reagir ou apagar, use as ferramentas `whatsapp_` do zabot; antes de mandar algo em nome do dono para quem ele não citou, confirme com ask_user.\n");
+            systemPrompt += QStringLiteral("- Ferramentas do zabot: `ask_user` (pergunta ao dono em cartão; depois de chamar, termine o turno), `propose_routine` (propõe rotina recorrente em cartão), `request_app` (pede para conectar/liberar um app), `attach_file` (anexa um arquivo da sua pasta à resposta), `list_teammates`/`message_agent` (delega a um colega), `find_tools`/`call_tool` (ferramentas dos apps conectados), `goal_status`/`goal_stop` (consulta e para metas contínuas) e `whatsapp_read`/`whatsapp_act` (WhatsApp do dono, nunca pelo navegador). Para mandar mensagem no WhatsApp, achar contato, reagir ou apagar, use as ferramentas `whatsapp_` do zabot; antes de mandar algo em nome do dono para quem ele não citou, confirme com ask_user.\n");
             systemPrompt += QStringLiteral("\n## Agora\n%1, fuso %2.\n")
                     .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")),
                          bot.value("timezone").toString().isEmpty() ? QStringLiteral("UTC") : bot.value("timezone").toString());
@@ -3195,6 +3215,20 @@ void ChatViewModel::handleHubTool(const QString &key, const QString &botId, cons
         }
         QJsonObject arguments = args.value("arguments").isObject() ? args.value("arguments").toObject() : QJsonObject();
         mcpCallTool(server, toolName, arguments, done);
+        return;
+    }
+
+    if (name == QLatin1String("goal_status")) {
+        const QJsonObject res = zabot::goals::control::goalStatusJson(args.value("run_id").toString().trimmed());
+        done(res.value("ok").toBool(false), res.value("summary").toString());
+        return;
+    }
+
+    if (name == QLatin1String("goal_stop")) {
+        const QJsonObject res = zabot::goals::control::requestGoalStop(
+                args.value("run_id").toString().trimmed(),
+                args.value("reason").toString(QStringLiteral("pedido pelo chat (goal_stop)")));
+        done(res.value("ok").toBool(false), res.value("message").toString());
         return;
     }
 

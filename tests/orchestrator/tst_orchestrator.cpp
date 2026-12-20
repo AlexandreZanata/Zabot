@@ -1,0 +1,355 @@
+#include "core/bus/AgentBus.h"
+#include "core/goals/GoalControl.h"
+#include "core/hub/HubServer.h"
+#include "core/orchestrator/OrchestratorStore.h"
+#include "core/orchestrator/TaskGraph.h"
+#include "core/router/AgentRouter.h"
+#include "core/workspace/WorkspaceManager.h"
+
+#include <QDir>
+#include <QFile>
+#include <QProcess>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace zabot;
+
+namespace {
+
+int gitSync(const QString &cwd, const QStringList &args)
+{
+    QProcess p;
+    p.setWorkingDirectory(cwd);
+    p.start(QStringLiteral("git"), args);
+    p.waitForFinished(30000);
+    return p.exitCode();
+}
+
+QString gitOut(const QString &cwd, const QStringList &args)
+{
+    QProcess p;
+    p.setWorkingDirectory(cwd);
+    p.start(QStringLiteral("git"), args);
+    p.waitForFinished(30000);
+    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+} // namespace
+
+class TestOrchestrator : public QObject
+{
+    Q_OBJECT
+private slots:
+    void taskGraphIdempotencyCycleAndDepth()
+    {
+        orchestrator::TaskGraph g;
+        orchestrator::TaskRecord t1;
+        t1.title = QStringLiteral("Implementar A");
+        t1.prompt = QStringLiteral("Criar a.txt");
+        t1.idempotencyKey = QStringLiteral("key-task-a-1");
+        t1.priority = 1;
+        const auto r1 = g.addTask(t1);
+        QVERIFY(r1.ok);
+        QVERIFY(!r1.deduplicated);
+
+        // Repeat with same idempotency_key must deduplicate.
+        const auto r1dup = g.addTask(t1);
+        QVERIFY(r1dup.ok);
+        QVERIFY(r1dup.deduplicated);
+        QCOMPARE(r1dup.taskId, r1.taskId);
+
+        // Depth > 3 rejected.
+        orchestrator::TaskRecord tooDeep;
+        tooDeep.title = QStringLiteral("Deep");
+        tooDeep.prompt = QStringLiteral("x");
+        tooDeep.idempotencyKey = QStringLiteral("key-deep-01");
+        tooDeep.depth = 4;
+        QVERIFY(!g.addTask(tooDeep).ok);
+
+        // Missing dependency rejected.
+        orchestrator::TaskRecord badDep;
+        badDep.title = QStringLiteral("BadDep");
+        badDep.prompt = QStringLiteral("x");
+        badDep.idempotencyKey = QStringLiteral("key-baddep-1");
+        badDep.dependsOn = { QStringLiteral("does-not-exist") };
+        QVERIFY(!g.addTask(badDep).ok);
+
+        // Dependent task + priority ordering + cascade cancel.
+        orchestrator::TaskRecord t2;
+        t2.title = QStringLiteral("Revisar A");
+        t2.prompt = QStringLiteral("Revisar a.txt");
+        t2.role = QStringLiteral("review");
+        t2.idempotencyKey = QStringLiteral("key-task-b-1");
+        t2.dependsOn = { r1.taskId };
+        const auto r2 = g.addTask(t2);
+        QVERIFY(r2.ok);
+        QCOMPARE(g.readyTasks().size(), 1);
+        QCOMPARE(g.readyTasks().first().taskId, r1.taskId);
+
+        const QStringList cancelled = g.cancelTask(r1.taskId, QStringLiteral("teste"), true);
+        QCOMPARE(cancelled.size(), 2);
+        QVERIFY(g.allTerminal());
+    }
+
+    void taskGraphResumeEpoch()
+    {
+        orchestrator::TaskGraph g;
+        orchestrator::TaskRecord t;
+        t.title = QStringLiteral("Long");
+        t.prompt = QStringLiteral("Work");
+        t.idempotencyKey = QStringLiteral("key-resume-1");
+        const auto r = g.addTask(t);
+        QVERIFY(r.ok);
+        auto *rec = g.find(r.taskId);
+        rec->status = QStringLiteral("working");
+        rec->bootEpoch = 1;
+
+        const QStringList inter = g.markInterruptedFromOldEpoch(2);
+        QCOMPARE(inter, QStringList{ r.taskId });
+        QCOMPARE(g.find(r.taskId)->status, QStringLiteral("interrupted"));
+        const QStringList requeued = g.requeueInterrupted();
+        QCOMPARE(requeued, QStringList{ r.taskId });
+        QCOMPARE(g.find(r.taskId)->status, QStringLiteral("queued"));
+    }
+
+    void routerDiversityQuotaAndCircuitBreaker()
+    {
+        router::AgentRouter rt;
+        rt.setCircuitThreshold(2);
+        rt.setFailureCooldownMs(60000);
+        rt.setQuotaCooldownMs(120000);
+
+        router::ProfileEntry claude;
+        claude.profile.id = QStringLiteral("claude-haiku");
+        claude.profile.agent = QStringLiteral("claude-code");
+        claude.profile.model = QStringLiteral("haiku");
+        router::ProfileEntry oc;
+        oc.profile.id = QStringLiteral("oc-ds");
+        oc.profile.agent = QStringLiteral("opencode");
+        oc.profile.model = QStringLiteral("opencode-go/deepseek-v4.1-flash");
+
+        rt.setProfiles({ claude, oc });
+        rt.setRoleOrder(QStringLiteral("implement"), { QStringLiteral("claude-haiku"), QStringLiteral("oc-ds") }, router::Strategy::Rotate);
+        rt.setRoleOrder(QStringLiteral("review"), { QStringLiteral("claude-haiku"), QStringLiteral("oc-ds") }, router::Strategy::Failover);
+
+        // Diversity: exclude claude-code picks opencode.
+        router::SelectionRequest req;
+        req.role = QStringLiteral("review");
+        req.excludeProviders = { QStringLiteral("claude-code") };
+        QCOMPARE(rt.select(req, 1000), QStringLiteral("oc-ds"));
+
+        // Quota exhaustion moves oc-ds to cooldown.
+        rt.recordFailure(QStringLiteral("oc-ds"), true, QStringLiteral("429 quota"), 1000);
+        QCOMPARE(rt.select(req, 2000), QString());
+        // Still available for claude-haiku without excludeProviders.
+        req.excludeProviders.clear();
+        QCOMPARE(rt.select(req, 2000), QStringLiteral("claude-haiku"));
+
+        // Warm tie-break prefers warm session.
+        rt.clearCooldown(QStringLiteral("oc-ds"));
+        rt.setWarm(QStringLiteral("oc-ds"), true);
+        req.strategy = router::Strategy::LeastLoaded;
+        QCOMPARE(rt.select(req, 3000), QStringLiteral("oc-ds"));
+    }
+
+    void busImmediatePushDedupeAndPriority()
+    {
+        bus::AgentBus b;
+        QStringList received;
+        b.registerRecipient(QStringLiteral("principal:a"), true, [&](const bus::Envelope &e, bool warm) {
+            QVERIFY(warm);
+            received << e.body;
+        });
+
+        bus::Envelope e1;
+        e1.from = QStringLiteral("principal:orch");
+        e1.to = QStringLiteral("principal:a");
+        e1.kind = QStringLiteral("ask");
+        e1.body = QStringLiteral("msg-1");
+        e1.dedupeKey = QStringLiteral("dup-1");
+        const auto r1 = b.send(e1);
+        QVERIFY(r1.delivered);
+        QVERIFY(r1.warm);
+        QVERIFY(!r1.deduplicated);
+
+        // Duplicate key ignored.
+        const auto rDup = b.send(e1);
+        QVERIFY(rDup.deduplicated);
+        QCOMPARE(received.size(), 1);
+
+        // While busy, messages queue by priority desc.
+        bus::Envelope low;
+        low.from = QStringLiteral("p:o"); low.to = QStringLiteral("principal:a");
+        low.body = QStringLiteral("low"); low.priority = 1;
+        bus::Envelope high;
+        high.from = QStringLiteral("p:o"); high.to = QStringLiteral("principal:a");
+        high.body = QStringLiteral("high"); high.priority = 9;
+        b.send(low);
+        b.send(high);
+        QCOMPARE(b.queueLength(QStringLiteral("principal:a")), 2);
+
+        b.setRecipientState(QStringLiteral("principal:a"), true, false);
+        QCOMPARE(received, QStringList({ QStringLiteral("msg-1"), QStringLiteral("high") }));
+        b.setRecipientState(QStringLiteral("principal:a"), true, false);
+        QCOMPARE(received, QStringList({ QStringLiteral("msg-1"), QStringLiteral("high"), QStringLiteral("low") }));
+
+        const QString h = bus::HandoffComposer::compose(QStringLiteral("p:1"), QStringLiteral("p:2"),
+                                                        QStringLiteral("demo"), QStringLiteral("t1"),
+                                                        QStringLiteral("Feito"), QStringLiteral("Revisar"),
+                                                        { { QStringLiteral("board"), {}, QStringLiteral("plano"), {}, {} } },
+                                                        { QStringLiteral("item novo") });
+        QVERIFY(h.contains(QStringLiteral("quadro:plano")));
+        QVERIFY(h.contains(QStringLiteral("item novo")));
+    }
+
+    void hubScopesAndTransportSelection()
+    {
+        hub::HubServer hub;
+        const auto orch = hub.createPrincipal(QStringLiteral("principal:orch"), {}, QStringLiteral("orchestrator"), 0);
+        const auto rev = hub.createPrincipal(QStringLiteral("principal:rev"), QStringLiteral("t1"), QStringLiteral("review"), 1);
+
+        QVERIFY(hub::HubServer::toolAllowed(orch, QStringLiteral("task_create")));
+        QVERIFY(hub::HubServer::toolAllowed(orch, QStringLiteral("goal_status")));
+        QVERIFY(hub::HubServer::toolAllowed(orch, QStringLiteral("goal_stop")));
+        QVERIFY(!hub::HubServer::toolAllowed(rev, QStringLiteral("task_create")));
+        QVERIFY(hub::HubServer::toolAllowed(rev, QStringLiteral("task_result")));
+        QVERIFY(hub.authenticate(orch.token) != nullptr);
+        QVERIFY(hub.authenticate(QStringLiteral("wrong")) == nullptr);
+
+        // Transport negotiation: acp > http > stdio bridge.
+        QTemporaryDir td;
+        QString err;
+        QVERIFY2(hub.start(td.path() + QStringLiteral("/hub.sock"), true, &err), qPrintable(err));
+        const QJsonArray acpSrvs = hub.mcpServersForAgent(orch, QJsonObject{ { "mcpCapabilities", QJsonObject{ { "acp", true }, { "http", true } } } });
+        QCOMPARE(acpSrvs.first().toObject().value("type").toString(), QStringLiteral("acp"));
+        const QJsonArray httpSrvs = hub.mcpServersForAgent(orch, QJsonObject{ { "mcpCapabilities", QJsonObject{ { "http", true } } } });
+        QCOMPARE(httpSrvs.first().toObject().value("type").toString(), QStringLiteral("http"));
+        QVERIFY(httpSrvs.first().toObject().value("url").toString().startsWith(QStringLiteral("http://127.0.0.1:")));
+        const QJsonArray stdioSrvs = hub.mcpServersForAgent(orch, QJsonObject{ { "mcpCapabilities", QJsonObject{} } }, QStringLiteral("/bin/zabotctl"));
+        QCOMPARE(stdioSrvs.first().toObject().value("type").toString(), QStringLiteral("stdio"));
+        hub.stop();
+    }
+
+    void storeBoardCasArtifactsAndGoalAlerts()
+    {
+        QTemporaryDir td;
+        qputenv("ZABOT_DATA_DIR", td.path().toUtf8());
+        orchestrator::OrchestratorStore store(td.path() + QStringLiteral("/runs/r1"));
+        orchestrator::OrchestratorState st;
+        st.runId = QStringLiteral("r1");
+
+        int v = 0;
+        QString err;
+        QVERIFY(store.writeBoard(st, QStringLiteral("plan"), QStringLiteral("v1"), QStringLiteral("orch"), 0, &v, &err));
+        QCOMPARE(v, 1);
+        QVERIFY(!store.writeBoard(st, QStringLiteral("plan"), QStringLiteral("bad"), QStringLiteral("other"), 0, &v, &err));
+        QVERIFY(store.writeBoard(st, QStringLiteral("plan"), QStringLiteral("v2"), QStringLiteral("other"), 1, &v, &err));
+        QCOMPARE(v, 2);
+
+        const auto art = store.putArtifact(st, QByteArray("hello world"), QStringLiteral("nota"), QStringLiteral("t1"));
+        QByteArray out;
+        bool trunc = false;
+        orchestrator::ArtifactRecord meta;
+        QVERIFY(store.getArtifact(st, art.artifactId, {}, 5, &meta, &out, &trunc));
+        QCOMPARE(out, QByteArray("hello"));
+        QVERIFY(trunc);
+
+        // Goal alerts persistence & control status JSON.
+        goals::control::appendGoalAlert(QStringLiteral("g1"), QStringLiteral("stalled"), QStringLiteral("3 iter sem melhora"));
+        const QJsonArray alerts = goals::control::recentGoalAlerts(QStringLiteral("g1"), 5);
+        QCOMPARE(alerts.size(), 1);
+        QCOMPARE(alerts.first().toObject().value("kind").toString(), QStringLiteral("stalled"));
+    }
+
+    void workspaceCheckpointAndMergeCas()
+    {
+        QTemporaryDir td;
+        const QString repo = td.path() + QStringLiteral("/repo");
+        QDir().mkpath(repo);
+        QCOMPARE(gitSync(repo, { "init", "-q", "-b", "main" }), 0);
+        QCOMPARE(gitSync(repo, { "config", "user.name", "t" }), 0);
+        QCOMPARE(gitSync(repo, { "config", "user.email", "t@example.invalid" }), 0);
+        {
+            QFile f(repo + QStringLiteral("/base.txt"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("base\n");
+        }
+        QCOMPARE(gitSync(repo, { "add", "-A" }), 0);
+        QCOMPARE(gitSync(repo, { "commit", "-q", "-m", "init" }), 0);
+        const QString base = gitOut(repo, { "rev-parse", "HEAD" });
+        const QString targetRef = QStringLiteral("refs/heads/zabot/run/t/head");
+        QCOMPARE(gitSync(repo, { "update-ref", targetRef, base }), 0);
+
+        const QString wt1 = td.path() + QStringLiteral("/wt1");
+        const QString wt2 = td.path() + QStringLiteral("/wt2");
+        bool ok1 = false, ok2 = false;
+        QEventLoop loop;
+        int left = 2;
+        auto tick = [&]() { if (--left == 0) loop.quit(); };
+        workspace::WorktreeManager::ensureWorktree(this, repo, wt1, QStringLiteral("zabot/run/t/1"), base,
+                                                   [&](bool ok, const workspace::WorktreeInfo &, const QString &) { ok1 = ok; tick(); });
+        workspace::WorktreeManager::ensureWorktree(this, repo, wt2, QStringLiteral("zabot/run/t/2"), base,
+                                                   [&](bool ok, const workspace::WorktreeInfo &, const QString &) { ok2 = ok; tick(); });
+        loop.exec();
+        QVERIFY(ok1 && ok2);
+
+        {
+            QFile f1(wt1 + QStringLiteral("/a.txt"));
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write("from-1\n");
+            QFile f2(wt2 + QStringLiteral("/b.txt"));
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write("from-2\n");
+        }
+
+        // Checkpoint without touching index, then commit both and CAS-merge sequentially.
+        QString cp1, c1, c2;
+        bool cpOk = false, cm1 = false, cm2 = false;
+        QEventLoop l2;
+        workspace::CheckpointService::createCheckpoint(this, wt1, QStringLiteral("refs/zabot/cp/t/1/1"), QStringLiteral("cp"),
+                                                       [&](bool ok, const QString &rev, const QString &) {
+            cpOk = ok; cp1 = rev; l2.quit();
+        });
+        l2.exec();
+        QVERIFY(cpOk && !cp1.isEmpty());
+
+        QEventLoop l3;
+        int lc = 2;
+        workspace::WorktreeManager::commitAll(this, wt1, QStringLiteral("c1"), [&](bool ok, bool, const QString &c, const QString &) {
+            cm1 = ok; c1 = c; if (--lc == 0) l3.quit();
+        });
+        workspace::WorktreeManager::commitAll(this, wt2, QStringLiteral("c2"), [&](bool ok, bool, const QString &c, const QString &) {
+            cm2 = ok; c2 = c; if (--lc == 0) l3.quit();
+        });
+        l3.exec();
+        QVERIFY(cm1 && cm2);
+
+        workspace::MergeResult m1, m2;
+        QEventLoop l4;
+        workspace::MergeService::mergeCas(this, repo, targetRef, base, base, c1, QStringLiteral("m1"),
+                                          [&](const workspace::MergeResult &r) { m1 = r; l4.quit(); });
+        l4.exec();
+        QCOMPARE(m1.status, workspace::MergeResult::Status::Merged);
+
+        // Stale expected rev causes CasConflict.
+        workspace::MergeResult stale;
+        QEventLoop l5;
+        workspace::MergeService::mergeCas(this, repo, targetRef, base, base, c2, QStringLiteral("stale"),
+                                          [&](const workspace::MergeResult &r) { stale = r; l5.quit(); });
+        l5.exec();
+        QCOMPARE(stale.status, workspace::MergeResult::Status::CasConflict);
+
+        // Current rev merges cleanly with both a.txt and b.txt present!
+        QEventLoop l6;
+        workspace::MergeService::mergeCas(this, repo, targetRef, m1.newCommit, base, c2, QStringLiteral("m2"),
+                                          [&](const workspace::MergeResult &r) { m2 = r; l6.quit(); });
+        l6.exec();
+        QCOMPARE(m2.status, workspace::MergeResult::Status::Merged);
+        QVERIFY(gitOut(repo, { "show", targetRef + QStringLiteral(":a.txt") }) == QStringLiteral("from-1"));
+        QVERIFY(gitOut(repo, { "show", targetRef + QStringLiteral(":b.txt") }) == QStringLiteral("from-2"));
+    }
+};
+
+QTEST_MAIN(TestOrchestrator)
+#include "tst_orchestrator.moc"

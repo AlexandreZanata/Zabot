@@ -30,16 +30,16 @@ The `hub` is the **only** MCP server a native agent receives (ADR-0009). It arri
 | `whatsapp_read` / `whatsapp_act` | Reading and actions on WhatsApp through the sidecar | `chat`, `channel` | exists |
 | `browser_navigate`, `browser_snapshot`, `browser_act`, `browser_evaluate` | Internal browser (served by the provider UI) | `chat` | exists |
 | `room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`, `file_fetch` | Room tools | `room` | exists |
-| `task_create` | Creates a subtask in the DAG (the router picks the agent if omitted) | `orchestrator`, `implement` | F1 |
-| `task_status` | State of one or more tasks, without waiting | `orchestrator`, `implement` | F1 |
-| `task_wait` | Event-driven wait (≤ 60 s per call, repeatable) | `orchestrator`, `implement` | F1 |
-| `task_result` | Summary, branch, diffstat, verification, artifacts | `orchestrator`, `implement`, `review` | F1 |
-| `task_cancel` | Cancels, cascading by default | `orchestrator` | F1 |
-| `handoff` | Passes the turn with a compact handoff (see `native-agents-and-rotation.md` §6) | `room`, run | F1 |
-| `board_read` / `board_write` | Run board (`me_board`), with CAS via `expected_version` | all in the run | F1 |
-| `artifact_put` / `artifact_get` | Artifacts by reference (`me_artifacts`, `ev_blobs`) | all in the run | F1 |
-| `goal_status` / `goal_stop` | State of a continuous goal run and a stop request from the chat ("pare o loop", "stop the loop"), equivalent to `zabotctl goal status/stop` (ADR-0010) | `chat`, `orchestrator` | F1 |
-| `agents_available` | Rotation candidates for a role: warm/cold, quota headroom, average latency | `orchestrator` | F1 |
+| `task_create` | Creates a subtask in the DAG (the router picks the agent if omitted) | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
+| `task_status` | State of one or more tasks, without waiting | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
+| `task_wait` | Event-driven wait (≤ 60 s per call, repeatable) | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
+| `task_result` | Summary, branch, diffstat, verification, artifacts | `orchestrator`, `implement`, `review` | exists (ADR-0015, `zabotorch`) |
+| `task_cancel` | Cancels, cascading by default | `orchestrator` | exists (ADR-0015, `zabotorch`) |
+| `handoff` | Passes the turn with a compact handoff (see `native-agents-and-rotation.md` §6) | `room`, `orchestrator`, `implement`, `review` | exists (ADR-0015, `zabotorch`) |
+| `board_read` / `board_write` | Run board (`me_board`), with CAS via `expected_version` | all in the run | exists (ADR-0015, `zabotorch`) |
+| `artifact_put` / `artifact_get` | Artifacts by reference (`me_artifacts`, `ev_blobs`) | all in the run | exists (ADR-0015, `zabotorch`) |
+| `goal_status` / `goal_stop` | State (with alerts) of a continuous goal run and a stop request from the chat or orchestrator, equivalent to `zabotctl goal status/stop` (ADR-0010, ADR-0015) | `chat`, `orchestrator` | exists (`Chat.cpp` + `HubServer`) |
+| `agents_available` | Rotation candidates for a role: warm/cold, quota headroom, average latency | `orchestrator` | exists (ADR-0015, `zabotorch`) |
 
 ## 2. Scopes by role
 

@@ -1,0 +1,60 @@
+{
+  "name": "multi-ai-graph-demo",
+  "project": "../../..",
+  "goal": "Implement the requested feature using parallel isolated worktrees, verify with tests, review across vendors, and integrate cleanly.",
+  "agents": {
+    "claude-haiku": {
+      "agent": "claude-code",
+      "model": "haiku",
+      "command": "claude-agent-acp"
+    },
+    "opencode-ds": {
+      "agent": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "command": "opencode",
+      "args": ["acp"]
+    },
+    "opencode-ds-free": {
+      "agent": "opencode",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "command": "opencode",
+      "args": ["acp"]
+    },
+    "opencode-muse-free": {
+      "agent": "opencode",
+      "model": "opencode/muse-ember-1.1-free",
+      "command": "opencode",
+      "args": ["acp"]
+    }
+  },
+  "roles": {
+    "orchestrator": { "agents": ["claude-haiku", "opencode-ds"], "assign": "failover" },
+    "implement": { "agents": ["opencode-ds-free", "opencode-muse-free", "opencode-ds"], "assign": "rotate" },
+    "review": { "agents": ["claude-haiku", "opencode-muse-free"], "assign": "failover" }
+  },
+  "limits": {
+    "max_concurrent": 3,
+    "max_tasks": 24,
+    "max_depth": 3,
+    "max_orchestrator_turns": 16,
+    "turn_timeout_s": 600,
+    "max_tool_calls": 40,
+    "max_warm_sessions": 6,
+    "idle_ttl_s": 600
+  },
+  "verify": {
+    "command": "ctest --output-on-failure",
+    "retries": 2,
+    "timeout_s": 600
+  },
+  "auto_integrate": true,
+  "diversity_for_review": true,
+  "permissions": "allow",
+  "sandbox": {
+    "mode": "auto",
+    "hide_home": true,
+    "agent_network": true,
+    "command_network": false,
+    "toolchains": true
+  }
+}

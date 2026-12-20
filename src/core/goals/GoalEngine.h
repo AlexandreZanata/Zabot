@@ -217,6 +217,7 @@ private:
     // monitor
     void triggerMonitor(const QString &why);
     void onMonitorTurn(const QString &profile, const TurnResult &r);
+    void applyGraphPatch(const QString &profile, const QJsonObject &patch);
 
     // prompts
     QString readInstructions(QByteArray *hash) const;

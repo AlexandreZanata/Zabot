@@ -232,6 +232,37 @@ private slots:
         QCOMPARE(b->value("notes").toString(), QStringLiteral("a {b}"));
         QVERIFY(!GoalEngine::extractJsonObject(QStringLiteral("sem json aqui")).has_value());
     }
+
+    void stepBudgetAndGraphPatchValidation()
+    {
+        QJsonObject o = validSpec();
+        o.insert("resilience", QJsonObject{ { "max_tool_calls", 12 } });
+        o.insert("monitor", QJsonObject{ { "role", "pesquisador" }, { "every_iterations", 2 }, { "allow_graph_patch", true } });
+        QStringList errors;
+        auto spec = load(o, &errors);
+        QVERIFY2(spec.has_value(), qPrintable(errors.join('\n')));
+        QCOMPARE(spec->maxToolCalls, 12);
+        QVERIFY(spec->monitorAllowGraphPatch);
+
+        // validateGoalGraph accepts valid edge extension and rejects cycles.
+        GoalSpec bad = *spec;
+        NodeSpec extra;
+        extra.id = QStringLiteral("review");
+        extra.type = NodeType::Agent;
+        extra.role = QStringLiteral("pesquisador");
+        extra.access = NodeAccess::Read;
+        extra.task = QStringLiteral("review");
+        bad.nodes.append(extra);
+        const int idxWrite = bad.nodeIndex(QStringLiteral("testar"));
+        const int idxRev = bad.nodeIndex(QStringLiteral("review"));
+        bad.edges.append({ idxWrite, idxRev });
+        errors.clear();
+        QVERIFY2(validateGoalGraph(&bad, &errors), qPrintable(errors.join('\n')));
+
+        bad.edges.append({ idxRev, idxWrite });
+        errors.clear();
+        QVERIFY(!validateGoalGraph(&bad, &errors));
+    }
 };
 
 QTEST_GUILESS_MAIN(TstGoalSpec)

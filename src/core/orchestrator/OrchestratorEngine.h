@@ -1,0 +1,159 @@
+#pragma once
+
+#include "../bus/AgentBus.h"
+#include "../hub/HubServer.h"
+#include "../pool/AgentPool.h"
+#include "../router/AgentRouter.h"
+#include "OrchestratorConfig.h"
+#include "OrchestratorStore.h"
+#include "TaskGraph.h"
+
+#include <QFileSystemWatcher>
+#include <QHash>
+#include <QLockFile>
+#include <QObject>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+
+namespace zabot::orchestrator {
+
+// Deterministic dynamic-graph multi-agent orchestrator (ADR-0015).
+// Coordinates native ACP agents (INV-01) via AgentRouter, AgentPool, AgentBus, HubServer,
+// WorktreeManager/CheckpointService/MergeService, and TaskGraph.
+class OrchestratorEngine : public QObject
+{
+    Q_OBJECT
+public:
+    enum ExitCode { ExitCompleted = 0, ExitSetupFailed = 2, ExitStopped = 3, ExitLimit = 4, ExitFailed = 5 };
+
+    struct Options {
+        QString runId;
+        bool resume = false;
+        QString zabotctlPath;
+        QString goalOverride;
+    };
+
+    OrchestratorEngine(OrchestratorConfig cfg, Options opts, QObject *parent = nullptr);
+    ~OrchestratorEngine() override;
+
+    bool start(QString *error);
+    void requestStop(const QString &reason, const QString &status = QStringLiteral("stopped"));
+    // Sends a follow-up goal prompt (used by `zabotctl acp` for multi-turn sessions).
+    void sendUserPrompt(const QString &prompt);
+
+    QString runId() const { return m_state.runId; }
+    QString runDir() const { return m_runDir; }
+    QString status() const { return m_state.status; }
+    QString finalSummary() const { return m_state.finalSummary; }
+    QList<TaskRecord> tasks() const { return m_graph.allTasks(); }
+    static QString newRunId(const QString &name);
+
+signals:
+    void log(const QString &line);
+    void textDelta(const QString &text);
+    void thoughtDelta(const QString &text);
+    void planChanged(const QVariantList &entries);
+    void toolActivity(const QString &taskId, const QString &title, const QString &status);
+    void finished(int exitCode);
+
+private:
+    struct Waiter {
+        quint64 id = 0;
+        QStringList taskIds;
+        bool waitAll = false;
+        QHash<QString, QString> initialStatuses;
+        QTimer *timer = nullptr;
+        hub::ToolReply reply;
+    };
+
+    void prepare();
+    void ensureIntegrationCheckout(std::function<void(bool ok, const QString &err)> done);
+    void updateIntegrationCheckout(const QString &rev, std::function<void(bool ok, const QString &err)> done);
+    void startOrchestratorTurn(const QString &prompt);
+    void onOrchestratorTurn(const pool::TurnResult &r);
+    void maybeWakeOrchestrator();
+    void scheduleReadyTasks();
+    void startTask(const QString &taskId);
+    void runTaskAgent(const QString &taskId, const QString &prompt);
+    void onTaskTurn(const QString &taskId, const pool::TurnResult &r);
+    void finalizeWriteTask(const QString &taskId);
+    void runVerify(const QString &taskId, const QString &cwd, std::function<void(bool ok, const QString &out)> done);
+    void integrateTask(const QString &taskId, int casAttempt);
+    void completeTask(const QString &taskId, const QString &summary);
+    void failTask(const QString &taskId, const QString &error);
+    void runMetricCheck(std::function<void(bool ok, std::optional<double> val, const QString &err)> done);
+
+    // Hub tool execution (scoped by Principal).
+    void handleHubTool(const hub::Principal &p, const QString &name, const QJsonObject &args, hub::ToolReply reply);
+    void toolTaskCreate(const hub::Principal &p, const QJsonObject &args, hub::ToolReply reply);
+    void toolTaskStatus(const QJsonObject &args, hub::ToolReply reply);
+    void toolTaskWait(const QJsonObject &args, hub::ToolReply reply);
+    void toolTaskResult(const QJsonObject &args, hub::ToolReply reply);
+    void toolTaskCancel(const QJsonObject &args, hub::ToolReply reply);
+    void toolHandoff(const hub::Principal &p, const QJsonObject &args, hub::ToolReply reply);
+    void toolBoardRead(const QJsonObject &args, hub::ToolReply reply);
+    void toolBoardWrite(const hub::Principal &p, const QJsonObject &args, hub::ToolReply reply);
+    void toolArtifactPut(const hub::Principal &p, const QJsonObject &args, hub::ToolReply reply);
+    void toolArtifactGet(const QJsonObject &args, hub::ToolReply reply);
+    void toolAgentsAvailable(const QJsonObject &args, hub::ToolReply reply);
+    void toolMessageAgent(const hub::Principal &p, const QJsonObject &args, hub::ToolReply reply);
+    void toolGoalStatus(const QJsonObject &args, hub::ToolReply reply);
+    void toolGoalStop(const QJsonObject &args, hub::ToolReply reply);
+
+    void notifyWaiters(const QString &changedTaskId);
+    void resolveWaiter(int index, bool timedOut);
+    void emitPlan();
+    void persist();
+    void event(const QString &type, const QString &stream, const QJsonObject &payload);
+    void say(const QString &line);
+    void onControlChanged();
+    void beginShutdown(const QString &status, const QString &reason);
+    void finishRun(const QString &status, const QString &reason, int exitCode);
+
+    QString orchestratorSystemPrompt() const;
+    QString initialOrchestratorPrompt() const;
+    QString wakeupOrchestratorPrompt() const;
+    QString taskSystemPrompt(const TaskRecord &t) const;
+    QString taskUserPrompt(const TaskRecord &t) const;
+    goals::SandboxPolicy buildSandbox(const goals::AgentProfile &profile, const QString &cwd, bool isCommand = false) const;
+    QProcessEnvironment commandEnv() const;
+    bool hitsMetricTarget(double value) const;
+
+    OrchestratorConfig m_cfg;
+    Options m_opts;
+    OrchestratorState m_state;
+    QString m_runDir;
+    QString m_integrationDir;
+    std::unique_ptr<OrchestratorStore> m_store;
+    std::unique_ptr<QLockFile> m_lock;
+    QFileSystemWatcher m_watcher;
+    QTimer m_deadlineTimer;
+
+    TaskGraph m_graph;
+    router::AgentRouter m_router;
+    pool::AgentPool m_pool;
+    bus::AgentBus m_bus;
+    hub::HubServer m_hub;
+
+    hub::Principal m_orchPrincipal;
+    QHash<QString, hub::Principal> m_taskPrincipals;
+    QHash<QString, QString> m_pendingBusReplies;
+    QList<Waiter> m_waiters;
+    quint64 m_nextWaiterId = 1;
+
+    bool m_orchBusy = false;
+    bool m_orchDoneWave = false;
+    bool m_needWakeup = false;
+    bool m_metricRunning = false;
+    bool m_stopRequested = false;
+    bool m_finished = false;
+    QString m_stopStatus;
+    QString m_stopReason;
+    QString m_lastOrchText;
+    QString m_lastWaveNote;
+    qint64 m_startedMs = 0;
+};
+
+} // namespace zabot::orchestrator

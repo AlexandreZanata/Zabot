@@ -1,7 +1,7 @@
 # Zabot AI-first manifest: single source of the product constants.
 # Rule (INV-14): if you change a value here, update the pages that cite it in the same PR.
 manifest_version: 1
-updated: "2026-12-19"
+updated: "2026-12-20"
 
 product:
   name: Zabot
@@ -48,8 +48,8 @@ binaries:
     role: core (orchestrator, ACP sessions, policies, persistence)
     state: "planned: F2 (as the libzabotcore library since F0)"
   - name: zabotctl
-    role: CLI, backup/import, ACP bridge (editors) and MCP
-    state: "partial: goal subcommand exists (ADR-0010); import-legacy in F0; the rest in F2"
+    role: CLI, backup/import, ACP facade (single-agent graph orchestrator) and stdio MCP hub bridge
+    state: "partial: goal (ADR-0010), run/acp/hub-bridge (ADR-0015) exist; import-legacy in F0; the rest in F2"
   - name: zabot-sandbox
     role: per-task sandbox (bwrap + Landlock + seccomp + no_new_privs)
     state: "planned: F1"
@@ -117,6 +117,7 @@ decisions:
   ADR-0009: {title: "MCP gateway in the core", status: accepted}
   ADR-0010: {title: "Continuous goal — autonomous loop driven by an instructions file", status: accepted}
   ADR-0011: {title: "English documentation; product UI stays PT-BR", status: accepted}
+  ADR-0015: {title: "Dynamic graph orchestrator and single-agent ACP facade brought forward from F1/F2", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.

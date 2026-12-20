@@ -552,12 +552,13 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     // --- monitor ---
     if (o.contains("monitor")) {
         const QJsonObject m = r.object(o, "monitor", "goal.json", false);
-        r.unknownKeys(m, { "role", "every_minutes", "every_iterations" }, QStringLiteral("monitor"));
+        r.unknownKeys(m, { "role", "every_minutes", "every_iterations", "allow_graph_patch" }, QStringLiteral("monitor"));
         spec.monitorRole = r.str(m, "role", "monitor", true);
         if (!spec.monitorRole.isEmpty() && !spec.roles.contains(spec.monitorRole))
             r.error(QStringLiteral("monitor.role: papel \"%1\" não existe em \"roles\".").arg(spec.monitorRole));
         spec.monitorEveryMinutes = r.integer(m, "every_minutes", "monitor", 30, 0, 7 * 24 * 60);
         spec.monitorEveryIterations = r.integer(m, "every_iterations", "monitor", 0, 0, 100000);
+        spec.monitorAllowGraphPatch = r.boolean(m, "allow_graph_patch", "monitor", false);
         if (spec.monitorEveryMinutes == 0 && spec.monitorEveryIterations == 0)
             r.error(QStringLiteral("monitor: defina \"every_minutes\" ou \"every_iterations\" maior que zero."));
     }
@@ -565,7 +566,7 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     // --- resilience ---
     const QJsonObject res = r.object(o, "resilience", "goal.json", false);
     r.unknownKeys(res, { "turn_timeout_s", "node_retries", "session_max_turns", "backoff_s", "quota_cooldown_s",
-                         "failure_cooldown_s", "max_warm_sessions", "salvage_on_timeout" }, QStringLiteral("resilience"));
+                         "failure_cooldown_s", "max_warm_sessions", "salvage_on_timeout", "max_tool_calls" }, QStringLiteral("resilience"));
     spec.turnTimeoutS = r.integer(res, "turn_timeout_s", "resilience", 1800, 1, 7 * 24 * 3600);
     spec.nodeRetries = r.integer(res, "node_retries", "resilience", 2, 0, 100);
     spec.sessionMaxTurns = r.integer(res, "session_max_turns", "resilience", 20, 1, 100000);
@@ -573,6 +574,7 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     spec.failureCooldownS = r.integer(res, "failure_cooldown_s", "resilience", 120, 0, 7 * 24 * 3600);
     spec.maxWarmSessions = r.integer(res, "max_warm_sessions", "resilience", 8, 1, 256);
     spec.salvageOnTimeout = r.boolean(res, "salvage_on_timeout", "resilience", true);
+    spec.maxToolCalls = r.integer(res, "max_tool_calls", "resilience", 0, 0, 1000);
     if (res.contains("backoff_s")) {
         spec.backoffS.clear();
         const QJsonArray b = res.value("backoff_s").toArray();
@@ -643,6 +645,100 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     if (!errors->isEmpty())
         return std::nullopt;
     return spec;
+}
+
+bool validateGoalGraph(GoalSpec *spec, QStringList *errors)
+{
+    if (!spec || !errors)
+        return false;
+    const int before = errors->size();
+    if (spec->nodes.isEmpty() || spec->nodes.size() > 16) {
+        errors->append(QStringLiteral("graph.nodes deve conter entre 1 e 16 nós."));
+        return false;
+    }
+    QSet<QString> seen;
+    for (const NodeSpec &n : std::as_const(spec->nodes)) {
+        if (n.id.isEmpty() || seen.contains(n.id)) {
+            errors->append(QStringLiteral("graph.nodes: id vazio ou duplicado \"%1\".").arg(n.id));
+            return false;
+        }
+        seen.insert(n.id);
+        if (n.type == NodeType::Agent && !n.role.isEmpty() && !spec->roles.contains(n.role))
+            errors->append(QStringLiteral("graph.nodes.%1: papel desconhecido \"%2\".").arg(n.id, n.role));
+        if (n.type == NodeType::Agent && n.role.isEmpty() && n.continueFrom.isEmpty())
+            errors->append(QStringLiteral("graph.nodes.%1: exige role ou continue.").arg(n.id));
+    }
+    spec->preds.fill({}, spec->nodes.size());
+    QVector<QPair<int, int>> cleanEdges;
+    for (const auto &e : std::as_const(spec->edges)) {
+        if (e.first < 0 || e.first >= spec->nodes.size() || e.second < 0 || e.second >= spec->nodes.size()) {
+            errors->append(QStringLiteral("graph.edges: índice de nó inválido."));
+            continue;
+        }
+        if (e.first == e.second) {
+            errors->append(QStringLiteral("graph.edges: aresta de um nó para ele mesmo."));
+            continue;
+        }
+        if (!spec->preds[e.second].contains(e.first)) {
+            spec->preds[e.second].append(e.first);
+            cleanEdges.append(e);
+        }
+    }
+    spec->edges = cleanEdges;
+    spec->topoOrder.clear();
+    QVector<int> indeg(spec->nodes.size(), 0);
+    for (const auto &e : std::as_const(spec->edges))
+        ++indeg[e.second];
+    QVector<int> queue;
+    for (int i = 0; i < indeg.size(); ++i) {
+        if (indeg[i] == 0)
+            queue.append(i);
+    }
+    while (!queue.isEmpty()) {
+        const int n = queue.takeFirst();
+        spec->topoOrder.append(n);
+        for (const auto &e : std::as_const(spec->edges)) {
+            if (e.first == n && --indeg[e.second] == 0)
+                queue.append(e.second);
+        }
+    }
+    if (spec->topoOrder.size() != spec->nodes.size()) {
+        errors->append(QStringLiteral("graph: há um ciclo entre os nós."));
+        return false;
+    }
+    for (int i = 0; i < spec->nodes.size(); ++i) {
+        NodeSpec &n = spec->nodes[i];
+        const bool writes = n.type == NodeType::Command || n.access == NodeAccess::Write;
+        if (writes) {
+            for (int j = 0; j < spec->nodes.size(); ++j) {
+                if (j != i && !spec->isAncestor(i, j) && !spec->isAncestor(j, i)) {
+                    errors->append(QStringLiteral("graph: \"%1\" altera o worktree e pode rodar junto com \"%2\".")
+                                           .arg(n.id, spec->nodes[j].id));
+                }
+            }
+        }
+        if (!n.continueFrom.isEmpty()) {
+            const int c = spec->nodeIndex(n.continueFrom);
+            if (c < 0 || spec->nodes[c].type != NodeType::Agent)
+                errors->append(QStringLiteral("graph.nodes.%1.continue: \"%2\" não é um nó de agente.").arg(n.id, n.continueFrom));
+            else if (!spec->isAncestor(c, i))
+                errors->append(QStringLiteral("graph.nodes.%1.continue: \"%2\" precisa ser ancestral deste nó.").arg(n.id, n.continueFrom));
+            else if (n.role.isEmpty()) {
+                int k = c;
+                while (spec->nodes[k].role.isEmpty() && !spec->nodes[k].continueFrom.isEmpty())
+                    k = spec->nodeIndex(spec->nodes[k].continueFrom);
+                n.role = spec->nodes[k].role;
+            }
+        }
+    }
+    if (spec->verify && spec->verify->repairTurns > 0) {
+        bool writer = false;
+        for (const NodeSpec &n : std::as_const(spec->nodes))
+            writer = writer || (n.type == NodeType::Agent && n.access == NodeAccess::Write && !n.role.isEmpty());
+        if (!writer)
+            errors->append(QStringLiteral("goal.verify.repair_turns exige uma etapa de agente com escrita."));
+    }
+    return errors->size() == before;
 }
 
 } // namespace zabot::goals

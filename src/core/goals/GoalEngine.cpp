@@ -1,6 +1,7 @@
 #include "GoalEngine.h"
 
 #include "Git.h"
+#include "GoalControl.h"
 #include "ProcessTask.h"
 
 #include <QCryptographicHash>
@@ -1038,9 +1039,12 @@ void GoalEngine::reportStall(int k)
         p.insert("best_metric", *m_state.bestMetric);
     p.insert("summaries", summaries);
     event(QStringLiteral("goals.stalled"), p);
+    const QString lastWord = summaries.isEmpty() ? QStringLiteral("(nenhum resumo)") : summaries.last().toString();
+    control::appendGoalAlert(m_state.runId, QStringLiteral("stalled"),
+                             QStringLiteral("%1 iterações sem melhora. Última palavra: %2").arg(since).arg(lastWord), p);
     say(QStringLiteral("Atenção: %1 iterações seguidas sem melhora. Última palavra dos agentes: %2")
             .arg(since)
-            .arg(summaries.isEmpty() ? QStringLiteral("(nenhum resumo)") : summaries.last().toString()));
+            .arg(lastWord));
 }
 
 bool GoalEngine::salvageNode(int k, int i)
@@ -1065,6 +1069,9 @@ bool GoalEngine::salvageNode(int k, int i)
     p.insert("node", m_spec.nodes[i].id);
     p.insert("profile", nr.profile);
     event(QStringLiteral("goals.node_salvaged"), p);
+    control::appendGoalAlert(m_state.runId, QStringLiteral("node_salvaged"),
+                             QStringLiteral("Faixa %1 · %2: turno cortado; mudanças parciais enviadas para medição.")
+                                     .arg(k + 1).arg(m_spec.nodes[i].id), p);
     say(QStringLiteral("  faixa %1 · %2: tempo esgotado; as mudanças parciais vão para a medição.")
             .arg(k + 1).arg(m_spec.nodes[i].id));
     scheduleNodes(k);
@@ -2602,6 +2609,7 @@ AgentSlot *GoalEngine::obtainSlot(const QString &key, const QString &profile, co
         const AgentProfile prof = m_spec.agents.value(profile);
         slot = new AgentSlot(prof, cwd, m_runDir + QStringLiteral("/logs/agents/%1.log").arg(logName),
                              m_spec.allowPermissions, agentSandbox(prof, cwd), this);
+        slot->setMaxToolCalls(m_spec.maxToolCalls);
         m_slots.insert(key, slot);
         m_slotEpoch.insert(key, m_sessionEpoch);
     }
@@ -2726,7 +2734,120 @@ void GoalEngine::onMonitorTurn(const QString &profile, const TurnResult &r)
     p.insert("restart_sessions", restart);
     event(QStringLiteral("goals.monitor_reviewed"), p);
     say(QStringLiteral("Monitor: %1%2").arg(oneLine(notes, 200), restart ? QStringLiteral(" [sessões renovadas]") : QString()));
+    if (m_spec.monitorAllowGraphPatch && obj->value("graph_patch").isObject())
+        applyGraphPatch(profile, obj->value("graph_patch").toObject());
     persist();
+}
+
+void GoalEngine::applyGraphPatch(const QString &profile, const QJsonObject &patch)
+{
+    // ADR-0015: bounded, validated DAG mutations by the monitor. Never touches goal/metric/verify/protected/stop.
+    GoalSpec candidate = m_spec;
+    QJsonArray addedNodesJson;
+    QJsonArray removedNodesJson;
+    QJsonArray addedEdgesJson;
+    QJsonObject roleAssignJson;
+
+    const QJsonObject roleAssign = patch.value("role_assign").toObject();
+    for (auto it = roleAssign.begin(); it != roleAssign.end(); ++it) {
+        if (!candidate.roles.contains(it.key()))
+            continue;
+        const QString s = it.value().toString().trimmed();
+        if (s == QLatin1String("rotate")) candidate.roles[it.key()].assign = AssignStrategy::Rotate;
+        else if (s == QLatin1String("spread")) candidate.roles[it.key()].assign = AssignStrategy::Spread;
+        else if (s == QLatin1String("failover")) candidate.roles[it.key()].assign = AssignStrategy::Failover;
+        else continue;
+        roleAssignJson.insert(it.key(), s);
+    }
+
+    QStringList removeIds;
+    for (const QJsonValue &rv : patch.value("remove_nodes").toArray()) {
+        if (rv.isString())
+            removeIds << rv.toString().trimmed();
+    }
+    if (!removeIds.isEmpty()) {
+        QVector<int> keepOldToNew(candidate.nodes.size(), -1);
+        QVector<NodeSpec> kept;
+        for (int i = 0; i < candidate.nodes.size(); ++i) {
+            if (removeIds.contains(candidate.nodes[i].id)) {
+                removedNodesJson.append(candidate.nodes[i].id);
+                continue;
+            }
+            keepOldToNew[i] = kept.size();
+            kept.append(candidate.nodes[i]);
+        }
+        QVector<QPair<int, int>> remapped;
+        for (const auto &e : std::as_const(candidate.edges)) {
+            if (keepOldToNew[e.first] >= 0 && keepOldToNew[e.second] >= 0)
+                remapped.append({ keepOldToNew[e.first], keepOldToNew[e.second] });
+        }
+        candidate.nodes = kept;
+        candidate.edges = remapped;
+    }
+
+    for (const QJsonValue &nv : patch.value("add_nodes").toArray()) {
+        if (!nv.isObject())
+            continue;
+        const QJsonObject no = nv.toObject();
+        NodeSpec n;
+        n.id = no.value("id").toString().trimmed();
+        const QString type = no.value("type").toString(QStringLiteral("agent"));
+        if (type == QLatin1String("command")) {
+            n.type = NodeType::Command;
+            n.command = no.value("command").toString().trimmed();
+            n.onFail = no.value("on_fail").toString() == QLatin1String("continue") ? OnFail::Continue : OnFail::Discard;
+            if (n.command.isEmpty())
+                continue;
+        } else {
+            n.type = NodeType::Agent;
+            n.role = no.value("role").toString().trimmed();
+            n.task = no.value("task").toString().trimmed();
+            n.continueFrom = no.value("continue").toString().trimmed();
+            n.access = no.value("access").toString(QStringLiteral("read")) == QLatin1String("write")
+                    ? NodeAccess::Write : NodeAccess::Read;
+            if (n.task.isEmpty())
+                continue;
+        }
+        n.timeoutS = no.value("timeout_s").toInt(0);
+        candidate.nodes.append(n);
+        addedNodesJson.append(n.id);
+    }
+
+    for (const QJsonValue &ev : patch.value("add_edges").toArray()) {
+        const QJsonArray e = ev.toArray();
+        if (e.size() != 2 || !e[0].isString() || !e[1].isString())
+            continue;
+        const int a = candidate.nodeIndex(e[0].toString().trimmed());
+        const int b = candidate.nodeIndex(e[1].toString().trimmed());
+        if (a < 0 || b < 0)
+            continue;
+        candidate.edges.append({ a, b });
+        addedEdgesJson.append(QJsonArray{ e[0].toString(), e[1].toString() });
+    }
+
+    if (addedNodesJson.isEmpty() && removedNodesJson.isEmpty() && addedEdgesJson.isEmpty() && roleAssignJson.isEmpty())
+        return;
+
+    QStringList errs;
+    if (!validateGoalGraph(&candidate, &errs)) {
+        say(QStringLiteral("Monitor propôs graph_patch inválido (ignorado): %1").arg(errs.join(QStringLiteral("; "))));
+        return;
+    }
+    m_spec.roles = candidate.roles;
+    m_spec.nodes = candidate.nodes;
+    m_spec.edges = candidate.edges;
+    m_spec.preds = candidate.preds;
+    m_spec.topoOrder = candidate.topoOrder;
+    QJsonObject gp;
+    gp.insert("profile", profile);
+    gp.insert("iteration", m_state.iteration);
+    gp.insert("added_nodes", addedNodesJson);
+    gp.insert("removed_nodes", removedNodesJson);
+    gp.insert("added_edges", addedEdgesJson);
+    gp.insert("role_assign", roleAssignJson);
+    event(QStringLiteral("goals.graph_patched"), gp);
+    say(QStringLiteral("Monitor ajustou o grafo (+%1 nós, -%2 nós, +%3 arestas).")
+                .arg(addedNodesJson.size()).arg(removedNodesJson.size()).arg(addedEdgesJson.size()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2918,8 +3039,14 @@ QString GoalEngine::monitorPrompt() const
     s += QStringLiteral(
             "## Responda SOMENTE com um bloco JSON\n"
             "```json\n{\"notes\": \"orientação para os próximos experimentos (até 1500 caracteres)\", "
-            "\"lane_hints\": [\"direção para a faixa 1\", \"…\"], \"restart_sessions\": false}\n```\n"
-            "Use restart_sessions=true só se os agentes parecem presos num caminho (contexto viciado).\n");
+            "\"lane_hints\": [\"direção para a faixa 1\", \"…\"], \"restart_sessions\": false%1}\n```\n"
+            "Use restart_sessions=true só se os agentes parecem presos num caminho (contexto viciado).\n")
+            .arg(m_spec.monitorAllowGraphPatch
+                         ? QStringLiteral(", \"graph_patch\": {\"role_assign\": {}, \"add_nodes\": [], \"add_edges\": [], \"remove_nodes\": []}")
+                         : QString());
+    if (m_spec.monitorAllowGraphPatch) {
+        s += QStringLiteral("Opcional: em `graph_patch` você pode ajustar `role_assign` (rotate|spread|failover) ou adicionar/remover nós e arestas do DAG (nós de escrita nunca em paralelo; máx. 16 nós).\n");
+    }
     return s;
 }
 

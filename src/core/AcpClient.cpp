@@ -93,6 +93,9 @@ void AcpClient::start(const QString &program, const QStringList &args, const QSt
         const QJsonObject sessCaps = agentCaps.value("sessionCapabilities").toObject();
         m_supportsSystemPrompt = sessCaps.contains("systemPrompt") && !sessCaps.value("systemPrompt").isNull();
         m_canLoadSession = agentCaps.value("loadSession").toBool(false);
+        if (m_mcpServerFactory)
+            m_mcpServers = m_mcpServerFactory(agentCaps);
+        emit initialized(agentCaps);
         const bool withSp = !m_systemPrompt.isEmpty() && m_supportsSystemPrompt;
         if (!m_resumeSessionId.isEmpty() && m_canLoadSession)
             sendLoadSessionRequest();
@@ -329,6 +332,11 @@ void AcpClient::setAcpMcpTools(const QString &serverName, const QJsonArray &tool
     m_acpTools = tools;
 }
 
+void AcpClient::setMcpServerFactory(std::function<QJsonArray(const QJsonObject &agentCaps)> factory)
+{
+    m_mcpServerFactory = std::move(factory);
+}
+
 void AcpClient::setFsRoots(const QStringList &roots)
 {
     m_fsRoots.clear();
@@ -368,6 +376,12 @@ bool AcpClient::fsAllowed(const QString &path) const
 void AcpClient::completeMcpToolCall(const QString &token, bool ok, const QString &text,
                                     const QByteArray &imagePng)
 {
+    completeMcpToolCall(token, ok, text, QJsonObject(), imagePng);
+}
+
+void AcpClient::completeMcpToolCall(const QString &token, bool ok, const QString &text,
+                                    const QJsonObject &structuredContent, const QByteArray &imagePng)
+{
     if (!m_mcpPending.contains(token))
         return;
     const QJsonValue outerId = m_mcpPending.take(token);
@@ -393,6 +407,8 @@ void AcpClient::completeMcpToolCall(const QString &token, bool ok, const QString
     QJsonObject result;
     result.insert("resultType", "complete");
     result.insert("content", content);
+    if (!structuredContent.isEmpty())
+        result.insert("structuredContent", structuredContent);
     result.insert("isError", !ok);
     result.insert("_meta", meta);
     QJsonObject carrier;
@@ -431,7 +447,9 @@ void AcpClient::handleMcpMessage(const QJsonValue &outerId, const QJsonObject &p
         QJsonObject caps;
         caps.insert("tools", QJsonObject());
         result.insert("capabilities", caps);
-        result.insert("instructions", QStringLiteral("Ferramentas do zabot (navegador interno do agente)."));
+        result.insert("instructions", m_acpInstructions.isEmpty()
+                ? QStringLiteral("Ferramentas do zabot.")
+                : m_acpInstructions);
         result.insert("_meta", meta);
         result.insert("ttlMs", 3600000);
         result.insert("cacheScope", "private");

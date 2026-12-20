@@ -21,7 +21,8 @@ MAX_CANDIDATES = 60
 
 
 def evaluator():
-    spec = importlib.util.spec_from_file_location("probe_evaluate", os.path.join("bench", "evaluate.py"))
+    base = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location("probe_evaluate", os.path.join(base, "bench", "evaluate.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

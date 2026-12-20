@@ -1,8 +1,15 @@
-// zabotctl — the Zabot CLI. For now, only the "goal" subcommand (continuous goal, ADR-0010).
+// zabotctl — the Zabot CLI: continuous goals (ADR-0010), dynamic graph orchestrator (ADR-0015),
+// single-agent ACP facade, and stdio MCP hub bridge.
 
+#include "AcpServer.h"
+#include "HubBridge.h"
+#include "core/goals/GoalControl.h"
 #include "core/goals/GoalEngine.h"
 #include "core/goals/GoalSpec.h"
 #include "core/goals/RunStore.h"
+#include "core/orchestrator/OrchestratorConfig.h"
+#include "core/orchestrator/OrchestratorEngine.h"
+#include "core/orchestrator/OrchestratorStore.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -52,8 +59,18 @@ int usage(int code)
          "  zabotctl goal list\n"
          "  zabotctl goal clean <run_id> [--all]   (remove worktrees e branches das faixas; --all também o run e o branch best)\n"
          "\n"
-         "Códigos de saída de run/resume: 0 meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
-         "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/).\n";
+         "  zabotctl run start <orchestrator.json> [--goal TEXTO] [--run-id ID] [--accept-unsandboxed]\n"
+         "  zabotctl run resume <run_id> [--accept-unsandboxed]\n"
+         "  zabotctl run stop <run_id> [--reason TEXTO]\n"
+         "  zabotctl run status [<run_id>] [--json]\n"
+         "  zabotctl run list\n"
+         "  zabotctl run clean <run_id> [--all]\n"
+         "\n"
+         "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
+         "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
+         "\n"
+         "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
+         "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";
     o.flush();
     return code;
 }
@@ -349,6 +366,14 @@ void printState(const QString &dir, const RunState &s)
           << "  atualizado: " << fmtTime(s.updatedAtMs) << "\n";
     if (!s.monitorNotes.isEmpty())
         out() << "  monitor: " << s.monitorNotes.left(300) << "\n";
+    const QJsonArray alerts = zabot::goals::control::recentGoalAlerts(s.runId, 5);
+    if (!alerts.isEmpty()) {
+        out() << "  alertas recentes:\n";
+        for (const QJsonValue &av : alerts) {
+            const QJsonObject ao = av.toObject();
+            out() << "    - [" << ao.value("kind").toString() << "] " << ao.value("summary").toString() << "\n";
+        }
+    }
     if (!s.health.isEmpty()) {
         out() << "  agentes:\n";
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -393,6 +418,7 @@ int cmdStatus(QStringList args)
     if (json) {
         QJsonObject o = s->toJson();
         o.insert("active_pid", double(activePid(dir)));
+        o.insert("alerts", zabot::goals::control::recentGoalAlerts(s->runId, 20));
         out() << QJsonDocument(o).toJson(QJsonDocument::Indented);
         return 0;
     }
@@ -474,6 +500,269 @@ int cmdList()
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------
+// zabotctl run (dynamic graph orchestrator, ADR-0015)
+
+QString orchRunDirFor(const QString &runId)
+{
+    const QString root = zabot::orchestrator::runsRoot();
+    return root.isEmpty() ? QString() : root + QLatin1Char('/') + runId;
+}
+
+int runOrchestratorEngine(zabot::orchestrator::OrchestratorConfig cfg,
+                          zabot::orchestrator::OrchestratorEngine::Options opts)
+{
+    using zabot::orchestrator::OrchestratorEngine;
+    opts.zabotctlPath = QCoreApplication::applicationFilePath();
+    OrchestratorEngine engine(std::move(cfg), opts);
+    QObject::connect(&engine, &OrchestratorEngine::log, [](const QString &line) {
+        out() << line << "\n";
+        out().flush();
+    });
+    QObject::connect(&engine, &OrchestratorEngine::textDelta, [](const QString &chunk) {
+        out() << chunk;
+        out().flush();
+    });
+    QObject::connect(&engine, &OrchestratorEngine::finished, [](int code) {
+        out() << "\n";
+        out().flush();
+        QCoreApplication::exit(code);
+    });
+
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sigFds) != 0) {
+        err() << "Não foi possível preparar o tratamento de sinais.\n";
+        return 2;
+    }
+    QSocketNotifier notifier(sigFds[1], QSocketNotifier::Read);
+    int signalCount = 0;
+    QObject::connect(&notifier, &QSocketNotifier::activated, [&]() {
+        char c;
+        [[maybe_unused]] const ssize_t n = ::read(sigFds[1], &c, 1);
+        if (++signalCount == 1)
+            engine.requestStop(QStringLiteral("sinal recebido (SIGINT/SIGTERM)"));
+        else
+            QCoreApplication::exit(OrchestratorEngine::ExitStopped);
+    });
+    struct sigaction sa {};
+    sa.sa_handler = onSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
+    QString error;
+    if (!engine.start(&error)) {
+        err() << error << "\n";
+        return 2;
+    }
+    out() << "run_id: " << engine.runId() << "\n" << "dados: " << engine.runDir() << "\n";
+    out().flush();
+    return QCoreApplication::exec();
+}
+
+int cmdOrchStart(QStringList args)
+{
+    const bool accept = takeFlag(args, QStringLiteral("--accept-unsandboxed"));
+    const QString runId = optionValue(args, QStringLiteral("--run-id"));
+    const QString goalOverride = optionValue(args, QStringLiteral("--goal"));
+    if (args.size() != 1)
+        return usage(1);
+    QStringList errors;
+    auto cfg = zabot::orchestrator::loadOrchestratorConfig(args.first(), &errors);
+    if (!cfg) {
+        for (const QString &e : std::as_const(errors))
+            err() << "  - " << e << "\n";
+        return 1;
+    }
+    if (!cfg->sandboxEnabled() && !accept) {
+        err() << "Recusado: este run ficaria sem sandbox. Instale o bubblewrap ou use --accept-unsandboxed (ADR-0015).\n";
+        return 1;
+    }
+    zabot::orchestrator::OrchestratorEngine::Options opts;
+    opts.runId = runId;
+    opts.goalOverride = goalOverride;
+    return runOrchestratorEngine(std::move(*cfg), opts);
+}
+
+int cmdOrchResume(QStringList args)
+{
+    const bool accept = takeFlag(args, QStringLiteral("--accept-unsandboxed"));
+    if (args.size() != 1)
+        return usage(1);
+    const QString dir = orchRunDirFor(args.first());
+    const auto state = zabot::orchestrator::OrchestratorStore::loadState(dir);
+    if (!state) {
+        err() << "Run " << args.first() << " não encontrado.\n";
+        return 1;
+    }
+    QStringList errors;
+    auto cfg = zabot::orchestrator::loadOrchestratorConfig(state->configPath, &errors);
+    if (!cfg) {
+        err() << "Não foi possível carregar a configuração (" << state->configPath << "):\n";
+        for (const QString &e : std::as_const(errors))
+            err() << "  - " << e << "\n";
+        return 1;
+    }
+    if (!cfg->sandboxEnabled() && !accept) {
+        err() << "Recusado: este run ficaria sem sandbox. Instale o bubblewrap ou use --accept-unsandboxed.\n";
+        return 1;
+    }
+    zabot::orchestrator::OrchestratorEngine::Options opts;
+    opts.runId = state->runId;
+    opts.resume = true;
+    opts.goalOverride = state->goal;
+    return runOrchestratorEngine(std::move(*cfg), opts);
+}
+
+int cmdOrchStop(QStringList args)
+{
+    QString reason = optionValue(args, QStringLiteral("--reason"));
+    if (args.size() != 1)
+        return usage(1);
+    const QString dir = orchRunDirFor(args.first());
+    auto state = zabot::orchestrator::OrchestratorStore::loadState(dir);
+    if (!state) {
+        err() << "Run " << args.first() << " não encontrado.\n";
+        return 1;
+    }
+    if (reason.isEmpty())
+        reason = QStringLiteral("pedido do responsável (zabotctl run stop)");
+    const qint64 pid = activePid(dir);
+    if (pid == 0) {
+        if (state->status == QLatin1String("running")) {
+            state->status = QStringLiteral("stopped");
+            state->stopReason = reason;
+            zabot::orchestrator::OrchestratorStore(dir).saveState(*state);
+        }
+        out() << "O run " << args.first() << " não está ativo (estado: " << state->status << ").\n";
+        return 0;
+    }
+    QDir().mkpath(dir + QStringLiteral("/control"));
+    QSaveFile f(dir + QStringLiteral("/control/stop"));
+    QJsonObject o{ { "reason", reason }, { "at_ms", double(QDateTime::currentMSecsSinceEpoch()) } };
+    if (!f.open(QIODevice::WriteOnly)) {
+        err() << "Não foi possível gravar o pedido de parada.\n";
+        return 1;
+    }
+    f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+    f.commit();
+    out() << "Pedido de parada enviado ao run " << args.first() << " (pid " << pid << ").\n";
+    return 0;
+}
+
+void printOrchState(const QString &dir, const zabot::orchestrator::OrchestratorState &s)
+{
+    const qint64 pid = activePid(dir);
+    const QJsonArray tasks = s.graph.value("tasks").toArray();
+    out() << "run: " << s.runId << "\n"
+          << "  estado: " << s.status << (pid != 0 ? QStringLiteral(" (ativo, pid %1)").arg(pid) : QString())
+          << (s.stopReason.isEmpty() ? QString() : QStringLiteral(" — ") + s.stopReason) << "\n"
+          << "  meta: " << s.goal.left(200) << "\n"
+          << "  branch: " << QString(s.targetRef).remove(QStringLiteral("refs/heads/"))
+          << " (" << s.targetRev.left(12) << ")\n"
+          << "  tarefas: " << tasks.size() << " · turnos orquestrador: " << s.orchestratorTurns
+          << " · handoffs: " << s.handoffs << " (" << s.warmHandoffs << " quentes)\n"
+          << "  atualizado: " << fmtTime(s.updatedAtMs) << "\n"
+          << "  dados: " << dir << "\n";
+}
+
+int cmdOrchStatus(QStringList args)
+{
+    const bool json = takeFlag(args, QStringLiteral("--json"));
+    if (args.size() > 1)
+        return usage(1);
+    if (args.isEmpty()) {
+        const QString root = zabot::orchestrator::runsRoot();
+        const QStringList ids = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+        bool any = false;
+        for (const QString &id : ids) {
+            const auto s = zabot::orchestrator::OrchestratorStore::loadState(root + QLatin1Char('/') + id);
+            if (!s)
+                continue;
+            any = true;
+            printOrchState(root + QLatin1Char('/') + id, *s);
+        }
+        if (!any)
+            out() << "Nenhum run em " << root << ".\n";
+        return 0;
+    }
+    const QString dir = orchRunDirFor(args.first());
+    const auto s = zabot::orchestrator::OrchestratorStore::loadState(dir);
+    if (!s) {
+        err() << "Run " << args.first() << " não encontrado.\n";
+        return 1;
+    }
+    if (json) {
+        QJsonObject o = s->toJson();
+        o.insert("active_pid", double(activePid(dir)));
+        out() << QJsonDocument(o).toJson(QJsonDocument::Indented);
+        return 0;
+    }
+    printOrchState(dir, *s);
+    return 0;
+}
+
+int cmdOrchList()
+{
+    const QString root = zabot::orchestrator::runsRoot();
+    const QStringList ids = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    for (const QString &id : ids) {
+        const auto s = zabot::orchestrator::OrchestratorStore::loadState(root + QLatin1Char('/') + id);
+        if (!s)
+            continue;
+        const qint64 pid = activePid(root + QLatin1Char('/') + id);
+        out() << id << "\t" << s->status << (pid != 0 ? QStringLiteral("*") : QString())
+              << "\ttarefas " << s->graph.value("tasks").toArray().size() << "\t" << fmtTime(s->updatedAtMs) << "\n";
+    }
+    return 0;
+}
+
+int cmdOrchClean(QStringList args)
+{
+    const bool all = takeFlag(args, QStringLiteral("--all"));
+    if (args.size() != 1)
+        return usage(1);
+    const QString dir = orchRunDirFor(args.first());
+    const auto s = zabot::orchestrator::OrchestratorStore::loadState(dir);
+    if (!s) {
+        err() << "Run " << args.first() << " não encontrado.\n";
+        return 1;
+    }
+    if (activePid(dir) != 0) {
+        err() << "O run " << args.first() << " está ativo; pare-o antes (zabotctl run stop).\n";
+        return 1;
+    }
+    const QString repo = s->repoRoot;
+    if (!repo.isEmpty() && QFileInfo(repo).isDir()) {
+        const QStringList wts = QDir(dir + QStringLiteral("/workspaces")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &w : wts)
+            gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"),
+                            dir + QStringLiteral("/workspaces/") + w });
+        if (QFileInfo::exists(dir + QStringLiteral("/integration")))
+            gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"),
+                            dir + QStringLiteral("/integration") });
+        gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("prune") });
+        QString refs;
+        gitSync(repo, { QStringLiteral("for-each-ref"), QStringLiteral("--format=%(refname)"),
+                        QStringLiteral("refs/heads/zabot/run/%1/").arg(s->runId) }, &refs);
+        for (const QString &ref : refs.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            if (ref == s->targetRef && !all)
+                continue;
+            gitSync(repo, { QStringLiteral("update-ref"), QStringLiteral("-d"), ref });
+        }
+    }
+    QDir(dir + QStringLiteral("/workspaces")).removeRecursively();
+    QDir(dir + QStringLiteral("/integration")).removeRecursively();
+    if (all) {
+        QDir(dir).removeRecursively();
+        out() << "Run " << args.first() << " removido, inclusive o branch de integração.\n";
+    } else {
+        out() << "Worktrees removidos. Branch integrado preservado em "
+              << QString(s->targetRef).remove(QStringLiteral("refs/heads/")) << ".\n";
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -483,13 +772,51 @@ int main(int argc, char **argv)
     QStringList args = QCoreApplication::arguments().mid(1);
     if (args.isEmpty() || args.first() == QLatin1String("-h") || args.first() == QLatin1String("--help"))
         return usage(args.isEmpty() ? 1 : 0);
-    if (args.first() != QLatin1String("goal") || args.size() < 2)
-        return usage(1);
+
+    const QString top = args.first();
+    if (top == QLatin1String("hub-bridge")) {
+        QStringList rest = args.mid(1);
+        const QString sock = optionValue(rest, QStringLiteral("--socket"));
+        if (!rest.isEmpty() || sock.isEmpty())
+            return usage(1);
+        return zabot::ctl::runHubBridge(sock);
+    }
+
     QString dataErr;
     if (dataRoot(&dataErr).isEmpty()) {
         err() << dataErr << "\n";
         return 2;
     }
+
+    if (top == QLatin1String("acp")) {
+        QStringList rest = args.mid(1);
+        const bool accept = takeFlag(rest, QStringLiteral("--accept-unsandboxed"));
+        const QString cfgPath = optionValue(rest, QStringLiteral("--config"));
+        if (!rest.isEmpty())
+            return usage(1);
+        return zabot::ctl::runAcpServer(cfgPath, accept);
+    }
+
+    if (top == QLatin1String("run")) {
+        if (args.size() < 2)
+            return usage(1);
+        const QString sub = args.at(1);
+        QStringList rest = args.mid(2);
+        int code = 1;
+        if (sub == QLatin1String("start")) code = cmdOrchStart(rest);
+        else if (sub == QLatin1String("resume")) code = cmdOrchResume(rest);
+        else if (sub == QLatin1String("stop")) code = cmdOrchStop(rest);
+        else if (sub == QLatin1String("status")) code = cmdOrchStatus(rest);
+        else if (sub == QLatin1String("list")) code = cmdOrchList();
+        else if (sub == QLatin1String("clean")) code = cmdOrchClean(rest);
+        else code = usage(1);
+        out().flush();
+        err().flush();
+        return code;
+    }
+
+    if (top != QLatin1String("goal") || args.size() < 2)
+        return usage(1);
     const QString sub = args.at(1);
     args = args.mid(2);
     int code = 1;
