@@ -91,8 +91,8 @@ durable:
   - {type: daemon.draining, source: new, stream: daemon, payload: [], projects: [], phase: early}
   - {type: daemon.resumed, source: new, stream: daemon, payload: [], projects: [], phase: early}
   - {type: daemon.rollback_recommended, source: new, stream: daemon, payload: [consecutive_failures], projects: [], phase: early}
-  - {type: router.decision_recorded, source: new, stream: task, payload: [selected_profile, selected_agent, auto_profile, role, q_prior, q_local, q_eff, effective_cost, estimated_savings_pct, attributions], projects: [te_model_outcomes], phase: early}
-  - {type: router.escalated, source: new, stream: task, payload: [task_id, from_profile, to_profile, role, to_q_eff, reason], projects: [te_model_outcomes], phase: early}
+  - {type: router.decision_recorded, source: new, stream: task, payload: [selected_profile, selected_agent, selected_effort, auto_profile, role, q_prior, q_local, q_eff, quality_effort_factor, cost_multiplier, time_multiplier, effective_cost, estimated_savings_pct, attributions], projects: [te_model_outcomes], phase: early}
+  - {type: router.escalated, source: new, stream: task, payload: [task_id, from_profile, to_profile, from_effort, to_effort, role, to_q_eff, reason], projects: [te_model_outcomes], phase: early}
 
   # --- goals (continuous goal, ADR-0010) ---
   # Currently written to <data>/goals/<run_id>/journal.jsonl (same base fields); imported into ev_events by the F0 store.

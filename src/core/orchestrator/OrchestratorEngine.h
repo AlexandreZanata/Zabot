@@ -139,6 +139,8 @@ private:
 
     hub::Principal m_orchPrincipal;
     QHash<QString, hub::Principal> m_taskPrincipals;
+    QHash<QString, QString> m_taskEfforts;
+    QString m_orchEffort;
     QHash<QString, QString> m_pendingBusReplies;
     QList<Waiter> m_waiters;
     quint64 m_nextWaiterId = 1;

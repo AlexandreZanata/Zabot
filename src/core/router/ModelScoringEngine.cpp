@@ -27,21 +27,31 @@ ProfileWeights weightsFor(AutoProfile p, const QString &role)
     const QString r = role.trimmed().toLower();
     switch (p) {
     case AutoProfile::FreeFirst:
-        return { 1.0, 6.0, 0.25, 0.45, 0.08, 0.15, 2.5 };
+        return { 1.0, 6.0, 0.25, 0.30, 0.08, 0.15, 2.5 };
     case AutoProfile::Value:
-        return { 2.6, 2.0, 0.40, 0.50, 0.08, 0.15, 0.20 };
+        return { 2.6, 2.0, 0.40, 0.32, 0.08, 0.15, 0.20 };
     case AutoProfile::Balanced:
-        return { 2.0, 1.0, 0.80, 0.50, 0.10, 0.15, 0.0 };
+        return { 2.0, 1.0, 0.80, 0.32, 0.10, 0.15, 0.0 };
     case AutoProfile::Performance:
-        return { 5.0, 0.15, 0.20, 0.60, 0.05, 0.20, 0.0 };
+        return { 5.0, 0.15, 0.20, 0.40, 0.05, 0.20, 0.0 };
     case AutoProfile::Fastest:
-        return { 1.2, 0.50, 3.00, 0.45, 0.25, 0.10, 0.0 };
+        return { 1.2, 0.50, 3.00, 0.28, 0.25, 0.10, 0.0 };
     case AutoProfile::BudgetGuard:
         if (r == QLatin1String("orchestrator") || r == QLatin1String("plan") || r == QLatin1String("review"))
-            return { 4.2, 0.35, 0.25, 0.62, 0.05, 0.25, 0.0 };
-        return { 2.2, 3.50, 0.40, 0.45, 0.08, 0.15, 1.0 };
+            return { 4.2, 0.35, 0.25, 0.45, 0.05, 0.25, 0.0 };
+        return { 2.2, 3.50, 0.40, 0.30, 0.08, 0.15, 1.0 };
     }
-    return { 2.0, 1.0, 0.80, 0.50, 0.08, 0.15, 0.0 };
+    return { 2.0, 1.0, 0.80, 0.32, 0.08, 0.15, 0.0 };
+}
+
+EffortMultipliers baseCurve(const QString &effort)
+{
+    if (effort == QLatin1String("minimal")) return { 0.78, 0.35, 0.35 };
+    if (effort == QLatin1String("low"))     return { 0.87, 0.55, 0.55 };
+    if (effort == QLatin1String("high"))    return { 1.08, 1.85, 1.80 };
+    if (effort == QLatin1String("xhigh"))   return { 1.14, 3.20, 3.10 };
+    if (effort == QLatin1String("max"))     return { 1.18, 5.00, 4.60 };
+    return { 1.00, 1.00, 1.00 }; // medium
 }
 
 } // namespace
@@ -77,6 +87,7 @@ QJsonObject CandidateScore::toJson() const
     o.insert(QStringLiteral("profile"), profileId);
     o.insert(QStringLiteral("agent"), agent);
     if (!model.isEmpty()) o.insert(QStringLiteral("model"), model);
+    o.insert(QStringLiteral("effort"), effort);
     if (!catalogId.isEmpty()) o.insert(QStringLiteral("catalog_id"), catalogId);
     o.insert(QStringLiteral("billing_mode"), billingMode);
     o.insert(QStringLiteral("score"), score);
@@ -84,6 +95,9 @@ QJsonObject CandidateScore::toJson() const
     o.insert(QStringLiteral("q_local"), qLocal);
     o.insert(QStringLiteral("q_eff"), qEff);
     o.insert(QStringLiteral("local_samples"), localSamples);
+    o.insert(QStringLiteral("quality_effort_factor"), qualityEffortFactor);
+    o.insert(QStringLiteral("cost_multiplier"), costMultiplier);
+    o.insert(QStringLiteral("time_multiplier"), timeMultiplier);
     o.insert(QStringLiteral("effective_cost"), effectiveCost);
     o.insert(QStringLiteral("effective_time_s"), effectiveTimeS);
     o.insert(QStringLiteral("quota_headroom"), quotaHeadroom);
@@ -99,6 +113,7 @@ QJsonObject RoutingDecision::toJson() const
     o.insert(QStringLiteral("selected_profile"), selectedProfile);
     o.insert(QStringLiteral("selected_agent"), selectedAgent);
     if (!selectedModel.isEmpty()) o.insert(QStringLiteral("selected_model"), selectedModel);
+    o.insert(QStringLiteral("selected_effort"), selectedEffort);
     if (!catalogId.isEmpty()) o.insert(QStringLiteral("catalog_id"), catalogId);
     o.insert(QStringLiteral("billing_mode"), billingMode);
     o.insert(QStringLiteral("auto_profile"), autoProfileName(autoProfile));
@@ -108,6 +123,9 @@ QJsonObject RoutingDecision::toJson() const
     o.insert(QStringLiteral("q_local"), qLocal);
     o.insert(QStringLiteral("q_eff"), qEff);
     o.insert(QStringLiteral("local_samples"), localSamples);
+    o.insert(QStringLiteral("quality_effort_factor"), qualityEffortFactor);
+    o.insert(QStringLiteral("cost_multiplier"), costMultiplier);
+    o.insert(QStringLiteral("time_multiplier"), timeMultiplier);
     o.insert(QStringLiteral("effective_cost"), effectiveCost);
     o.insert(QStringLiteral("effective_time_s"), effectiveTimeS);
     o.insert(QStringLiteral("quota_headroom"), quotaHeadroom);
@@ -242,25 +260,115 @@ bool ModelScoringEngine::isModelAllowed(const QStringList &allowlist, const Prof
     return false;
 }
 
-double ModelScoringEngine::rolePriorQuality(const ModelEntry *model, const QString &role) const
+QString ModelScoringEngine::normalizeEffort(const QString &effort)
 {
-    if (!model || model->benchmarks.isEmpty())
-        return 0.50;
+    const QString e = effort.trimmed().toLower();
+    if (e == QLatin1String("minimal") || e == QLatin1String("none")) return QStringLiteral("minimal");
+    if (e == QLatin1String("low")) return QStringLiteral("low");
+    if (e == QLatin1String("high")) return QStringLiteral("high");
+    if (e == QLatin1String("xhigh") || e == QLatin1String("extra_high") || e == QLatin1String("extra-high"))
+        return QStringLiteral("xhigh");
+    if (e == QLatin1String("max")) return QStringLiteral("max");
+    return QStringLiteral("medium");
+}
+
+QStringList ModelScoringEngine::defaultEffortLevels()
+{
+    return { QStringLiteral("minimal"), QStringLiteral("low"), QStringLiteral("medium"),
+             QStringLiteral("high"), QStringLiteral("xhigh"), QStringLiteral("max") };
+}
+
+EffortMultipliers ModelScoringEngine::effortMultipliers(const ModelEntry *model, const QString &effort)
+{
+    const QString reqEf = normalizeEffort(effort.isEmpty() && model ? model->defaultEffort : effort);
+    const QString baseEf = normalizeEffort(model ? model->defaultEffort : QStringLiteral("medium"));
+    const EffortMultipliers reqC = baseCurve(reqEf);
+    const EffortMultipliers baseC = baseCurve(baseEf);
+
+    EffortMultipliers out;
+    out.qualityFactor = reqC.qualityFactor / qMax(0.1, baseC.qualityFactor);
+    out.costMultiplier = reqC.costMultiplier / qMax(0.05, baseC.costMultiplier);
+    out.timeMultiplier = reqC.timeMultiplier / qMax(0.05, baseC.timeMultiplier);
+
+    if (model && model->effortOverrides.contains(reqEf)) {
+        const EffortOverride &ov = model->effortOverrides.value(reqEf);
+        if (ov.qualityFactor >= 0.0) out.qualityFactor = ov.qualityFactor;
+        if (ov.costMultiplier >= 0.0) out.costMultiplier = ov.costMultiplier;
+        if (ov.timeMultiplier >= 0.0) out.timeMultiplier = ov.timeMultiplier;
+    }
+    return out;
+}
+
+QStringList ModelScoringEngine::candidateEfforts(const ProfileEntry &entry, const ModelEntry *model,
+                                                 const AutoConfig &cfg) const
+{
+    const QString fixed = entry.profile.effort.trimmed().toLower();
+    if (!fixed.isEmpty() && fixed != QLatin1String("auto") && fixed != QLatin1String("default"))
+        return { normalizeEffort(fixed) };
+    if (!cfg.considerEffort)
+        return { normalizeEffort(model ? model->defaultEffort : QStringLiteral("medium")) };
+
+    QStringList pool = !cfg.allowedEfforts.isEmpty()
+        ? cfg.allowedEfforts
+        : (model && !model->supportedEfforts.isEmpty() ? model->supportedEfforts : defaultEffortLevels());
+    QStringList clean;
+    for (const QString &ef : pool) {
+        const QString n = normalizeEffort(ef);
+        if (model && !model->supportedEfforts.isEmpty() && !model->supportedEfforts.contains(n))
+            continue;
+        if (!clean.contains(n))
+            clean << n;
+    }
+    if (clean.isEmpty())
+        clean << normalizeEffort(model ? model->defaultEffort : QStringLiteral("medium"));
+    return clean;
+}
+
+double ModelScoringEngine::rolePriorQuality(const ModelEntry *model, const QString &role,
+                                            const QString &effort) const
+{
+    if (!model || model->benchmarks.isEmpty()) {
+        const EffortMultipliers mult = effortMultipliers(model, effort);
+        return std::clamp(0.45 * mult.qualityFactor, 0.05, 1.0);
+    }
+    const QString normEf = normalizeEffort(effort.isEmpty() ? model->defaultEffort : effort);
+    const auto ovIt = model->effortOverrides.constFind(normEf);
+    const EffortOverride *ov = (ovIt != model->effortOverrides.constEnd()) ? &ovIt.value() : nullptr;
+    const EffortMultipliers mult = effortMultipliers(model, normEf);
+
+    auto scoreFor = [&](const QString &key, bool *found) -> double {
+        if (ov && ov->benchmarks.contains(key)) {
+            *found = true;
+            return ov->benchmarks.value(key);
+        }
+        if (model->benchmarks.contains(key)) {
+            *found = true;
+            return std::clamp(model->benchmarks.value(key) * mult.qualityFactor, 0.05, 1.0);
+        }
+        *found = false;
+        return 0.0;
+    };
+
     const QHash<QString, double> weights = roleWeights(role);
     double sumW = 0.0;
     double sumScore = 0.0;
     for (auto it = weights.constBegin(); it != weights.constEnd(); ++it) {
-        if (model->benchmarks.contains(it.key())) {
+        bool ok = false;
+        const double sc = scoreFor(it.key(), &ok);
+        if (ok) {
             sumW += it.value();
-            sumScore += it.value() * model->benchmarks.value(it.key());
+            sumScore += it.value() * sc;
         }
     }
     if (sumW <= 0.0) {
-        // Fallback: average all available benchmark scores.
         double total = 0.0;
-        for (double v : model->benchmarks)
-            total += v;
-        return std::clamp(total / double(model->benchmarks.size()), 0.05, 1.0);
+        int cnt = 0;
+        for (auto it = model->benchmarks.constBegin(); it != model->benchmarks.constEnd(); ++it) {
+            bool ok = false;
+            total += scoreFor(it.key(), &ok);
+            if (ok) ++cnt;
+        }
+        return cnt > 0 ? std::clamp(total / double(cnt), 0.05, 1.0) : 0.45;
     }
     return std::clamp(sumScore / sumW, 0.05, 1.0);
 }
@@ -278,13 +386,14 @@ double ModelScoringEngine::localPosteriorQuality(const LocalModelStats &st)
 }
 
 double ModelScoringEngine::effectiveCost(const ModelEntry *model, const QString &profileId,
-                                         double quotaHeadroom) const
+                                         double quotaHeadroom, const QString &effort) const
 {
     const double headroom = std::clamp(quotaHeadroom, 0.0, 1.0);
     const BillingInfo billing = m_billingOverrides.contains(profileId)
         ? m_billingOverrides.value(profileId)
         : (model ? model->billing : BillingInfo());
     const double verbosity = model ? qMax(0.5, model->speed.verbosityFactor) : 1.0;
+    const EffortMultipliers mult = effortMultipliers(model, effort);
 
     if (billing.mode == QLatin1String("free"))
         return 0.0;
@@ -293,30 +402,47 @@ double ModelScoringEngine::effectiveCost(const ModelEntry *model, const QString 
         const double base = billing.relativeWeight >= 0.0
             ? billing.relativeWeight
             : (billing.monthlyCostUsd / qMax(1.0, billing.estTurnsPerWindow / 10.0));
-        // Quota backpressure: as headroom shrinks toward 0, effective cost rises up to ~20x.
-        return base / qMax(0.05, headroom);
+        // Quota backpressure + effort thinking-token multiplier (ADR-0018).
+        return (base * mult.costMultiplier) / qMax(0.05, headroom);
     }
 
-    // Pay-as-you-go: blended input/output USD per 1M tokens adjusted by verbosity & headroom.
+    // Pay-as-you-go: blended input/output USD per 1M tokens adjusted by verbosity, effort & headroom.
     const double blended = (billing.inputPer1mUsd * 0.75 + billing.outputPer1mUsd * 0.25) * verbosity;
-    return (blended / 5.0) * (1.0 + (1.0 - headroom) * 0.5);
+    return (blended * mult.costMultiplier / 5.0) * (1.0 + (1.0 - headroom) * 0.5);
 }
 
-double ModelScoringEngine::effectiveTimeSeconds(const ModelEntry *model, double liveTtftMsAvg)
+double ModelScoringEngine::effectiveTimeSeconds(const ModelEntry *model, double liveTtftMsAvg,
+                                                const QString &effort)
 {
-    const double ttftMs = liveTtftMsAvg > 0.0
+    const QString normEf = normalizeEffort(effort.isEmpty() && model ? model->defaultEffort : effort);
+    const auto ovIt = model ? model->effortOverrides.constFind(normEf) : QHash<QString, EffortOverride>::const_iterator();
+    const EffortOverride *ov = (model && ovIt != model->effortOverrides.constEnd()) ? &ovIt.value() : nullptr;
+    const EffortMultipliers mult = effortMultipliers(model, normEf);
+
+    const double baseTtft = liveTtftMsAvg > 0.0
         ? liveTtftMsAvg
-        : (model && model->speed.ttftMs > 0.0 ? model->speed.ttftMs : 1200.0);
-    const double tps = (model && model->speed.outputTps > 1.0) ? model->speed.outputTps : 60.0;
-    // Assume ~800 output tokens for a typical coding turn.
-    return qMax(0.1, (ttftMs / 1000.0) + (800.0 / tps));
+        : (ov && ov->ttftMs > 0.0 ? ov->ttftMs
+           : (model && model->speed.ttftMs > 0.0 ? model->speed.ttftMs : 1200.0));
+    const double baseTps = (ov && ov->outputTps > 1.0)
+        ? ov->outputTps
+        : ((model && model->speed.outputTps > 1.0) ? model->speed.outputTps : 60.0);
+    // Assume ~800 output tokens for a typical coding turn, scaled by reasoning effort time multiplier.
+    return qMax(0.1, ((baseTtft / 1000.0) + (800.0 / baseTps)) * mult.timeMultiplier);
 }
 
 CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, const AgentStats &rt,
                                                  const QString &role, const AutoConfig &cfg,
-                                                 bool diverseFromPreferred) const
+                                                 bool diverseFromPreferred,
+                                                 const QString &effortOverride) const
 {
     const ModelEntry *model = m_catalog.resolve(entry.profile.agent, entry.profile.model);
+    const QString chosenEffort = normalizeEffort(
+        !effortOverride.isEmpty() ? effortOverride
+        : (!entry.profile.effort.isEmpty() && entry.profile.effort != QLatin1String("auto")
+           ? entry.profile.effort
+           : (model ? model->defaultEffort : QStringLiteral("medium"))));
+    const EffortMultipliers mult = effortMultipliers(model, chosenEffort);
+
     const BillingInfo billing = m_billingOverrides.contains(entry.profile.id)
         ? m_billingOverrides.value(entry.profile.id)
         : (model ? model->billing : BillingInfo());
@@ -328,9 +454,13 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
     cs.profileId = entry.profile.id;
     cs.agent = entry.profile.agent;
     cs.model = entry.profile.model;
+    cs.effort = chosenEffort;
     cs.catalogId = model ? model->id : QString();
     cs.billingMode = billing.mode.isEmpty() ? QStringLiteral("payg") : billing.mode;
-    cs.qPrior = rolePriorQuality(model, role);
+    cs.qualityEffortFactor = mult.qualityFactor;
+    cs.costMultiplier = mult.costMultiplier;
+    cs.timeMultiplier = mult.timeMultiplier;
+    cs.qPrior = rolePriorQuality(model, role, chosenEffort);
     cs.localSamples = loc.totalSamples();
     cs.qLocal = cs.localSamples > 0 ? localPosteriorQuality(loc) : cs.qPrior;
     const double k = qMax(1.0, cfg.bayesianPriorStrength);
@@ -338,8 +468,8 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
     cs.qEff = (1.0 - alpha) * cs.qPrior + alpha * cs.qLocal;
     cs.quotaHeadroom = rt.quotaHeadroom;
     cs.warm = rt.warm;
-    cs.effectiveCost = effectiveCost(model, entry.profile.id, rt.quotaHeadroom);
-    cs.effectiveTimeS = effectiveTimeSeconds(model, rt.ttftMsAvg);
+    cs.effectiveCost = effectiveCost(model, entry.profile.id, rt.quotaHeadroom, chosenEffort);
+    cs.effectiveTimeS = effectiveTimeSeconds(model, rt.ttftMsAvg, chosenEffort);
     cs.passedMinQuality = (cs.qEff >= minQ);
 
     double s = w.wQuality * std::log(qMax(0.05, cs.qEff))
@@ -375,15 +505,19 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
         const AgentStats rt = runtimeStats.value(entry->profile.id);
         const bool diverse = !preferredProvidersForDiversity.isEmpty()
             && !preferredProvidersForDiversity.contains(entry->profile.agent);
-        CandidateScore cs = evaluateEntry(*entry, rt, role, cfg, diverse);
-        maxCost = qMax(maxCost, cs.effectiveCost);
-        if (const ModelEntry *m = m_catalog.resolve(entry->profile.agent, entry->profile.model)) {
+        const ModelEntry *m = m_catalog.resolve(entry->profile.agent, entry->profile.model);
+        if (m) {
             for (const QString &sid : m->sourceIds) {
                 if (!usedSourceIds.contains(sid))
                     usedSourceIds << sid;
             }
         }
-        dec.ranking.append(std::move(cs));
+        const QStringList efforts = candidateEfforts(*entry, m, cfg);
+        for (const QString &ef : efforts) {
+            CandidateScore cs = evaluateEntry(*entry, rt, role, cfg, diverse, ef);
+            maxCost = qMax(maxCost, cs.effectiveCost);
+            dec.ranking.append(std::move(cs));
+        }
     }
 
     if (dec.ranking.isEmpty()) {
@@ -396,7 +530,9 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
             return a.passedMinQuality;
         if (std::abs(a.score - b.score) > 1e-9)
             return a.score > b.score;
-        return a.profileId < b.profileId;
+        if (a.profileId != b.profileId)
+            return a.profileId < b.profileId;
+        return a.effort < b.effort;
     });
 
     const CandidateScore &best = dec.ranking.first();
@@ -404,6 +540,7 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
     dec.selectedProfile = best.profileId;
     dec.selectedAgent = best.agent;
     dec.selectedModel = best.model;
+    dec.selectedEffort = best.effort;
     dec.catalogId = best.catalogId;
     dec.billingMode = best.billingMode;
     dec.score = best.score;
@@ -411,6 +548,9 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
     dec.qLocal = best.qLocal;
     dec.qEff = best.qEff;
     dec.localSamples = best.localSamples;
+    dec.qualityEffortFactor = best.qualityEffortFactor;
+    dec.costMultiplier = best.costMultiplier;
+    dec.timeMultiplier = best.timeMultiplier;
     dec.effectiveCost = best.effectiveCost;
     dec.effectiveTimeS = best.effectiveTimeS;
     dec.quotaHeadroom = best.quotaHeadroom;
@@ -420,7 +560,7 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
         : 0.0;
     dec.attributions = m_catalog.attributionsFor(usedSourceIds);
     dec.reason = i18n::tr("router.selected_reason",
-                          { best.profileId,
+                          { best.profileId + QLatin1Char('@') + best.effort,
                             autoProfileName(cfg.profile),
                             role,
                             QString::number(best.qEff, 'f', 2),
@@ -434,36 +574,49 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
                                                      const QString &role,
                                                      const QString &currentProfileId,
                                                      const AutoConfig &cfg,
-                                                     const ProfileEntry *currentEntry) const
+                                                     const ProfileEntry *currentEntry,
+                                                     const QString &currentEffort) const
 {
     double currentQ = -1.0;
     if (currentEntry) {
-        currentQ = evaluateEntry(*currentEntry, runtimeStats.value(currentProfileId), role, cfg, false).qEff;
+        currentQ = evaluateEntry(*currentEntry, runtimeStats.value(currentProfileId), role, cfg, false, currentEffort).qEff;
     } else {
         for (const ProfileEntry *entry : eligibleEntries) {
             if (entry && entry->profile.id == currentProfileId) {
-                currentQ = evaluateEntry(*entry, runtimeStats.value(currentProfileId), role, cfg, false).qEff;
+                currentQ = evaluateEntry(*entry, runtimeStats.value(currentProfileId), role, cfg, false, currentEffort).qEff;
                 break;
             }
         }
     }
     if (currentQ < 0.0)
-        currentQ = 0.50;
+        currentQ = 0.45;
 
     QList<CandidateScore> stronger;
     QStringList usedSourceIds;
-    for (const ProfileEntry *entry : eligibleEntries) {
-        if (!entry || entry->profile.id == currentProfileId || !isModelAllowed(cfg.allowedModels, *entry))
+    QList<const ProfileEntry *> searchPool = eligibleEntries;
+    if (currentEntry && cfg.considerEffort && !searchPool.contains(currentEntry))
+        searchPool.prepend(currentEntry);
+
+    for (const ProfileEntry *entry : searchPool) {
+        if (!entry || !isModelAllowed(cfg.allowedModels, *entry))
             continue;
-        CandidateScore cs = evaluateEntry(*entry, runtimeStats.value(entry->profile.id), role, cfg, false);
-        if (cs.qEff > currentQ + 0.01) {
-            if (const ModelEntry *m = m_catalog.resolve(entry->profile.agent, entry->profile.model)) {
-                for (const QString &sid : m->sourceIds) {
-                    if (!usedSourceIds.contains(sid))
-                        usedSourceIds << sid;
+        const ModelEntry *m = m_catalog.resolve(entry->profile.agent, entry->profile.model);
+        const QStringList efforts = candidateEfforts(*entry, m, cfg);
+        for (const QString &ef : efforts) {
+            if (entry->profile.id == currentProfileId && !currentEffort.isEmpty() && ef == normalizeEffort(currentEffort))
+                continue;
+            if (entry->profile.id == currentProfileId && !cfg.considerEffort)
+                continue;
+            CandidateScore cs = evaluateEntry(*entry, runtimeStats.value(entry->profile.id), role, cfg, false, ef);
+            if (cs.qEff > currentQ + 0.01) {
+                if (m) {
+                    for (const QString &sid : m->sourceIds) {
+                        if (!usedSourceIds.contains(sid))
+                            usedSourceIds << sid;
+                    }
                 }
+                stronger.append(std::move(cs));
             }
-            stronger.append(std::move(cs));
         }
     }
 
@@ -475,7 +628,7 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
         return dec;
     }
 
-    // Climb economically: pick lowest effective cost among strictly stronger models (tie-break: higher qEff).
+    // Climb economically: lowest effective cost first, then higher qEff.
     std::sort(stronger.begin(), stronger.end(), [](const CandidateScore &a, const CandidateScore &b) {
         if (std::abs(a.effectiveCost - b.effectiveCost) > 1e-6)
             return a.effectiveCost < b.effectiveCost;
@@ -487,6 +640,7 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
     dec.selectedProfile = next.profileId;
     dec.selectedAgent = next.agent;
     dec.selectedModel = next.model;
+    dec.selectedEffort = next.effort;
     dec.catalogId = next.catalogId;
     dec.billingMode = next.billingMode;
     dec.score = next.score;
@@ -494,6 +648,9 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
     dec.qLocal = next.qLocal;
     dec.qEff = next.qEff;
     dec.localSamples = next.localSamples;
+    dec.qualityEffortFactor = next.qualityEffortFactor;
+    dec.costMultiplier = next.costMultiplier;
+    dec.timeMultiplier = next.timeMultiplier;
     dec.effectiveCost = next.effectiveCost;
     dec.effectiveTimeS = next.effectiveTimeS;
     dec.quotaHeadroom = next.quotaHeadroom;
@@ -501,7 +658,8 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
     dec.attributions = m_catalog.attributionsFor(usedSourceIds);
     dec.ranking = stronger;
     dec.reason = i18n::tr("router.escalated_reason",
-                          { currentProfileId, next.profileId,
+                          { currentProfileId + (currentEffort.isEmpty() ? QString() : (QLatin1Char('@') + currentEffort)),
+                            next.profileId + QLatin1Char('@') + next.effort,
                             QString::number(currentQ, 'f', 2), QString::number(next.qEff, 'f', 2) });
     return dec;
 }

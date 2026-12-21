@@ -1,138 +1,315 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-20",
+  "updated": "2026-12-21",
   "sources": [
     {
-      "id": "zabot-bundled-prior",
-      "name": "Zabot bundled offline prior (replace via zabotctl catalog sync)",
-      "kind": "bundled_prior",
+      "id": "artificial-analysis-web-2026-12-21",
+      "name": "Artificial Analysis Intelligence Index v5.1 & Terminal-Bench 4.1 (web snapshot)",
+      "kind": "external_snapshot",
       "url": "https://artificialanalysis.ai/",
-      "fetched_at": "2026-12-20",
-      "attribution": "Bundled baseline prior only — run `zabotctl catalog sync` with Artificial Analysis API (https://artificialanalysis.ai) and benchmark snapshots for live rankings."
+      "fetched_at": "2026-12-21",
+      "attribution": "Powered by Artificial Analysis (https://artificialanalysis.ai) — Intelligence Index v5.1 & Terminal-Bench 4.1 web snapshot (2026-12-21). Run `zabotctl catalog sync` with your API key for live updates."
+    },
+    {
+      "id": "external-vendor-reports-2026-12-21",
+      "name": "Published model cards / leaderboards (Flint v1.1, SubQ Savant 1.4, MiMo v2.6 Flash)",
+      "kind": "external_snapshot",
+      "url": "https://recursive.com/",
+      "fetched_at": "2026-12-21",
+      "attribution": "Published model reports snapshot (2026-12-21): SWE-bench Verified/Pro v2, Terminal-Bench 2.1, AA-LCR, LongBench V2."
+    },
+    {
+      "id": "zabot-bundled-prior",
+      "name": "Zabot bundled offline prior (unlisted/stealth models & missing sub-benchmarks)",
+      "kind": "bundled_prior",
+      "url": "https://opencode.ai/",
+      "fetched_at": "2026-12-21",
+      "attribution": "Bundled baseline prior for stealth/unlisted models — calibrated locally from empirical Zabot outcomes (te_model_outcomes)."
     }
   ],
   "models": [
     {
-      "id": "deepseek-v4.1-flash-free",
-      "provider": "opencode",
-      "display_name": "DeepSeek V4.1 Flash (Free)",
-      "aliases": ["opencode/deepseek-v4.1-flash-free", "deepseek-v4.1-flash-free"],
-      "source_ids": ["zabot-bundled-prior"],
+      "id": "gemini-helium",
+      "provider": "gemini",
+      "display_name": "Gemini Helium",
+      "aliases": ["gemini-helium", "gemini/gemini-helium", "gemini-helium-xhigh"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
       "benchmarks": {
-        "aa_intelligence": 0.62,
-        "aa_coding_agent": 0.64,
-        "swe_bench_verified": 0.60,
-        "live_code_bench": 0.68,
-        "terminal_bench": 0.56,
-        "aider_polyglot": 0.61,
-        "bfcl": 0.66,
-        "reasoning": 0.60
+        "aa_intelligence": 0.55
       },
-      "speed": { "output_tps": 95.0, "ttft_ms": 900.0, "verbosity_factor": 1.0 },
-      "billing": { "mode": "free", "relative_weight": 0.0 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "default_effort": "xhigh",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "effort_overrides": {
+        "high": { "benchmarks": { "aa_intelligence": 0.50 }, "cost_multiplier": 0.58, "time_multiplier": 0.58 },
+        "xhigh": { "benchmarks": { "aa_intelligence": 0.55 }, "cost_multiplier": 1.0, "time_multiplier": 1.0 }
+      },
+      "speed": { "output_tps": 90.0, "ttft_ms": 1400.0, "verbosity_factor": 1.15 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 100, "relative_weight": 0.8 },
+      "notes": "Orchestrator reference model (AA Intelligence Index v5.1: 55 at xhigh, 50 at high)."
+    },
+    {
+      "id": "claude-sonnet-5.5",
+      "provider": "claude-agent",
+      "display_name": "Claude Sonnet 5.5",
+      "aliases": ["sonnet", "claude-sonnet", "claude-sonnet-5.5", "claude-agent/sonnet", "claude-sonnet-5-5"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.54
+      },
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "effort_overrides": {
+        "medium": { "benchmarks": { "aa_intelligence": 0.48 }, "cost_multiplier": 0.25, "time_multiplier": 0.28 },
+        "high": { "benchmarks": { "aa_intelligence": 0.52 }, "cost_multiplier": 0.50, "time_multiplier": 0.52 },
+        "max": { "benchmarks": { "aa_intelligence": 0.54 }, "cost_multiplier": 1.0, "time_multiplier": 1.0 }
+      },
+      "speed": { "output_tps": 130.0, "ttft_ms": 1100.0, "verbosity_factor": 1.35 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 60, "relative_weight": 1.0, "input_per_1m_usd": 2.0, "output_per_1m_usd": 10.0, "cache_per_1m_usd": 0.10 },
+      "notes": "AA Intelligence Index ~52-56 at max effort; list API price $2/$10 per 1M tokens."
+    },
+    {
+      "id": "claude-haiku-5.5",
+      "provider": "opencode-go",
+      "display_name": "Claude Haiku 5.5",
+      "aliases": ["haiku", "claude-haiku", "claude-haiku-5.5", "opencode-go/claude-haiku-5-5", "claude-agent/haiku"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.43
+      },
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "effort_overrides": {
+        "medium": { "benchmarks": { "aa_intelligence": 0.34 }, "cost_multiplier": 0.22, "time_multiplier": 0.24 },
+        "max": { "benchmarks": { "aa_intelligence": 0.43 }, "cost_multiplier": 1.0, "time_multiplier": 1.0 }
+      },
+      "speed": { "output_tps": 235.0, "ttft_ms": 500.0, "verbosity_factor": 0.95 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 250, "relative_weight": 0.25, "input_per_1m_usd": 0.10, "output_per_1m_usd": 0.50, "cache_per_1m_usd": 0.01 },
+      "notes": "AA Intelligence Index 34 (medium) to 43 (max), ~235 tok/s; list price $0.10/$0.50 per 1M (<=100k)."
+    },
+    {
+      "id": "muse-spark-1.3-contributor",
+      "provider": "opencode-go",
+      "display_name": "Muse Spark 1.3 Contributor",
+      "aliases": ["muse-spark-1.3", "muse-spark-1.3-contributor", "opencode-go/muse-spark-1.3-contributor"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.55
+      },
+      "default_effort": "xhigh",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "effort_overrides": {
+        "medium": { "benchmarks": { "aa_intelligence": 0.50 }, "cost_multiplier": 0.32, "time_multiplier": 0.35 },
+        "xhigh": { "benchmarks": { "aa_intelligence": 0.55 }, "cost_multiplier": 1.0, "time_multiplier": 1.0 }
+      },
+      "speed": { "output_tps": 190.0, "ttft_ms": 1300.0, "verbosity_factor": 1.1 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 180, "relative_weight": 0.30, "input_per_1m_usd": 0.11, "output_per_1m_usd": 0.22, "cache_per_1m_usd": 0.002 },
+      "notes": "AA Intelligence Index ~49.8-61 depending on effort; not currently listed by local `opencode models` (2026-12-21)."
+    },
+    {
+      "id": "muse-ember-1.1",
+      "provider": "opencode-go",
+      "display_name": "Muse Ember 1.1 (OpenCode Go)",
+      "aliases": ["opencode-go/muse-ember-1.1", "muse-ember-1.1"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.39,
+        "terminal_bench": 0.54
+      },
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 150.0, "ttft_ms": 650.0, "verbosity_factor": 0.90 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 350, "relative_weight": 0.18, "input_per_1m_usd": 0.08, "output_per_1m_usd": 0.40, "cache_per_1m_usd": 0.003 },
+      "notes": "AA Intelligence Index 37-41; Terminal-Bench 4.1 54.0% (mini-swe-agent, max effort)."
     },
     {
       "id": "muse-ember-1.1-free",
       "provider": "opencode",
       "display_name": "Muse Ember 1.1 (Free)",
       "aliases": ["opencode/muse-ember-1.1-free", "muse-ember-1.1-free"],
-      "source_ids": ["zabot-bundled-prior"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
       "benchmarks": {
-        "aa_intelligence": 0.56,
-        "aa_coding_agent": 0.58,
-        "swe_bench_verified": 0.54,
-        "live_code_bench": 0.60,
-        "terminal_bench": 0.52,
-        "aider_polyglot": 0.55,
-        "bfcl": 0.60,
-        "reasoning": 0.54
+        "aa_intelligence": 0.39,
+        "terminal_bench": 0.54
       },
-      "speed": { "output_tps": 120.0, "ttft_ms": 750.0, "verbosity_factor": 0.9 },
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 130.0, "ttft_ms": 800.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "notes": "Free tier of Muse Ember 1.1; Terminal-Bench 4.1 54.0% (mini-swe-agent, max effort)."
     },
     {
       "id": "deepseek-v4.1-flash-go",
       "provider": "opencode-go",
-      "display_name": "DeepSeek V4.1 Flash (OpenCode Go)",
-      "aliases": ["opencode-go/deepseek-v4.1-flash", "deepseek-v4.1-flash"],
-      "source_ids": ["zabot-bundled-prior"],
+      "display_name": "DeepSeek V4.1 Flash 1214 (OpenCode Go)",
+      "aliases": ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash-fast", "deepseek-v4.1-flash"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
       "benchmarks": {
-        "aa_intelligence": 0.66,
-        "aa_coding_agent": 0.68,
-        "swe_bench_verified": 0.65,
-        "live_code_bench": 0.72,
-        "terminal_bench": 0.60,
-        "aider_polyglot": 0.66,
-        "bfcl": 0.71,
-        "reasoning": 0.64
+        "aa_intelligence": 0.35,
+        "terminal_bench": 0.53
       },
-      "speed": { "output_tps": 110.0, "ttft_ms": 650.0, "verbosity_factor": 1.0 },
-      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 300, "relative_weight": 0.2 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 165.0, "ttft_ms": 600.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 300, "relative_weight": 0.20, "input_per_1m_usd": 0.20, "output_per_1m_usd": 0.80 },
+      "notes": "AA Intelligence Index 32-38; Terminal-Bench 4.1 53.0% (independent mini-swe-agent max; 61.1% vendor Claude Code)."
     },
     {
-      "id": "claude-haiku-5.5",
-      "provider": "claude-code",
-      "display_name": "Claude Haiku 5.5",
-      "aliases": ["haiku", "claude-haiku-5.5", "claude-haiku"],
-      "source_ids": ["zabot-bundled-prior"],
+      "id": "deepseek-v4.1-flash-free",
+      "provider": "opencode",
+      "display_name": "DeepSeek V4.1 Flash 1214 (Free)",
+      "aliases": ["opencode/deepseek-v4.1-flash-free", "deepseek-v4.1-flash-free"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
       "benchmarks": {
-        "aa_intelligence": 0.68,
-        "aa_coding_agent": 0.70,
-        "swe_bench_verified": 0.68,
-        "live_code_bench": 0.67,
-        "terminal_bench": 0.66,
-        "aider_polyglot": 0.69,
-        "bfcl": 0.78,
-        "reasoning": 0.66
+        "aa_intelligence": 0.35,
+        "terminal_bench": 0.53
       },
-      "speed": { "output_tps": 105.0, "ttft_ms": 600.0, "verbosity_factor": 0.95 },
-      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 250, "relative_weight": 0.35 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 140.0, "ttft_ms": 900.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Free tier of DeepSeek V4.1 Flash 1214; Terminal-Bench 4.1 53.0% (mini-swe-agent, max effort)."
     },
     {
-      "id": "claude-sonnet",
-      "provider": "claude-code",
-      "display_name": "Claude Sonnet",
-      "aliases": ["sonnet", "claude-sonnet"],
-      "source_ids": ["zabot-bundled-prior"],
+      "id": "flint-v1.1-free",
+      "provider": "opencode",
+      "display_name": "Flint v1.1 (Free)",
+      "aliases": ["opencode/flint-v1.1-free", "flint-v1.1-free"],
+      "source_ids": ["external-vendor-reports-2026-12-21"],
       "benchmarks": {
-        "aa_intelligence": 0.84,
-        "aa_coding_agent": 0.88,
-        "swe_bench_verified": 0.86,
-        "swe_bench_pro": 0.74,
-        "live_code_bench": 0.80,
-        "terminal_bench": 0.82,
-        "aider_polyglot": 0.85,
-        "bfcl": 0.87,
-        "reasoning": 0.83
+        "swe_bench_verified": 0.742,
+        "swe_bench_pro": 0.897,
+        "terminal_bench": 0.549
       },
-      "speed": { "output_tps": 65.0, "ttft_ms": 1100.0, "verbosity_factor": 1.1 },
-      "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 60, "relative_weight": 1.0 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "default_effort": "high",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 150.0, "ttft_ms": 700.0, "verbosity_factor": 0.90 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Recursive Flint v1.1 (40B/2.5B active MoE): vendor-reported SWE-bench Verified 74.2%, SWE-bench Pro v2 89.7%, Terminal-Bench 2.1 54.9%."
+    },
+    {
+      "id": "hy4-flash-free",
+      "provider": "opencode",
+      "display_name": "Hy4 Flash (Free)",
+      "aliases": ["opencode/hy4-flash-free", "hy4-flash-free"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.24
+      },
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 123.0, "ttft_ms": 470.0, "verbosity_factor": 0.90 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Tencent Hy4 Flash: AA Intelligence Index 24, TTFT 0.47s, 123 tok/s."
+    },
+    {
+      "id": "mimo-v2.6-flash-free",
+      "provider": "opencode",
+      "display_name": "MiMo v2.6 Flash (Free)",
+      "aliases": ["opencode/mimo-v2.6-flash-free", "mimo-v2.6-flash-free"],
+      "source_ids": ["external-vendor-reports-2026-12-21"],
+      "benchmarks": {
+        "aa_coding_agent": 0.612
+      },
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 80.0, "ttft_ms": 33640.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Xiaomi MiMo v2.6 Flash: ~61.2 coding benchmark; high initial API TTFT observed on AA."
+    },
+    {
+      "id": "nemotron-3.5-super-vl-free",
+      "provider": "opencode",
+      "display_name": "Nemotron 3.5 Super VL (Free)",
+      "aliases": ["opencode/nemotron-3.5-super-vl-free", "nemotron-3.5-super-vl-free"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {
+        "aa_intelligence": 0.13
+      },
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 160.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "NVIDIA Nemotron 3.5 Super VL: AA Intelligence Index 13."
+    },
+    {
+      "id": "nemotron-3.5-lightning-free",
+      "provider": "opencode",
+      "display_name": "Nemotron 3.5 Lightning (Free)",
+      "aliases": ["opencode/nemotron-3.5-lightning-free", "nemotron-3.5-lightning-free"],
+      "source_ids": ["artificial-analysis-web-2026-12-21"],
+      "benchmarks": {},
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 180.0, "ttft_ms": 10200.0, "verbosity_factor": 0.90 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "NVIDIA Nemotron 3.5 Lightning: AA TTFT 10.2s, GDPval Elo ~824 (no AA Intelligence Index mapped yet)."
+    },
+    {
+      "id": "subq-savant-1.4-free",
+      "provider": "opencode",
+      "display_name": "SubQ Savant 1.4 (Free)",
+      "aliases": ["opencode/subq-savant-1.4-free", "opencode-go/subq-savant-1.4-free", "subq-savant-1.4-free"],
+      "source_ids": ["external-vendor-reports-2026-12-21"],
+      "benchmarks": {
+        "reasoning": 0.68
+      },
+      "default_effort": "high",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 90.0, "ttft_ms": 10280.0, "verbosity_factor": 1.1 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "SubQ Savant 1.4 (4M context): AA-LCR 84.5%, LongBench V2 68%; free tier on OpenCode / OpenCode Go."
+    },
+    {
+      "id": "iceman-contributor-free",
+      "provider": "opencode-go",
+      "display_name": "Iceman Contributor (Free)",
+      "aliases": ["opencode-go/iceman-contributor-free", "iceman-contributor-free"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {},
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 95.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Stealth free contributor model on OpenCode Go; no public AA score — calibrated via local outcomes."
+    },
+    {
+      "id": "iceman-free",
+      "provider": "opencode",
+      "display_name": "Iceman (Free)",
+      "aliases": ["opencode/iceman-free", "iceman-free"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {},
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 95.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "Stealth free model on OpenCode; no public AA score — calibrated via local outcomes."
+    },
+    {
+      "id": "big-pickle",
+      "provider": "opencode",
+      "display_name": "Big Pickle (Free)",
+      "aliases": ["opencode/big-pickle", "big-pickle"],
+      "source_ids": ["zabot-bundled-prior"],
+      "benchmarks": {},
+      "default_effort": "medium",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 80.0, "ttft_ms": 1000.0, "verbosity_factor": 1.0 },
+      "billing": { "mode": "free", "relative_weight": 0.0 },
+      "notes": "OpenCode free stealth utility model; no public AA score — calibrated via local outcomes."
     },
     {
       "id": "claude-opus",
-      "provider": "claude-code",
+      "provider": "claude-agent",
       "display_name": "Claude Opus",
-      "aliases": ["opus", "claude-opus"],
+      "aliases": ["opus", "claude-opus", "claude-agent/opus"],
       "source_ids": ["zabot-bundled-prior"],
-      "benchmarks": {
-        "aa_intelligence": 0.91,
-        "aa_coding_agent": 0.92,
-        "swe_bench_verified": 0.90,
-        "swe_bench_pro": 0.82,
-        "live_code_bench": 0.86,
-        "terminal_bench": 0.87,
-        "aider_polyglot": 0.90,
-        "bfcl": 0.89,
-        "reasoning": 0.92
-      },
-      "speed": { "output_tps": 42.0, "ttft_ms": 1600.0, "verbosity_factor": 1.25 },
+      "benchmarks": { "aa_intelligence": 0.58, "reasoning": 0.62 },
+      "default_effort": "max",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 55.0, "ttft_ms": 1600.0, "verbosity_factor": 1.35 },
       "billing": { "mode": "subscription", "monthly_cost_usd": 100.0, "est_turns_per_window": 40, "relative_weight": 3.0 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "notes": "Offline prior only."
     },
     {
       "id": "codex-gpt",
@@ -140,80 +317,12 @@
       "display_name": "Codex (GPT)",
       "aliases": ["codex", "gpt-5-codex", "o4-codex"],
       "source_ids": ["zabot-bundled-prior"],
-      "benchmarks": {
-        "aa_intelligence": 0.87,
-        "aa_coding_agent": 0.89,
-        "swe_bench_verified": 0.85,
-        "swe_bench_pro": 0.78,
-        "live_code_bench": 0.88,
-        "terminal_bench": 0.84,
-        "aider_polyglot": 0.84,
-        "bfcl": 0.86,
-        "reasoning": 0.88
-      },
-      "speed": { "output_tps": 70.0, "ttft_ms": 1200.0, "verbosity_factor": 1.15 },
+      "benchmarks": { "aa_intelligence": 0.54, "live_code_bench": 0.72 },
+      "default_effort": "high",
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "speed": { "output_tps": 75.0, "ttft_ms": 1200.0, "verbosity_factor": 1.15 },
       "billing": { "mode": "subscription", "monthly_cost_usd": 20.0, "est_turns_per_window": 80, "relative_weight": 1.0 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
-    },
-    {
-      "id": "gemini-flash",
-      "provider": "gemini",
-      "display_name": "Gemini Flash",
-      "aliases": ["gemini-flash", "gemini-2.5-flash"],
-      "source_ids": ["zabot-bundled-prior"],
-      "benchmarks": {
-        "aa_intelligence": 0.67,
-        "aa_coding_agent": 0.66,
-        "swe_bench_verified": 0.63,
-        "live_code_bench": 0.70,
-        "terminal_bench": 0.61,
-        "aider_polyglot": 0.64,
-        "bfcl": 0.74,
-        "reasoning": 0.65
-      },
-      "speed": { "output_tps": 140.0, "ttft_ms": 500.0, "verbosity_factor": 1.0 },
-      "billing": { "mode": "payg", "input_per_1m_usd": 0.15, "output_per_1m_usd": 0.60, "cache_per_1m_usd": 0.04 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
-    },
-    {
-      "id": "gemini-pro",
-      "provider": "gemini",
-      "display_name": "Gemini Pro",
-      "aliases": ["gemini-pro", "gemini-2.5-pro"],
-      "source_ids": ["zabot-bundled-prior"],
-      "benchmarks": {
-        "aa_intelligence": 0.85,
-        "aa_coding_agent": 0.84,
-        "swe_bench_verified": 0.80,
-        "live_code_bench": 0.85,
-        "terminal_bench": 0.78,
-        "aider_polyglot": 0.82,
-        "bfcl": 0.84,
-        "reasoning": 0.86
-      },
-      "speed": { "output_tps": 75.0, "ttft_ms": 1150.0, "verbosity_factor": 1.15 },
-      "billing": { "mode": "payg", "input_per_1m_usd": 1.25, "output_per_1m_usd": 10.0, "cache_per_1m_usd": 0.31 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
-    },
-    {
-      "id": "qwen-coder",
-      "provider": "qwen",
-      "display_name": "Qwen Coder",
-      "aliases": ["qwen-coder", "qwen3-coder"],
-      "source_ids": ["zabot-bundled-prior"],
-      "benchmarks": {
-        "aa_intelligence": 0.70,
-        "aa_coding_agent": 0.73,
-        "swe_bench_verified": 0.71,
-        "live_code_bench": 0.75,
-        "terminal_bench": 0.68,
-        "aider_polyglot": 0.74,
-        "bfcl": 0.72,
-        "reasoning": 0.68
-      },
-      "speed": { "output_tps": 90.0, "ttft_ms": 800.0, "verbosity_factor": 1.0 },
-      "billing": { "mode": "payg", "input_per_1m_usd": 0.30, "output_per_1m_usd": 1.20, "cache_per_1m_usd": 0.08 },
-      "notes": "Offline prior only; sync live metrics before production tuning."
+      "notes": "Offline prior only."
     }
   ]
 }

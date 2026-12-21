@@ -431,9 +431,11 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
         const router::RoutingDecision dec = m_router.selectDetailed({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {}, orchStrat });
         if (dec.found) {
             profileId = dec.selectedProfile;
+            m_orchEffort = dec.selectedEffort;
             event(QStringLiteral("router.decision_recorded"), QStringLiteral("run:%1").arg(m_state.runId), dec.toJson());
         }
     } else {
+        m_orchEffort.clear();
         profileId = m_router.select({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {}, orchStrat });
     }
     const router::ProfileEntry *entry = m_router.profile(profileId);
@@ -454,6 +456,8 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
     pool::SessionConfig sc;
     sc.key = QStringLiteral("orch|%1").arg(profileId);
     sc.profile = entry->profile;
+    if (!m_orchEffort.isEmpty() && (sc.profile.effort.isEmpty() || sc.profile.effort == QLatin1String("auto")))
+        sc.profile.effort = m_orchEffort;
     sc.cwd = m_integrationDir;
     sc.logPath = m_runDir + QStringLiteral("/logs/orchestrator-%1.log").arg(profileId);
     sc.systemPrompt = orchestratorSystemPrompt();
@@ -643,6 +647,7 @@ void OrchestratorEngine::startTask(const QString &taskId)
         }
         if (dec.found) {
             profileId = dec.selectedProfile;
+            m_taskEfforts.insert(taskId, dec.selectedEffort);
             event(QStringLiteral("router.decision_recorded"), QStringLiteral("task:%1").arg(taskId), dec.toJson());
         }
     } else {
@@ -766,13 +771,18 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
         return;
     }
     const hub::Principal p = m_taskPrincipals.value(taskId);
-    const QString poolKey = QStringLiteral("%1|%2").arg(taskId, t->assignedProfile);
+    const QString assignedEffort = m_taskEfforts.value(taskId);
+    const QString poolKey = assignedEffort.isEmpty()
+        ? QStringLiteral("%1|%2").arg(taskId, t->assignedProfile)
+        : QStringLiteral("%1|%2|%3").arg(taskId, t->assignedProfile, assignedEffort);
     t->warmStart = m_pool.isWarm(poolKey);
     m_bus.setRecipientState(p.principalId, t->warmStart, true);
 
     pool::SessionConfig sc;
     sc.key = poolKey;
     sc.profile = entry->profile;
+    if (!assignedEffort.isEmpty() && (sc.profile.effort.isEmpty() || sc.profile.effort == QLatin1String("auto")))
+        sc.profile.effort = assignedEffort;
     sc.cwd = t->worktreePath;
     sc.logPath = m_runDir + QStringLiteral("/logs/task-%1-%2.log").arg(taskId, t->assignedProfile);
     sc.systemPrompt = taskSystemPrompt(*t);
@@ -901,23 +911,28 @@ void OrchestratorEngine::finalizeWriteTask(const QString &taskId)
                         r3->substatus = QStringLiteral("running");
                         if (m_cfg.autoEnabled && m_cfg.autoConfig.cascade
                             && r3->verifyAttempts <= m_cfg.autoConfig.cascadeMaxSteps) {
-                            const router::RoutingDecision esc = m_router.selectEscalation(r3->role, r3->assignedProfile);
+                            const QString prevEffort = m_taskEfforts.value(taskId);
+                            const router::RoutingDecision esc = m_router.selectEscalation(
+                                r3->role, r3->assignedProfile, {}, 0, prevEffort);
                             if (esc.found) {
                                 const QString prevProfile = r3->assignedProfile;
                                 r3->assignedProfile = esc.selectedProfile;
                                 r3->assignedAgent = esc.selectedAgent;
+                                m_taskEfforts.insert(taskId, esc.selectedEffort);
                                 if (const router::ProfileEntry *pe = m_router.profile(esc.selectedProfile))
                                     r3->assignedAccount = pe->account;
                                 event(QStringLiteral("router.escalated"), QStringLiteral("task:%1").arg(taskId),
                                       QJsonObject{ { "task_id", taskId },
                                                    { "from_profile", prevProfile },
                                                    { "to_profile", esc.selectedProfile },
+                                                   { "from_effort", prevEffort },
+                                                   { "to_effort", esc.selectedEffort },
                                                    { "role", r3->role },
                                                    { "to_q_eff", esc.qEff },
                                                    { "reason", esc.reason } });
                                 event(QStringLiteral("router.decision_recorded"), QStringLiteral("task:%1").arg(taskId), esc.toJson());
-                                say(QStringLiteral("  tarefa %1: escalonada de %2 para %3 após falha na verificação.")
-                                            .arg(taskId, prevProfile, esc.selectedProfile));
+                                say(QStringLiteral("  tarefa %1: escalonada de %2@%3 para %4@%5 após falha na verificação.")
+                                            .arg(taskId, prevProfile, prevEffort, esc.selectedProfile, esc.selectedEffort));
                             }
                         }
                         say(QStringLiteral("  tarefa %1: verificação falhou; tentativa de conserto %2/%3.")

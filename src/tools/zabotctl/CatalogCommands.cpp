@@ -284,6 +284,7 @@ int runAutoCommand(QStringList args)
     const QString roleOpt = takeOpt(args, QStringLiteral("--role"));
     const QString profileOpt = takeOpt(args, QStringLiteral("--profile"));
     const QString allowOpt = takeOpt(args, QStringLiteral("--allow"));
+    const QString effortsOpt = takeOpt(args, QStringLiteral("--effort"));
     const QString catalogOpt = takeOpt(args, QStringLiteral("--catalog"));
 
     if (cfgPath.isEmpty()) {
@@ -309,6 +310,12 @@ int runAutoCommand(QStringList args)
         ac.profile = router::parseAutoProfile(profileOpt, ac.profile);
     if (!allowOpt.isEmpty())
         ac.allowedModels = allowOpt.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    if (!effortsOpt.isEmpty()) {
+        if (effortsOpt.trimmed().toLower() == QLatin1String("auto"))
+            ac.considerEffort = true;
+        else
+            ac.allowedEfforts = effortsOpt.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    }
     router.setAutoConfig(ac);
     for (auto bit = cfg->billingOverrides.constBegin(); bit != cfg->billingOverrides.constEnd(); ++bit)
         router.scoringEngine().setBillingOverride(bit.key(), bit.value());
@@ -326,13 +333,14 @@ int runAutoCommand(QStringList args)
         } else {
             out() << dec.reason << "\n";
             for (const auto &r : dec.ranking) {
-                out() << "  - " << r.profileId << " (" << r.billingMode << ")"
+                out() << "  - " << r.profileId << "@" << r.effort << " (" << r.billingMode << ")"
                       << " score=" << QString::number(r.score, 'f', 3)
                       << " Q_eff=" << QString::number(r.qEff, 'f', 2)
                       << " (prior=" << QString::number(r.qPrior, 'f', 2)
                       << ", local=" << QString::number(r.qLocal, 'f', 2)
                       << ", n=" << r.localSamples << ")"
                       << " cost_eff=" << QString::number(r.effectiveCost, 'f', 2)
+                      << " (x" << QString::number(r.costMultiplier, 'f', 2) << ")"
                       << " t=" << QString::number(r.effectiveTimeS, 'f', 1) << "s\n";
             }
             for (const QString &attr : dec.attributions)
@@ -363,7 +371,7 @@ int runAutoCommand(QStringList args)
                 implementProvider = dec.selectedAgent;
             rolesObj.insert(role, dec.toJson());
             if (!json) {
-                out() << role << " -> " << (dec.found ? dec.selectedProfile : QStringLiteral("NONE"))
+                out() << role << " -> " << (dec.found ? (dec.selectedProfile + QLatin1Char('@') + dec.selectedEffort) : QStringLiteral("NONE"))
                       << " | " << dec.reason << "\n";
             }
         }

@@ -101,6 +101,39 @@ SpeedInfo SpeedInfo::fromJson(const QJsonObject &o)
     return s;
 }
 
+QJsonObject EffortOverride::toJson() const
+{
+    QJsonObject o;
+    if (!benchmarks.isEmpty()) {
+        QJsonObject b;
+        for (auto it = benchmarks.constBegin(); it != benchmarks.constEnd(); ++it)
+            b.insert(it.key(), it.value());
+        o.insert(QStringLiteral("benchmarks"), b);
+    }
+    if (outputTps > 0.0) o.insert(QStringLiteral("output_tps"), outputTps);
+    if (ttftMs > 0.0) o.insert(QStringLiteral("ttft_ms"), ttftMs);
+    if (qualityFactor >= 0.0) o.insert(QStringLiteral("quality_factor"), qualityFactor);
+    if (costMultiplier >= 0.0) o.insert(QStringLiteral("cost_multiplier"), costMultiplier);
+    if (timeMultiplier >= 0.0) o.insert(QStringLiteral("time_multiplier"), timeMultiplier);
+    return o;
+}
+
+EffortOverride EffortOverride::fromJson(const QJsonObject &o)
+{
+    EffortOverride e;
+    const QJsonObject b = o.value(QStringLiteral("benchmarks")).toObject();
+    for (auto it = b.constBegin(); it != b.constEnd(); ++it) {
+        if (it.value().isDouble())
+            e.benchmarks.insert(it.key(), normScore(it.value().toDouble()));
+    }
+    e.outputTps = o.value(QStringLiteral("output_tps")).toDouble(0.0);
+    e.ttftMs = o.value(QStringLiteral("ttft_ms")).toDouble(0.0);
+    if (o.contains(QStringLiteral("quality_factor"))) e.qualityFactor = o.value(QStringLiteral("quality_factor")).toDouble(-1.0);
+    if (o.contains(QStringLiteral("cost_multiplier"))) e.costMultiplier = o.value(QStringLiteral("cost_multiplier")).toDouble(-1.0);
+    if (o.contains(QStringLiteral("time_multiplier"))) e.timeMultiplier = o.value(QStringLiteral("time_multiplier")).toDouble(-1.0);
+    return e;
+}
+
 QJsonObject ModelEntry::toJson() const
 {
     QJsonObject o;
@@ -114,6 +147,14 @@ QJsonObject ModelEntry::toJson() const
         bench.insert(it.key(), it.value());
     o.insert(QStringLiteral("benchmarks"), bench);
     o.insert(QStringLiteral("speed"), speed.toJson());
+    if (!defaultEffort.isEmpty()) o.insert(QStringLiteral("default_effort"), defaultEffort);
+    if (!supportedEfforts.isEmpty()) o.insert(QStringLiteral("supported_efforts"), QJsonArray::fromStringList(supportedEfforts));
+    if (!effortOverrides.isEmpty()) {
+        QJsonObject eo;
+        for (auto it = effortOverrides.constBegin(); it != effortOverrides.constEnd(); ++it)
+            eo.insert(it.key(), it.value().toJson());
+        o.insert(QStringLiteral("effort_overrides"), eo);
+    }
     o.insert(QStringLiteral("billing"), billing.toJson());
     if (!notes.isEmpty()) o.insert(QStringLiteral("notes"), notes);
     return o;
@@ -135,6 +176,17 @@ ModelEntry ModelEntry::fromJson(const QJsonObject &o)
             m.benchmarks.insert(it.key(), normScore(it.value().toDouble()));
     }
     m.speed = SpeedInfo::fromJson(o.value(QStringLiteral("speed")).toObject());
+    m.defaultEffort = o.value(QStringLiteral("default_effort")).toString().trimmed().toLower();
+    for (const QJsonValue &v : o.value(QStringLiteral("supported_efforts")).toArray()) {
+        const QString ef = v.toString().trimmed().toLower();
+        if (!ef.isEmpty())
+            m.supportedEfforts << ef;
+    }
+    const QJsonObject eo = o.value(QStringLiteral("effort_overrides")).toObject();
+    for (auto it = eo.constBegin(); it != eo.constEnd(); ++it) {
+        if (it.value().isObject())
+            m.effortOverrides.insert(it.key().trimmed().toLower(), EffortOverride::fromJson(it.value().toObject()));
+    }
     m.billing = BillingInfo::fromJson(o.value(QStringLiteral("billing")).toObject());
     m.notes = o.value(QStringLiteral("notes")).toString();
     return m;
@@ -242,6 +294,10 @@ void ModelCatalog::upsertModel(const ModelEntry &entry)
             if (entry.speed.outputTps > 0.0) existing.speed.outputTps = entry.speed.outputTps;
             if (entry.speed.ttftMs > 0.0) existing.speed.ttftMs = entry.speed.ttftMs;
             if (entry.speed.verbosityFactor > 0.0) existing.speed.verbosityFactor = entry.speed.verbosityFactor;
+            if (!entry.defaultEffort.isEmpty()) existing.defaultEffort = entry.defaultEffort;
+            if (!entry.supportedEfforts.isEmpty()) existing.supportedEfforts = entry.supportedEfforts;
+            for (auto eit = entry.effortOverrides.constBegin(); eit != entry.effortOverrides.constEnd(); ++eit)
+                existing.effortOverrides.insert(eit.key(), eit.value());
             // Preserve explicit free/subscription classification when merging payg API pricing.
             if (entry.billing.mode == QLatin1String("free") || entry.billing.mode == QLatin1String("subscription")
                 || existing.billing.mode == QLatin1String("payg") || existing.billing.mode.isEmpty()) {
@@ -307,10 +363,12 @@ int ModelCatalog::mergeArtificialAnalysisV2(const QJsonDocument &doc, const QStr
 
         ModelEntry entry;
         // Reuse existing catalog id when slug matches an alias.
-        if (const ModelEntry *existing = resolve(provider, slug))
+        if (const ModelEntry *existing = resolve(provider, slug)) {
             entry.id = existing->id;
-        else
+            entry.defaultEffort = existing->defaultEffort;
+        } else {
             entry.id = slug;
+        }
         entry.provider = provider;
         entry.displayName = name;
         entry.aliases = { slug };

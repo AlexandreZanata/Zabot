@@ -12,13 +12,13 @@ bool ModelTelemetryStore::recordOutcome(Database &db, const QString &profileId, 
                                         const QString &model, const QString &role,
                                         bool turnOk, bool hasVerify, bool verifyOk,
                                         int repairTurns, qint64 durationMs, qint64 costMicros,
-                                        QString *error)
+                                        QString *error, const QString &effort)
 {
     Statement st(db,
                  "INSERT INTO te_model_outcomes("
                  "  profile_id, agent_id, model, role, successes, failures, "
-                 "  verify_pass, verify_fail, repair_turns, total_duration_ms, total_cost_micros, updated_at_ms"
-                 ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) "
+                 "  verify_pass, verify_fail, repair_turns, total_duration_ms, total_cost_micros, updated_at_ms, last_effort"
+                 ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) "
                  "ON CONFLICT(profile_id, role) DO UPDATE SET "
                  "  agent_id = excluded.agent_id, "
                  "  model = excluded.model, "
@@ -29,7 +29,8 @@ bool ModelTelemetryStore::recordOutcome(Database &db, const QString &profileId, 
                  "  repair_turns = te_model_outcomes.repair_turns + excluded.repair_turns, "
                  "  total_duration_ms = te_model_outcomes.total_duration_ms + excluded.total_duration_ms, "
                  "  total_cost_micros = te_model_outcomes.total_cost_micros + excluded.total_cost_micros, "
-                 "  updated_at_ms = excluded.updated_at_ms;",
+                 "  updated_at_ms = excluded.updated_at_ms, "
+                 "  last_effort = CASE WHEN excluded.last_effort != '' THEN excluded.last_effort ELSE te_model_outcomes.last_effort END;",
                  error);
     if (!st.valid())
         return false;
@@ -45,6 +46,7 @@ bool ModelTelemetryStore::recordOutcome(Database &db, const QString &profileId, 
     st.bindInt64(10, qMax<qint64>(0, durationMs));
     st.bindInt64(11, qMax<qint64>(0, costMicros));
     st.bindInt64(12, QDateTime::currentMSecsSinceEpoch());
+    st.bindText(13, effort);
     if (st.step() != SQLITE_DONE) {
         if (error) *error = db.lastError();
         return false;
@@ -57,7 +59,8 @@ QList<StoredModelOutcome> ModelTelemetryStore::loadOutcomes(const Database &db)
     QList<StoredModelOutcome> out;
     Statement st(db,
                  "SELECT profile_id, agent_id, model, role, successes, failures, "
-                 "verify_pass, verify_fail, repair_turns, total_duration_ms, total_cost_micros "
+                 "verify_pass, verify_fail, repair_turns, total_duration_ms, total_cost_micros, "
+                 "COALESCE(last_effort, '') "
                  "FROM te_model_outcomes;");
     if (!st.valid())
         return out;
@@ -74,6 +77,7 @@ QList<StoredModelOutcome> ModelTelemetryStore::loadOutcomes(const Database &db)
         o.repairTurns = int(st.colInt64(8));
         o.totalDurationMs = st.colInt64(9);
         o.totalCostMicros = st.colInt64(10);
+        o.lastEffort = st.colText(11);
         out.append(std::move(o));
     }
     return out;

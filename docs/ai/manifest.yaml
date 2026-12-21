@@ -120,6 +120,7 @@ decisions:
   ADR-0015: {title: "Dynamic graph orchestrator and single-agent ACP facade brought forward from F1/F2", status: accepted}
   ADR-0016: {title: "Enterprise security, transactional SQLite store, zabotd daemon, lightweight client, and PT/EN runtime i18n", status: accepted}
   ADR-0017: {title: "Benchmark-driven Auto model router and economic cascade", status: accepted}
+  ADR-0018: {title: "Effort-aware scoring and escalation in the Auto model router", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.

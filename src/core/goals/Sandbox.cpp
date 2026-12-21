@@ -68,7 +68,7 @@ QString expandHome(const QString &path)
 
 QStringList agentWritable(const QString &agent)
 {
-    if (agent == QLatin1String("opencode"))
+    if (agent == QLatin1String("opencode") || agent == QLatin1String("opencode-go"))
         return { QStringLiteral("~/.local/share/opencode"), QStringLiteral("~/.local/state/opencode"),
                  QStringLiteral("~/.cache/opencode") };
     if (agent == QLatin1String("claude-code"))
@@ -90,7 +90,7 @@ QStringList agentWritable(const QString &agent)
 QStringList agentReadable(const QString &agent)
 {
     QStringList r{ QStringLiteral("~/.gitconfig"), QStringLiteral("~/.config/git"), QStringLiteral("~/.local/bin") };
-    if (agent == QLatin1String("opencode"))
+    if (agent == QLatin1String("opencode") || agent == QLatin1String("opencode-go"))
         r << QStringLiteral("~/.config/opencode") << QStringLiteral("~/.opencode");
     return r;
 }
@@ -99,7 +99,7 @@ QStringList agentMasked(const QString &agent)
 {
     // pty daemon sockets of other OpenCode instances on the host: inside the sandbox the agent
     // starts its own daemon and cannot reach the ones outside.
-    if (agent == QLatin1String("opencode"))
+    if (agent == QLatin1String("opencode") || agent == QLatin1String("opencode-go"))
         return { QStringLiteral("~/.local/state/opencode/pty") };
     return {};
 }

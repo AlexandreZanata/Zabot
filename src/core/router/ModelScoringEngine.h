@@ -30,9 +30,17 @@ struct LocalModelStats {
     int totalSamples() const { return turnsOk + turnsFailed + verifyPass + verifyFail; }
 };
 
+struct EffortMultipliers {
+    double qualityFactor = 1.0;
+    double costMultiplier = 1.0;
+    double timeMultiplier = 1.0;
+};
+
 struct AutoConfig {
     AutoProfile profile = AutoProfile::Value;
     QStringList allowedModels;        // Empty = all configured profiles allowed.
+    bool considerEffort = true;       // ADR-0018: include effort in Q/cost/time scoring.
+    QStringList allowedEfforts;       // Empty = default {minimal, low, medium, high, xhigh, max}.
     bool cascade = true;              // Default true for free_first / value; escalate on verify fail.
     int cascadeMaxSteps = 2;
     double minQuality = -1.0;         // >= 0 overrides profile default Q_min.
@@ -43,6 +51,7 @@ struct CandidateScore {
     QString profileId;
     QString agent;
     QString model;
+    QString effort = QStringLiteral("medium");
     QString catalogId;
     QString billingMode;
     double score = 0.0;
@@ -50,6 +59,9 @@ struct CandidateScore {
     double qLocal = 0.5;
     double qEff = 0.5;
     int localSamples = 0;
+    double qualityEffortFactor = 1.0;
+    double costMultiplier = 1.0;
+    double timeMultiplier = 1.0;
     double effectiveCost = 0.0;
     double effectiveTimeS = 0.0;
     double quotaHeadroom = 1.0;
@@ -63,6 +75,7 @@ struct RoutingDecision {
     QString selectedProfile;
     QString selectedAgent;
     QString selectedModel;
+    QString selectedEffort = QStringLiteral("medium");
     QString catalogId;
     QString billingMode;
     AutoProfile autoProfile = AutoProfile::Value;
@@ -72,6 +85,9 @@ struct RoutingDecision {
     double qLocal = 0.5;
     double qEff = 0.5;
     int localSamples = 0;
+    double qualityEffortFactor = 1.0;
+    double costMultiplier = 1.0;
+    double timeMultiplier = 1.0;
     double effectiveCost = 0.0;
     double effectiveTimeS = 0.0;
     double quotaHeadroom = 1.0;
@@ -101,10 +117,15 @@ public:
     LocalModelStats localStats(const QString &profileId, const QString &role) const;
 
     bool isModelAllowed(const QStringList &allowlist, const ProfileEntry &entry) const;
-    double rolePriorQuality(const ModelEntry *model, const QString &role) const;
+    static QString normalizeEffort(const QString &effort);
+    static QStringList defaultEffortLevels();
+    static EffortMultipliers effortMultipliers(const ModelEntry *model, const QString &effort);
+    double rolePriorQuality(const ModelEntry *model, const QString &role, const QString &effort = QString()) const;
     static double localPosteriorQuality(const LocalModelStats &st);
-    double effectiveCost(const ModelEntry *model, const QString &profileId, double quotaHeadroom) const;
-    static double effectiveTimeSeconds(const ModelEntry *model, double liveTtftMsAvg);
+    double effectiveCost(const ModelEntry *model, const QString &profileId, double quotaHeadroom,
+                         const QString &effort = QString()) const;
+    static double effectiveTimeSeconds(const ModelEntry *model, double liveTtftMsAvg,
+                                       const QString &effort = QString());
 
     RoutingDecision rankAndSelect(const QList<const ProfileEntry *> &eligibleEntries,
                                   const QHash<QString, AgentStats> &runtimeStats,
@@ -112,20 +133,23 @@ public:
                                   const AutoConfig &cfg,
                                   const QStringList &preferredProvidersForDiversity = {}) const;
 
-    // Selects the next strictly stronger eligible model (qEff > currentQEff) for economic cascade.
+    // Selects the next strictly stronger eligible (profile, effort) pair for economic cascade.
     RoutingDecision selectEscalation(const QList<const ProfileEntry *> &eligibleEntries,
                                      const QHash<QString, AgentStats> &runtimeStats,
                                      const QString &role,
                                      const QString &currentProfileId,
                                      const AutoConfig &cfg,
-                                     const ProfileEntry *currentEntry = nullptr) const;
+                                     const ProfileEntry *currentEntry = nullptr,
+                                     const QString &currentEffort = QString()) const;
 
     static QHash<QString, double> roleWeights(const QString &role);
 
 private:
     CandidateScore evaluateEntry(const ProfileEntry &entry, const AgentStats &rt,
                                  const QString &role, const AutoConfig &cfg,
-                                 bool diverseFromPreferred) const;
+                                 bool diverseFromPreferred,
+                                 const QString &effortOverride = QString()) const;
+    QStringList candidateEfforts(const ProfileEntry &entry, const ModelEntry *model, const AutoConfig &cfg) const;
     static QString outcomeKey(const QString &profileId, const QString &role);
     static bool matchAllowPattern(const QString &pattern, const QString &candidate);
 

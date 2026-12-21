@@ -238,13 +238,13 @@ RoutingDecision AgentRouter::selectDetailed(const SelectionRequest &req, qint64 
 }
 
 RoutingDecision AgentRouter::selectEscalation(const QString &role, const QString &currentProfileId,
-                                              const QSet<QString> &excludeProfiles, qint64 nowMs) const
+                                              const QSet<QString> &excludeProfiles, qint64 nowMs,
+                                              const QString &currentEffort) const
 {
     const qint64 t = currentMs(nowMs);
     SelectionRequest req;
     req.role = role;
     req.excludeProfiles = excludeProfiles;
-    req.excludeProfiles.insert(currentProfileId);
     req.strategy = Strategy::Auto;
 
     QList<const ProfileEntry *> eligibleEntries;
@@ -254,7 +254,7 @@ RoutingDecision AgentRouter::selectEscalation(const QString &role, const QString
             eligibleEntries.append(entry);
     }
     return m_scoring.selectEscalation(eligibleEntries, m_stats, role, currentProfileId,
-                                      m_autoConfig, profile(currentProfileId));
+                                      m_autoConfig, profile(currentProfileId), currentEffort);
 }
 
 QString AgentRouter::select(const SelectionRequest &req, qint64 nowMs) const

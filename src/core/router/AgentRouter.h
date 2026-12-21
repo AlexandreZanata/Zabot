@@ -110,7 +110,8 @@ public:
     // Picks the next strictly stronger model within the allowlist for economic cascade escalation.
     RoutingDecision selectEscalation(const QString &role, const QString &currentProfileId,
                                      const QSet<QString> &excludeProfiles = {},
-                                     qint64 nowMs = 0) const;
+                                     qint64 nowMs = 0,
+                                     const QString &currentEffort = QString()) const;
     qint64 earliestAvailabilityMs(const QString &role, qint64 nowMs = 0) const;
 
     // Health, quota, latency, warm state and concurrency updates.

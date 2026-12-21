@@ -63,6 +63,35 @@
             },
             "additionalProperties": false
           },
+          "default_effort": {
+            "type": "string",
+            "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]
+          },
+          "supported_efforts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]
+            }
+          },
+          "effort_overrides": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "benchmarks": {
+                  "type": "object",
+                  "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+                },
+                "output_tps": { "type": "number", "minimum": 0 },
+                "ttft_ms": { "type": "number", "minimum": 0 },
+                "quality_factor": { "type": "number", "minimum": 0.1, "maximum": 3.0 },
+                "cost_multiplier": { "type": "number", "minimum": 0.05, "maximum": 50.0 },
+                "time_multiplier": { "type": "number", "minimum": 0.05, "maximum": 50.0 }
+              },
+              "additionalProperties": false
+            }
+          },
           "billing": {
             "type": "object",
             "required": ["mode"],

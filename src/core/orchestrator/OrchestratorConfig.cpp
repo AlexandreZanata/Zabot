@@ -148,6 +148,12 @@ std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QS
             if (!s.isEmpty())
                 cfg.autoConfig.allowedModels << s;
         }
+        cfg.autoConfig.considerEffort = autoObj.value("consider_effort").toBool(true);
+        for (const QJsonValue &ev : autoObj.value("allowed_efforts").toArray()) {
+            const QString s = ev.toString().trimmed().toLower();
+            if (!s.isEmpty())
+                cfg.autoConfig.allowedEfforts << s;
+        }
         const bool defaultCascade = (cfg.autoConfig.profile == router::AutoProfile::FreeFirst
                                      || cfg.autoConfig.profile == router::AutoProfile::Value
                                      || cfg.autoConfig.profile == router::AutoProfile::BudgetGuard);

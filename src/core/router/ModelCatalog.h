@@ -40,6 +40,17 @@ struct SpeedInfo {
     static SpeedInfo fromJson(const QJsonObject &o);
 };
 
+struct EffortOverride {
+    QHash<QString, double> benchmarks; // Optional exact benchmark scores measured at this effort.
+    double outputTps = 0.0;
+    double ttftMs = 0.0;
+    double qualityFactor = -1.0;       // < 0 means derive from curve
+    double costMultiplier = -1.0;      // < 0 means derive from curve
+    double timeMultiplier = -1.0;      // < 0 means derive from curve
+    QJsonObject toJson() const;
+    static EffortOverride fromJson(const QJsonObject &o);
+};
+
 struct ModelEntry {
     QString id;
     QString provider;
@@ -48,6 +59,9 @@ struct ModelEntry {
     QStringList sourceIds;
     QHash<QString, double> benchmarks; // 0.0 - 1.0
     SpeedInfo speed;
+    QString defaultEffort;
+    QStringList supportedEfforts;
+    QHash<QString, EffortOverride> effortOverrides;
     BillingInfo billing;
     QString notes;
     QJsonObject toJson() const;

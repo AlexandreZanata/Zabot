@@ -26,8 +26,8 @@ class MockAAHandler(http.server.BaseHTTPRequestHandler):
                     "name": "DeepSeek V4.1 Flash",
                     "model_creator": {"slug": "deepseek", "name": "DeepSeek"},
                     "evaluations": {
-                        "artificial_analysis_intelligence_index": 73.0,
-                        "artificial_analysis_coding_index": 76.0,
+                        "artificial_analysis_intelligence_index": 39.0,
+                        "artificial_analysis_coding_index": 56.0,
                     },
                     "pricing": {"price_1m_input_tokens": 0.14, "price_1m_output_tokens": 0.28},
                     "median_output_tokens_per_second": 145.0,
@@ -90,9 +90,9 @@ def test_catalog_sync_and_auto_cli(zabotctl: str) -> None:
             with open(out_cat, encoding="utf-8") as f:
                 synced = json.load(f)
             by_id = {m["id"]: m for m in synced["models"]}
-            assert abs(by_id["deepseek-v4.1-flash-free"]["benchmarks"]["aa_intelligence"] - 0.73) < 1e-6
+            assert abs(by_id["deepseek-v4.1-flash-free"]["benchmarks"]["aa_intelligence"] - 0.39) < 1e-6
             assert by_id["deepseek-v4.1-flash-free"]["billing"]["mode"] == "free"
-            assert abs(by_id["claude-sonnet"]["benchmarks"]["terminal_bench"] - 0.86) < 1e-6
+            assert abs(by_id["claude-sonnet-5.5"]["benchmarks"]["terminal_bench"] - 0.86) < 1e-6
             print("[ok] catalog sync merged AA v2 mock + external snapshot")
 
             # Build orchestrator config with free, go, sonnet, opus.
@@ -129,11 +129,12 @@ def test_catalog_sync_and_auto_cli(zabotctl: str) -> None:
 
             rec_perf = subprocess.run(
                 [zabotctl, "--lang", "en", "auto", "recommend", "--config", cfg_path,
-                 "--role", "implement", "--profile", "performance", "--allow", "oc-free,oc-go,cl-sonnet", "--json"],
+                 "--role", "research", "--profile", "performance", "--allow", "oc-free,oc-go,cl-sonnet", "--json"],
                 env=env, capture_output=True, text=True, check=True,
             )
             dp = json.loads(rec_perf.stdout)
             assert dp["selected_profile"] == "cl-sonnet", dp  # opus excluded by allowlist!
+            assert dp["selected_effort"] in ("high", "xhigh", "max"), dp
             assert "Selected" in dp["reason"], dp
 
             plan = subprocess.run(
@@ -222,9 +223,9 @@ while True:
                 "project": proj,
                 "goal": "Create alpha.txt with ok",
                 "agents": {
-                    "orch": {"agent": "opencode-go", "model": "opencode-go/deepseek-v4.1-flash", "command": sys.executable, "args": [wrapper, "orch"]},
-                    "w-free": {"agent": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "command": sys.executable, "args": [wrapper, "free"]},
-                    "w-sonnet": {"agent": "claude-code", "model": "sonnet", "command": sys.executable, "args": [wrapper, "sonnet"]},
+                    "orch": {"agent": "opencode-go", "model": "opencode-go/deepseek-v4.1-flash", "effort": "high", "command": sys.executable, "args": [wrapper, "orch"]},
+                    "w-free": {"agent": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "effort": "max", "command": sys.executable, "args": [wrapper, "free"]},
+                    "w-sonnet": {"agent": "claude-code", "model": "sonnet", "effort": "max", "command": sys.executable, "args": [wrapper, "sonnet"]},
                 },
                 "roles": {
                     "orchestrator": {"agents": ["orch"], "assign": "failover"},
@@ -262,7 +263,8 @@ while True:
         esc = next(e for e in events if e.get("type") == "router.escalated")
         assert esc["payload"]["from_profile"] == "w-free", esc
         assert esc["payload"]["to_profile"] == "w-sonnet", esc
-        print("[ok] economic cascade escalated w-free -> w-sonnet and passed verify")
+        assert "from_effort" in esc["payload"] and "to_effort" in esc["payload"], esc
+        print("[ok] economic cascade escalated w-free@max -> w-sonnet@max and passed verify")
 
 
 def main() -> int:

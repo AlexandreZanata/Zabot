@@ -266,6 +266,9 @@ constexpr Migration kMigrations[] = {
       "  PRIMARY KEY (profile_id, role)"
       ");" },
 
+    { "telemetry", 3,
+      "ALTER TABLE te_model_outcomes ADD COLUMN last_effort TEXT NOT NULL DEFAULT '';" },
+
     { "workspaces", 1,
       "CREATE TABLE IF NOT EXISTS ws_workspaces ("
       "  workspace_id TEXT PRIMARY KEY,"
