@@ -149,6 +149,7 @@ std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QS
                 cfg.autoConfig.allowedModels << s;
         }
         cfg.autoConfig.considerEffort = autoObj.value("consider_effort").toBool(true);
+        cfg.autoConfig.harmonizeBenchmarks = autoObj.value("harmonize_benchmarks").toBool(true);
         for (const QJsonValue &ev : autoObj.value("allowed_efforts").toArray()) {
             const QString s = ev.toString().trimmed().toLower();
             if (!s.isEmpty())

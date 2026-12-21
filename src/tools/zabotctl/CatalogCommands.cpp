@@ -1,6 +1,7 @@
 #include "CatalogCommands.h"
 
 #include "core/goals/RunStore.h"
+#include "core/goals/Sandbox.h"
 #include "core/i18n/Translator.h"
 #include "core/orchestrator/OrchestratorConfig.h"
 #include "core/router/AgentRouter.h"
@@ -9,6 +10,7 @@
 #include "core/secrets/SecretVault.h"
 #include "core/store/Database.h"
 #include "core/store/ModelTelemetryStore.h"
+#include "core/store/StoreWriter.h"
 
 #include <QDir>
 #include <QFile>
@@ -268,6 +270,147 @@ int runCatalogCommand(QStringList args)
         return 0;
     }
 
+    if (sub == QLatin1String("probe-efforts")) {
+        const QString cmdOpt = takeOpt(args, QStringLiteral("--cmd"));
+        const QString outPathOpt = takeOpt(args, QStringLiteral("--out"));
+        const QString filterOpt = takeOpt(args, QStringLiteral("--models"));
+        const QString programBase = cmdOpt.isEmpty() ? QStringLiteral("opencode") : cmdOpt;
+        const QStringList baseArgs = { QStringLiteral("acp") };
+        const QStringList filters = filterOpt.isEmpty() ? QStringList() : filterOpt.split(QLatin1Char(','), Qt::SkipEmptyParts);
+
+        router::ModelCatalog cat = loadEffectiveCatalog(catalogOpt);
+        const QString destPath = outPathOpt.isEmpty() ? router::ModelCatalog::defaultUserCatalogPath() : outPathOpt;
+        const QString probeCwd = QDir::tempPath();
+        const QProcessEnvironment sysEnv = QProcessEnvironment::systemEnvironment();
+
+        // Start a single sandboxed ACP session and query configOptions for each matching model.
+        QString prog = programBase;
+        QStringList runArgs = baseArgs;
+        goals::SandboxPolicy sp;
+        sp.enabled = goals::sandbox::available();
+        sp.hideHome = true;
+        sp.network = true;
+        sp.writable = goals::sandbox::agentWritable(QStringLiteral("opencode"));
+        sp.readable = goals::sandbox::agentReadable(QStringLiteral("opencode"));
+        sp.masked = goals::sandbox::agentMasked(QStringLiteral("opencode"));
+        sp.cwd = probeCwd;
+        if (sp.enabled)
+            goals::sandbox::wrap(sp, sysEnv, &prog, &runArgs);
+
+        QProcess proc;
+        proc.setWorkingDirectory(probeCwd);
+        proc.setProcessEnvironment(sysEnv);
+        proc.start(prog, runArgs);
+        if (!proc.waitForStarted(5000)) {
+            err() << proc.errorString() << "\n";
+            return 1;
+        }
+        auto sendObj = [&](const QJsonObject &o) {
+            proc.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+        };
+        auto waitId = [&](int targetId, int timeoutMs) -> QJsonObject {
+            QByteArray buf;
+            const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
+            while (QDateTime::currentMSecsSinceEpoch() < deadline) {
+                if (proc.bytesAvailable() <= 0 && !proc.waitForReadyRead(500))
+                    continue;
+                buf += proc.readAllStandardOutput();
+                int nl;
+                while ((nl = buf.indexOf('\n')) >= 0) {
+                    const QByteArray line = buf.left(nl).trimmed();
+                    buf.remove(0, nl + 1);
+                    const QJsonDocument doc = QJsonDocument::fromJson(line);
+                    if (doc.isObject() && doc.object().value(QStringLiteral("id")).toInt(-1) == targetId)
+                        return doc.object();
+                }
+            }
+            return QJsonObject();
+        };
+
+        sendObj({ { QStringLiteral("jsonrpc"), QStringLiteral("2.0") },
+                  { QStringLiteral("id"), 1 },
+                  { QStringLiteral("method"), QStringLiteral("initialize") },
+                  { QStringLiteral("params"), QJsonObject{ { QStringLiteral("protocolVersion"), 1 },
+                                                           { QStringLiteral("clientInfo"), QJsonObject{ { QStringLiteral("name"), QStringLiteral("zabot-probe") },
+                                                                                                        { QStringLiteral("version"), QStringLiteral("1") } } } } } });
+        waitId(1, 15000);
+        sendObj({ { QStringLiteral("jsonrpc"), QStringLiteral("2.0") },
+                  { QStringLiteral("id"), 2 },
+                  { QStringLiteral("method"), QStringLiteral("session/new") },
+                  { QStringLiteral("params"), QJsonObject{ { QStringLiteral("cwd"), probeCwd },
+                                                           { QStringLiteral("mcpServers"), QJsonArray() } } } });
+        const QJsonObject sResp = waitId(2, 15000);
+        const QString sid = sResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
+        if (sid.isEmpty()) {
+            proc.kill();
+            proc.waitForFinished(2000);
+            err() << QStringLiteral("Failed to open probe session.\n");
+            return 1;
+        }
+
+        // Collect models advertised by session/new.
+        QSet<QString> availableModels;
+        for (const QJsonValue &cv : sResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("configOptions")).toArray()) {
+            if (cv.toObject().value(QStringLiteral("id")).toString() == QLatin1String("model")) {
+                for (const QJsonValue &ov : cv.toObject().value(QStringLiteral("options")).toArray())
+                    availableModels.insert(ov.toObject().value(QStringLiteral("value")).toString());
+            }
+        }
+
+        int probed = 0;
+        int reqId = 10;
+        QList<router::ModelEntry> updatedModels = cat.models();
+        for (router::ModelEntry &me : updatedModels) {
+            QString targetAlias;
+            for (const QString &al : me.aliases) {
+                if (availableModels.contains(al) && (filters.isEmpty() || filters.contains(me.id) || filters.contains(al))) {
+                    targetAlias = al;
+                    break;
+                }
+            }
+            if (targetAlias.isEmpty())
+                continue;
+            const int cid = reqId++;
+            sendObj({ { QStringLiteral("jsonrpc"), QStringLiteral("2.0") },
+                      { QStringLiteral("id"), cid },
+                      { QStringLiteral("method"), QStringLiteral("session/set_config_option") },
+                      { QStringLiteral("params"), QJsonObject{ { QStringLiteral("sessionId"), sid },
+                                                               { QStringLiteral("configId"), QStringLiteral("model") },
+                                                               { QStringLiteral("value"), targetAlias } } } });
+            const QJsonObject mr = waitId(cid, 10000);
+            if (!mr.contains(QStringLiteral("result")))
+                continue;
+            QStringList discovered;
+            for (const QJsonValue &cv : mr.value(QStringLiteral("result")).toObject().value(QStringLiteral("configOptions")).toArray()) {
+                const QJsonObject co = cv.toObject();
+                const QString id = co.value(QStringLiteral("id")).toString();
+                if (id == QLatin1String("effort") || co.value(QStringLiteral("category")).toString() == QLatin1String("thought_level")) {
+                    for (const QJsonValue &ov : co.value(QStringLiteral("options")).toArray()) {
+                        const QString val = ov.toObject().value(QStringLiteral("value")).toString().trimmed().toLower();
+                        if (!val.isEmpty() && !discovered.contains(val))
+                            discovered << val;
+                    }
+                }
+            }
+            if (discovered.isEmpty())
+                discovered << QStringLiteral("default");
+            me.supportedEfforts = discovered;
+            cat.upsertModel(me);
+            out() << targetAlias << " -> [" << discovered.join(QStringLiteral(", ")) << "]\n";
+            ++probed;
+        }
+        proc.kill();
+        proc.waitForFinished(2000);
+
+        QString saveErr;
+        if (!cat.saveToFile(destPath, &saveErr)) {
+            err() << saveErr << "\n";
+            return 1;
+        }
+        out() << i18n::tr("catalog.probed_efforts", { QString::number(probed), destPath }) << "\n";
+        return 0;
+    }
+
     err() << i18n::tr("cli.usage_hint") << "\n";
     return 1;
 }
@@ -286,6 +429,136 @@ int runAutoCommand(QStringList args)
     const QString allowOpt = takeOpt(args, QStringLiteral("--allow"));
     const QString effortsOpt = takeOpt(args, QStringLiteral("--effort"));
     const QString catalogOpt = takeOpt(args, QStringLiteral("--catalog"));
+
+    // Commands that operate on SQLite telemetry without requiring --config.
+    if (sub == QLatin1String("savings")) {
+        QString dErr;
+        const QString d = goals::dataRoot(&dErr);
+        if (d.isEmpty()) { err() << dErr << "\n"; return 2; }
+        const QString dbPath = d + QStringLiteral("/zabot.db");
+        if (!QFileInfo::exists(dbPath)) {
+            out() << i18n::tr("router.savings_summary", { QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("0") }) << "\n";
+            return 0;
+        }
+        store::Database ro;
+        QString openErr;
+        if (!ro.open(dbPath, true, false, &openErr)) {
+            err() << openErr << "\n";
+            return 1;
+        }
+        const auto sum = store::ModelTelemetryStore::summarizeSavings(ro);
+        const auto rows = store::ModelTelemetryStore::loadOutcomes(ro);
+        if (json) {
+            QJsonObject o;
+            o.insert(QStringLiteral("decisions"), sum.decisions);
+            o.insert(QStringLiteral("escalations"), sum.escalations);
+            o.insert(QStringLiteral("avg_savings_pct"), sum.avgSavingsPct);
+            QJsonArray arr;
+            for (const auto &r : rows) {
+                QJsonObject roObj;
+                roObj.insert(QStringLiteral("profile_id"), r.profileId);
+                roObj.insert(QStringLiteral("agent_id"), r.agentId);
+                roObj.insert(QStringLiteral("model"), r.model);
+                roObj.insert(QStringLiteral("role"), r.role);
+                roObj.insert(QStringLiteral("successes"), r.successes);
+                roObj.insert(QStringLiteral("failures"), r.failures);
+                roObj.insert(QStringLiteral("verify_pass"), r.verifyPass);
+                roObj.insert(QStringLiteral("verify_fail"), r.verifyFail);
+                roObj.insert(QStringLiteral("repair_turns"), r.repairTurns);
+                roObj.insert(QStringLiteral("last_effort"), r.lastEffort);
+                arr.append(roObj);
+            }
+            o.insert(QStringLiteral("outcomes"), arr);
+            out() << QJsonDocument(o).toJson(QJsonDocument::Indented);
+        } else {
+            out() << i18n::tr("router.savings_summary", { QString::number(sum.decisions),
+                                                         QString::number(sum.escalations),
+                                                         QString::number(sum.avgSavingsPct, 'f', 1) }) << "\n";
+            for (const auto &r : rows) {
+                out() << "  - " << r.profileId << " [" << r.role << "]"
+                      << (r.lastEffort.isEmpty() ? QString() : (QLatin1Char('@') + r.lastEffort))
+                      << " ok=" << r.successes << " fail=" << r.failures
+                      << " verify=" << r.verifyPass << "/" << (r.verifyPass + r.verifyFail)
+                      << " repairs=" << r.repairTurns << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (sub == QLatin1String("calibrate")) {
+        if (args.isEmpty()) { err() << i18n::tr("cli.usage_hint") << "\n"; return 1; }
+        const QString journalPath = args.first();
+        QFile jf(journalPath);
+        if (!jf.open(QIODevice::ReadOnly)) {
+            err() << jf.errorString() << "\n";
+            return 1;
+        }
+        QString dErr;
+        const QString d = goals::dataRoot(&dErr);
+        if (d.isEmpty()) { err() << dErr << "\n"; return 2; }
+        QDir().mkpath(d);
+        QDir().mkpath(d + QStringLiteral("/backups"));
+        store::StoreWriter writer;
+        QString wErr;
+        if (!writer.open(d + QStringLiteral("/zabot.db"), d + QStringLiteral("/backups"), &wErr)) {
+            err() << wErr << "\n";
+            return 1;
+        }
+        int decisions = 0;
+        int outcomes = 0;
+        QHash<QString, QString> taskProfile;
+        QHash<QString, QString> taskAgent;
+        QHash<QString, QString> taskModel;
+        QHash<QString, QString> taskRole;
+        QHash<QString, QString> taskEffort;
+        while (!jf.atEnd()) {
+            const QByteArray raw = jf.readLine().trimmed();
+            if (raw.isEmpty())
+                continue;
+            const QJsonDocument doc = QJsonDocument::fromJson(raw);
+            if (!doc.isObject())
+                continue;
+            const QJsonObject ev = doc.object();
+            const QString type = ev.value(QStringLiteral("type")).toString();
+            const QString stream = ev.value(QStringLiteral("stream_id")).toString(ev.value(QStringLiteral("stream")).toString());
+            const QJsonObject payload = ev.value(QStringLiteral("payload")).toObject();
+            if (type == QLatin1String("router.decision_recorded")) {
+                store::EventInput ei;
+                ei.type = type;
+                ei.streamId = stream;
+                ei.payload = payload;
+                writer.appendEventSync(std::move(ei));
+                ++decisions;
+                if (stream.startsWith(QLatin1String("task:"))) {
+                    taskProfile.insert(stream, payload.value(QStringLiteral("selected_profile")).toString());
+                    taskAgent.insert(stream, payload.value(QStringLiteral("selected_agent")).toString());
+                    taskModel.insert(stream, payload.value(QStringLiteral("selected_model")).toString());
+                    taskRole.insert(stream, payload.value(QStringLiteral("role")).toString(QStringLiteral("implement")));
+                    taskEffort.insert(stream, payload.value(QStringLiteral("selected_effort")).toString());
+                }
+            } else if (type == QLatin1String("router.escalated")) {
+                store::EventInput ei;
+                ei.type = type;
+                ei.streamId = stream;
+                ei.payload = payload;
+                writer.appendEventSync(std::move(ei));
+            } else if (type == QLatin1String("orchestration.task_finished") && taskProfile.contains(stream)) {
+                const bool ok = (payload.value(QStringLiteral("status")).toString() == QLatin1String("completed"));
+                const QString prof = taskProfile.value(stream);
+                const QString ag = taskAgent.value(stream);
+                const QString mod = taskModel.value(stream);
+                const QString rl = taskRole.value(stream);
+                const QString ef = taskEffort.value(stream);
+                writer.execWriteSync([&](store::Database &db, QString *e) {
+                    return store::ModelTelemetryStore::recordOutcome(db, prof, ag, mod, rl, ok, true, ok, 0, 0, 0, e, ef);
+                });
+                ++outcomes;
+            }
+        }
+        writer.close();
+        out() << i18n::tr("router.calibrated", { journalPath, QString::number(decisions), QString::number(outcomes) }) << "\n";
+        return 0;
+    }
 
     if (cfgPath.isEmpty()) {
         err() << i18n::tr("cli.usage_hint") << "\n";

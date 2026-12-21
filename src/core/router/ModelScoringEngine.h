@@ -40,7 +40,8 @@ struct AutoConfig {
     AutoProfile profile = AutoProfile::Value;
     QStringList allowedModels;        // Empty = all configured profiles allowed.
     bool considerEffort = true;       // ADR-0018: include effort in Q/cost/time scoring.
-    QStringList allowedEfforts;       // Empty = default {minimal, low, medium, high, xhigh, max}.
+    bool harmonizeBenchmarks = true;  // ADR-0019: harmonize heterogeneous scales + apply source trust weights.
+    QStringList allowedEfforts;       // Empty = model's supported_efforts (or standard grid).
     bool cascade = true;              // Default true for free_first / value; escalate on verify fail.
     int cascadeMaxSteps = 2;
     double minQuality = -1.0;         // >= 0 overrides profile default Q_min.
@@ -55,6 +56,8 @@ struct CandidateScore {
     QString catalogId;
     QString billingMode;
     double score = 0.0;
+    double rawPrior = 0.5;
+    double trustWeight = 0.80;
     double qPrior = 0.5;
     double qLocal = 0.5;
     double qEff = 0.5;
@@ -81,6 +84,8 @@ struct RoutingDecision {
     AutoProfile autoProfile = AutoProfile::Value;
     QString role;
     double score = 0.0;
+    double rawPrior = 0.5;
+    double trustWeight = 0.80;
     double qPrior = 0.5;
     double qLocal = 0.5;
     double qEff = 0.5;
@@ -120,7 +125,10 @@ public:
     static QString normalizeEffort(const QString &effort);
     static QStringList defaultEffortLevels();
     static EffortMultipliers effortMultipliers(const ModelEntry *model, const QString &effort);
-    double rolePriorQuality(const ModelEntry *model, const QString &role, const QString &effort = QString()) const;
+    static double harmonizeBenchmarkScore(const QString &metric, double rawScore,
+                                          const QHash<QString, BenchmarkScale> &catalogScales);
+    double rolePriorQuality(const ModelEntry *model, const QString &role, const QString &effort = QString(),
+                            bool harmonize = false, double *outRaw = nullptr, double *outTrust = nullptr) const;
     static double localPosteriorQuality(const LocalModelStats &st);
     double effectiveCost(const ModelEntry *model, const QString &profileId, double quotaHeadroom,
                          const QString &effort = QString()) const;

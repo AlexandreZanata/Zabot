@@ -250,6 +250,35 @@ void AcpClient::applyNextConfig()
                 }
             } else if (item.first == m_modelConfigId) {
                 m_currentModel = item.second.toString();
+                // Re-sync effort against the newly selected model's configOptions (ADR-0019).
+                const QJsonArray newConfigs = resp.value("result").toObject().value("configOptions").toArray();
+                if (!newConfigs.isEmpty() && !m_requestedEffort.isEmpty() && m_requestedEffort != QLatin1String("default")) {
+                    for (int i = m_configQueue.size() - 1; i >= 0; --i) {
+                        const QString qid = m_configQueue.at(i).first;
+                        if (qid.contains("effort") || qid.contains("thought") || qid.contains("reasoning"))
+                            m_configQueue.removeAt(i);
+                    }
+                    for (const QJsonValue &cv : newConfigs) {
+                        const QJsonObject c = cv.toObject();
+                        const QString cid = c.value("id").toString();
+                        const QString cat = c.value("category").toString();
+                        const QString cur = c.value("currentValue").toString();
+                        if (!(cat == QLatin1String("thought_level") || cid.contains("effort")
+                              || cid.contains("thought") || cid.contains("reasoning"))) {
+                            continue;
+                        }
+                        bool supported = false;
+                        for (const QJsonValue &ov : c.value("options").toArray()) {
+                            if (ov.toObject().value("value").toString() == m_requestedEffort) {
+                                supported = true;
+                                break;
+                            }
+                        }
+                        if (supported && m_requestedEffort != cur)
+                            m_configQueue.append({ cid, m_requestedEffort });
+                        break;
+                    }
+                }
             }
             applyNextConfig();
         });

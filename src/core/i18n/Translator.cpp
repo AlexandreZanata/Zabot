@@ -142,6 +142,12 @@ constexpr Entry kCatalog[] = {
       "Environment variable %1 is not set for the Artificial Analysis API." },
     { "catalog.fetch_fail", "Falha ao baixar dados de %1: %2",
       "Failed to fetch data from %1: %2" },
+    { "catalog.probed_efforts", "Sondados %1 modelo(s) e atualizado %2.",
+      "Probed %1 model(s) and updated %2." },
+    { "router.calibrated", "Calibração concluída de %1: %2 decisão(ões) e %3 resultado(s) de tarefa gravados.",
+      "Calibration complete from %1: %2 decision(s) and %3 task outcome(s) recorded." },
+    { "router.savings_summary", "Decisões: %1 | Escalonamentos: %2 | Economia média estimada: %3%.",
+      "Decisions: %1 | Escalations: %2 | Avg estimated savings: %3%." },
 };
 
 std::atomic<int> g_lang{ -1 };

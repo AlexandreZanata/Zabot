@@ -134,6 +134,48 @@ private slots:
         QVERIFY(std::abs(hMax - 0.43) < 1e-6);
     }
 
+    void benchmarkHarmonizationAndTrustWeights()
+    {
+        ModelCatalog cat = loadRepoCatalog();
+        QVERIFY(!cat.benchmarkScales().isEmpty());
+
+        AgentRouter router;
+        router.setProfiles(sampleProfiles());
+        router.scoringEngine().setCatalog(cat);
+
+        // Under Performance with harmonization + trust weights, independent frontier Sonnet 5.5 & Gemini Helium
+        // MUST outrank vendor-reported flint-v1.1-free (0.742 raw SWE-bench) and subq-savant-1.4-free (0.68 raw).
+        AutoConfig ac;
+        ac.profile = AutoProfile::Performance;
+        ac.harmonizeBenchmarks = true;
+        ac.allowedModels = { QStringLiteral("oc-flint"), QStringLiteral("cl-sonnet"), QStringLiteral("gem-helium"),
+                             QStringLiteral("oc-go"), QStringLiteral("cl-haiku") };
+        router.setAutoConfig(ac);
+
+        const RoutingDecision dImpl = router.selectDetailed({ QStringLiteral("implement"), 0, {}, {}, {}, {}, Strategy::Auto });
+        QVERIFY(dImpl.found);
+        QVERIFY2(dImpl.selectedProfile == QLatin1String("gem-helium") || dImpl.selectedProfile == QLatin1String("cl-sonnet"),
+                 qPrintable(dImpl.selectedProfile));
+        QVERIFY(dImpl.trustWeight > 0.90);
+        QVERIFY(dImpl.rawPrior < dImpl.qPrior); // AA v5.1 0.54/0.55 harmonizes up toward ~0.85+!
+
+        // Flint v1.1 has no configurable effort (["default"]) -> must produce exactly 1 candidate entry!
+        int flintCandidates = 0;
+        for (const CandidateScore &cs : dImpl.ranking) {
+            if (cs.profileId == QLatin1String("oc-flint")) {
+                ++flintCandidates;
+                QCOMPARE(cs.effort, QStringLiteral("default"));
+                QVERIFY(std::abs(cs.trustWeight - 0.72) < 1e-6);
+            }
+        }
+        QCOMPARE(flintCandidates, 1);
+
+        // JSON receipt exposes raw_prior and trust_weight.
+        const QJsonObject j = dImpl.toJson();
+        QVERIFY(j.contains(QStringLiteral("raw_prior")));
+        QVERIFY(j.contains(QStringLiteral("trust_weight")));
+    }
+
     void scoringProfilesAllowlistAndEffortSelection()
     {
         AgentRouter router;
@@ -157,7 +199,9 @@ private slots:
         router.setAutoConfig(acFast);
         const RoutingDecision dFast = router.selectDetailed({ QStringLiteral("terminal"), 0, {}, {}, {}, {}, Strategy::Auto });
         QVERIFY(dFast.found);
-        QVERIFY(dFast.selectedEffort == QLatin1String("minimal") || dFast.selectedEffort == QLatin1String("low"));
+        QVERIFY(dFast.selectedEffort == QLatin1String("none")
+                || dFast.selectedEffort == QLatin1String("minimal")
+                || dFast.selectedEffort == QLatin1String("low"));
 
         // FreeFirst picks free tier and reports >90% estimated savings vs paid/subscription max.
         AutoConfig acFree;
@@ -192,11 +236,11 @@ private slots:
         router.setAutoConfig(ac);
 
         const RoutingDecision healthy = router.selectDetailed({ QStringLiteral("terminal"), 0, {}, {}, {}, {}, Strategy::Auto });
-        QCOMPARE(healthy.selectedProfile, QStringLiteral("oc-go"));
+        QCOMPARE(healthy.selectedProfile, QStringLiteral("cl-haiku"));
 
-        router.setQuotaHeadroom(QStringLiteral("oc-go"), 0.05);
+        router.setQuotaHeadroom(QStringLiteral("cl-haiku"), 0.05);
         const RoutingDecision drained = router.selectDetailed({ QStringLiteral("terminal"), 0, {}, {}, {}, {}, Strategy::Auto });
-        QCOMPARE(drained.selectedProfile, QStringLiteral("cl-haiku"));
+        QCOMPARE(drained.selectedProfile, QStringLiteral("oc-go"));
     }
 
     void bayesianLocalCalibration()
@@ -238,7 +282,7 @@ private slots:
         const RoutingDecision esc1 = router.selectEscalation(QStringLiteral("terminal"), QStringLiteral("oc-free"), {}, 0, QStringLiteral("low"));
         QVERIFY(esc1.found);
         QCOMPARE(esc1.selectedProfile, QStringLiteral("oc-free"));
-        QVERIFY(esc1.selectedEffort == QLatin1String("medium") || esc1.selectedEffort == QLatin1String("max"));
+        QVERIFY(esc1.selectedEffort == QLatin1String("high") || esc1.selectedEffort == QLatin1String("max") || esc1.selectedEffort == QLatin1String("medium"));
 
         // Step 2: once free is at max, escalates to lowest-cost stronger subscription (oc-go).
         const RoutingDecision esc2 = router.selectEscalation(QStringLiteral("research"), QStringLiteral("oc-free"), {}, 0, QStringLiteral("max"));

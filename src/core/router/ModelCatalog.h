@@ -12,12 +12,18 @@ namespace zabot::router {
 struct CatalogSource {
     QString id;
     QString name;
-    QString kind;        // bundled_prior | artificial_analysis_api | external_snapshot | local_override
+    QString kind;        // bundled_prior | artificial_analysis_api | external_snapshot | vendor_report | local_override
+    double trustWeight = -1.0; // < 0 means default for kind (ADR-0019)
     QString url;
     QString fetchedAt;
     QString attribution;
     QJsonObject toJson() const;
     static CatalogSource fromJson(const QJsonObject &o);
+};
+
+struct BenchmarkScale {
+    double floor = 0.0;
+    double frontier = 1.0;
 };
 
 struct BillingInfo {
@@ -99,6 +105,10 @@ public:
     const ModelEntry *resolve(const QString &agent, const QString &model) const;
     QList<ModelEntry> models() const { return m_models; }
     QList<CatalogSource> sources() const { return m_sources; }
+    QHash<QString, BenchmarkScale> benchmarkScales() const { return m_benchmarkScales; }
+    void setBenchmarkScale(const QString &metric, double floor, double frontier);
+    double sourceTrustFor(const ModelEntry *model) const;
+    static double defaultTrustForKind(const QString &kind);
     QStringList attributionsFor(const QStringList &sourceIds) const;
     QStringList allAttributions() const;
     QString updated() const { return m_updated; }
@@ -109,6 +119,7 @@ public:
 
 private:
     QString m_updated;
+    QHash<QString, BenchmarkScale> m_benchmarkScales;
     QList<CatalogSource> m_sources;
     QList<ModelEntry> m_models;
 };

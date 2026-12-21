@@ -6,27 +6,41 @@
       "id": "artificial-analysis-web-2026-12-21",
       "name": "Artificial Analysis Intelligence Index v5.1 & Terminal-Bench 4.1 (web snapshot)",
       "kind": "external_snapshot",
+      "trust_weight": 0.95,
       "url": "https://artificialanalysis.ai/",
       "fetched_at": "2026-12-21",
       "attribution": "Powered by Artificial Analysis (https://artificialanalysis.ai) — Intelligence Index v5.1 & Terminal-Bench 4.1 web snapshot (2026-12-21). Run `zabotctl catalog sync` with your API key for live updates."
     },
     {
       "id": "external-vendor-reports-2026-12-21",
-      "name": "Published model cards / leaderboards (Flint v1.1, SubQ Savant 1.4, MiMo v2.6 Flash)",
-      "kind": "external_snapshot",
+      "name": "Published model cards / vendor reports (Flint v1.1, SubQ Savant 1.4, MiMo v2.6 Flash)",
+      "kind": "vendor_report",
+      "trust_weight": 0.72,
       "url": "https://recursive.com/",
       "fetched_at": "2026-12-21",
-      "attribution": "Published model reports snapshot (2026-12-21): SWE-bench Verified/Pro v2, Terminal-Bench 2.1, AA-LCR, LongBench V2."
+      "attribution": "Vendor-reported benchmarks snapshot (2026-12-21): SWE-bench Verified/Pro v2, Terminal-Bench 2.1, AA-LCR, LongBench V2."
     },
     {
       "id": "zabot-bundled-prior",
       "name": "Zabot bundled offline prior (unlisted/stealth models & missing sub-benchmarks)",
       "kind": "bundled_prior",
+      "trust_weight": 0.80,
       "url": "https://opencode.ai/",
       "fetched_at": "2026-12-21",
       "attribution": "Bundled baseline prior for stealth/unlisted models — calibrated locally from empirical Zabot outcomes (te_model_outcomes)."
     }
   ],
+  "benchmark_scales": {
+    "aa_intelligence": { "floor": 0.08, "frontier": 0.60 },
+    "aa_coding_agent": { "floor": 0.15, "frontier": 0.85 },
+    "terminal_bench": { "floor": 0.25, "frontier": 0.85 },
+    "swe_bench_verified": { "floor": 0.35, "frontier": 0.92 },
+    "swe_bench_pro": { "floor": 0.30, "frontier": 0.95 },
+    "live_code_bench": { "floor": 0.20, "frontier": 0.90 },
+    "aider_polyglot": { "floor": 0.20, "frontier": 0.90 },
+    "bfcl": { "floor": 0.30, "frontier": 0.95 },
+    "reasoning": { "floor": 0.20, "frontier": 0.90 }
+  },
   "models": [
     {
       "id": "gemini-helium",
@@ -57,7 +71,7 @@
         "aa_intelligence": 0.54
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["low", "medium", "high", "xhigh", "max", "default"],
       "effort_overrides": {
         "medium": { "benchmarks": { "aa_intelligence": 0.48 }, "cost_multiplier": 0.25, "time_multiplier": 0.28 },
         "high": { "benchmarks": { "aa_intelligence": 0.52 }, "cost_multiplier": 0.50, "time_multiplier": 0.52 },
@@ -77,7 +91,7 @@
         "aa_intelligence": 0.43
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max", "default"],
       "effort_overrides": {
         "medium": { "benchmarks": { "aa_intelligence": 0.34 }, "cost_multiplier": 0.22, "time_multiplier": 0.24 },
         "max": { "benchmarks": { "aa_intelligence": 0.43 }, "cost_multiplier": 1.0, "time_multiplier": 1.0 }
@@ -116,7 +130,7 @@
         "terminal_bench": 0.54
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "default"],
       "speed": { "output_tps": 150.0, "ttft_ms": 650.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 350, "relative_weight": 0.18, "input_per_1m_usd": 0.08, "output_per_1m_usd": 0.40, "cache_per_1m_usd": 0.003 },
       "notes": "AA Intelligence Index 37-41; Terminal-Bench 4.1 54.0% (mini-swe-agent, max effort)."
@@ -132,7 +146,7 @@
         "terminal_bench": 0.54
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "default"],
       "speed": { "output_tps": 130.0, "ttft_ms": 800.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Free tier of Muse Ember 1.1; Terminal-Bench 4.1 54.0% (mini-swe-agent, max effort)."
@@ -148,7 +162,7 @@
         "terminal_bench": 0.53
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["low", "high", "max", "default"],
       "speed": { "output_tps": 165.0, "ttft_ms": 600.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "subscription", "monthly_cost_usd": 10.0, "est_turns_per_window": 300, "relative_weight": 0.20, "input_per_1m_usd": 0.20, "output_per_1m_usd": 0.80 },
       "notes": "AA Intelligence Index 32-38; Terminal-Bench 4.1 53.0% (independent mini-swe-agent max; 61.1% vendor Claude Code)."
@@ -164,7 +178,7 @@
         "terminal_bench": 0.53
       },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["low", "high", "max", "default"],
       "speed": { "output_tps": 140.0, "ttft_ms": 900.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Free tier of DeepSeek V4.1 Flash 1214; Terminal-Bench 4.1 53.0% (mini-swe-agent, max effort)."
@@ -180,8 +194,8 @@
         "swe_bench_pro": 0.897,
         "terminal_bench": 0.549
       },
-      "default_effort": "high",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 150.0, "ttft_ms": 700.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Recursive Flint v1.1 (40B/2.5B active MoE): vendor-reported SWE-bench Verified 74.2%, SWE-bench Pro v2 89.7%, Terminal-Bench 2.1 54.9%."
@@ -195,8 +209,8 @@
       "benchmarks": {
         "aa_intelligence": 0.24
       },
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["none", "high", "default"],
       "speed": { "output_tps": 123.0, "ttft_ms": 470.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Tencent Hy4 Flash: AA Intelligence Index 24, TTFT 0.47s, 123 tok/s."
@@ -210,8 +224,8 @@
       "benchmarks": {
         "aa_coding_agent": 0.612
       },
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 80.0, "ttft_ms": 33640.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Xiaomi MiMo v2.6 Flash: ~61.2 coding benchmark; high initial API TTFT observed on AA."
@@ -226,7 +240,7 @@
         "aa_intelligence": 0.13
       },
       "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "default"],
       "speed": { "output_tps": 160.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "NVIDIA Nemotron 3.5 Super VL: AA Intelligence Index 13."
@@ -238,8 +252,8 @@
       "aliases": ["opencode/nemotron-3.5-lightning-free", "nemotron-3.5-lightning-free"],
       "source_ids": ["artificial-analysis-web-2026-12-21"],
       "benchmarks": {},
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 180.0, "ttft_ms": 10200.0, "verbosity_factor": 0.90 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "NVIDIA Nemotron 3.5 Lightning: AA TTFT 10.2s, GDPval Elo ~824 (no AA Intelligence Index mapped yet)."
@@ -254,7 +268,7 @@
         "reasoning": 0.68
       },
       "default_effort": "high",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["low", "high", "max", "default"],
       "speed": { "output_tps": 90.0, "ttft_ms": 10280.0, "verbosity_factor": 1.1 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "SubQ Savant 1.4 (4M context): AA-LCR 84.5%, LongBench V2 68%; free tier on OpenCode / OpenCode Go."
@@ -266,8 +280,8 @@
       "aliases": ["opencode-go/iceman-contributor-free", "iceman-contributor-free"],
       "source_ids": ["zabot-bundled-prior"],
       "benchmarks": {},
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 95.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Stealth free contributor model on OpenCode Go; no public AA score — calibrated via local outcomes."
@@ -279,8 +293,8 @@
       "aliases": ["opencode/iceman-free", "iceman-free"],
       "source_ids": ["zabot-bundled-prior"],
       "benchmarks": {},
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 95.0, "ttft_ms": 1200.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "Stealth free model on OpenCode; no public AA score — calibrated via local outcomes."
@@ -292,8 +306,8 @@
       "aliases": ["opencode/big-pickle", "big-pickle"],
       "source_ids": ["zabot-bundled-prior"],
       "benchmarks": {},
-      "default_effort": "medium",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": "default",
+      "supported_efforts": ["default"],
       "speed": { "output_tps": 80.0, "ttft_ms": 1000.0, "verbosity_factor": 1.0 },
       "billing": { "mode": "free", "relative_weight": 0.0 },
       "notes": "OpenCode free stealth utility model; no public AA score — calibrated via local outcomes."
@@ -306,7 +320,7 @@
       "source_ids": ["zabot-bundled-prior"],
       "benchmarks": { "aa_intelligence": 0.58, "reasoning": 0.62 },
       "default_effort": "max",
-      "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+      "supported_efforts": ["low", "medium", "high", "xhigh", "max", "default"],
       "speed": { "output_tps": 55.0, "ttft_ms": 1600.0, "verbosity_factor": 1.35 },
       "billing": { "mode": "subscription", "monthly_cost_usd": 100.0, "est_turns_per_window": 40, "relative_weight": 3.0 },
       "notes": "Offline prior only."

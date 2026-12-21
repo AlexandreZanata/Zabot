@@ -22,5 +22,6 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0016](0016-enterprise-security-store-daemon-and-i18n.md) | Enterprise security, transactional SQLite store, zabotd daemon, and PT/EN i18n | accepted | 2026-12-20 |
 | [0017](0017-benchmark-driven-auto-routing-and-economic-cascade.md) | Benchmark-driven Auto model router and economic cascade | accepted | 2026-12-20 |
 | [0018](0018-effort-aware-auto-routing.md) | Effort-aware scoring and escalation in the Auto model router | accepted | 2026-12-21 |
+| [0019](0019-benchmark-harmonization-and-effort-discovery.md) | Cross-benchmark scale harmonization, source trust weights, and automatic effort discovery | accepted | 2026-12-21 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.

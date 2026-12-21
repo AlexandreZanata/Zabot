@@ -266,11 +266,25 @@ while True:
         assert "from_effort" in esc["payload"] and "to_effort" in esc["payload"], esc
         print("[ok] economic cascade escalated w-free@max -> w-sonnet@max and passed verify")
 
+        # Validate calibrate + savings CLI against the real run journal.
+        cal = subprocess.run([zabotctl, "--lang", "en", "auto", "calibrate", journal],
+                             env=env, capture_output=True, text=True, check=True)
+        assert "Calibration complete" in cal.stdout, cal.stdout
+        sav = subprocess.run([zabotctl, "--lang", "en", "auto", "savings", "--json"],
+                             env=env, capture_output=True, text=True, check=True)
+        so = json.loads(sav.stdout)
+        assert so["decisions"] >= 1, so
+        assert so["escalations"] >= 1, so
+        assert len(so["outcomes"]) >= 1, so
+        print(f"[ok] auto calibrate + savings verified: decisions={so['decisions']} escalations={so['escalations']}")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--zabotctl", required=True)
     args = parser.parse_args()
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    validate_catalog_schema(os.path.join(repo, "docs", "benchmarks", "model-catalog.json"))
     test_catalog_sync_and_auto_cli(args.zabotctl)
     test_economic_cascade_end_to_end(args.zabotctl)
     return 0

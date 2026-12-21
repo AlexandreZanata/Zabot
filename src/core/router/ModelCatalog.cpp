@@ -38,6 +38,7 @@ QJsonObject CatalogSource::toJson() const
     o.insert(QStringLiteral("id"), id);
     o.insert(QStringLiteral("name"), name);
     o.insert(QStringLiteral("kind"), kind);
+    if (trustWeight >= 0.0) o.insert(QStringLiteral("trust_weight"), trustWeight);
     if (!url.isEmpty()) o.insert(QStringLiteral("url"), url);
     if (!fetchedAt.isEmpty()) o.insert(QStringLiteral("fetched_at"), fetchedAt);
     o.insert(QStringLiteral("attribution"), attribution);
@@ -50,6 +51,8 @@ CatalogSource CatalogSource::fromJson(const QJsonObject &o)
     s.id = o.value(QStringLiteral("id")).toString();
     s.name = o.value(QStringLiteral("name")).toString();
     s.kind = o.value(QStringLiteral("kind")).toString(QStringLiteral("external_snapshot"));
+    if (o.contains(QStringLiteral("trust_weight")) && o.value(QStringLiteral("trust_weight")).isDouble())
+        s.trustWeight = std::clamp(o.value(QStringLiteral("trust_weight")).toDouble(), 0.0, 1.0);
     s.url = o.value(QStringLiteral("url")).toString();
     s.fetchedAt = o.value(QStringLiteral("fetched_at")).toString();
     s.attribution = o.value(QStringLiteral("attribution")).toString();
@@ -215,6 +218,17 @@ bool ModelCatalog::loadFromJson(const QJsonObject &root, QString *error)
         return false;
     }
     m_updated = root.value(QStringLiteral("updated")).toString(QDate::currentDate().toString(Qt::ISODate));
+    m_benchmarkScales.clear();
+    const QJsonObject bs = root.value(QStringLiteral("benchmark_scales")).toObject();
+    for (auto it = bs.constBegin(); it != bs.constEnd(); ++it) {
+        if (!it.value().isObject())
+            continue;
+        const QJsonObject so = it.value().toObject();
+        const double fl = so.value(QStringLiteral("floor")).toDouble(0.0);
+        const double fr = so.value(QStringLiteral("frontier")).toDouble(1.0);
+        if (fr > fl)
+            m_benchmarkScales.insert(it.key(), { fl, fr });
+    }
     m_sources.clear();
     m_models.clear();
     for (const QJsonValue &v : root.value(QStringLiteral("sources")).toArray()) {
@@ -253,6 +267,13 @@ QJsonObject ModelCatalog::toJson() const
     for (const CatalogSource &s : m_sources)
         sa.append(s.toJson());
     o.insert(QStringLiteral("sources"), sa);
+    if (!m_benchmarkScales.isEmpty()) {
+        QJsonObject bs;
+        for (auto it = m_benchmarkScales.constBegin(); it != m_benchmarkScales.constEnd(); ++it)
+            bs.insert(it.key(), QJsonObject{ { QStringLiteral("floor"), it.value().floor },
+                                             { QStringLiteral("frontier"), it.value().frontier } });
+        o.insert(QStringLiteral("benchmark_scales"), bs);
+    }
     QJsonArray ma;
     for (const ModelEntry &m : m_models)
         ma.append(m.toJson());
@@ -316,12 +337,48 @@ void ModelCatalog::upsertModel(const ModelEntry &entry)
 
 void ModelCatalog::mergeCatalog(const ModelCatalog &other)
 {
+    for (auto it = other.m_benchmarkScales.constBegin(); it != other.m_benchmarkScales.constEnd(); ++it)
+        m_benchmarkScales.insert(it.key(), it.value());
     for (const CatalogSource &s : other.m_sources)
         upsertSource(s);
     for (const ModelEntry &m : other.m_models)
         upsertModel(m);
     if (!other.m_updated.isEmpty())
         m_updated = other.m_updated;
+}
+
+void ModelCatalog::setBenchmarkScale(const QString &metric, double floor, double frontier)
+{
+    if (!metric.isEmpty() && frontier > floor)
+        m_benchmarkScales.insert(metric, { floor, frontier });
+}
+
+double ModelCatalog::defaultTrustForKind(const QString &kind)
+{
+    const QString k = kind.trimmed().toLower();
+    if (k == QLatin1String("artificial_analysis_api")) return 1.00;
+    if (k == QLatin1String("local_override")) return 1.00;
+    if (k == QLatin1String("external_snapshot")) return 0.95;
+    if (k == QLatin1String("vendor_report")) return 0.72;
+    return 0.80; // bundled_prior or unknown
+}
+
+double ModelCatalog::sourceTrustFor(const ModelEntry *model) const
+{
+    if (!model || model->sourceIds.isEmpty())
+        return 0.80;
+    double sum = 0.0;
+    int count = 0;
+    for (const QString &sid : model->sourceIds) {
+        for (const CatalogSource &s : m_sources) {
+            if (s.id == sid) {
+                sum += (s.trustWeight >= 0.0) ? s.trustWeight : defaultTrustForKind(s.kind);
+                ++count;
+                break;
+            }
+        }
+    }
+    return count > 0 ? std::clamp(sum / double(count), 0.0, 1.0) : 0.80;
 }
 
 int ModelCatalog::mergeArtificialAnalysisV2(const QJsonDocument &doc, const QString &sourceUrl,

@@ -46,12 +46,27 @@ ProfileWeights weightsFor(AutoProfile p, const QString &role)
 
 EffortMultipliers baseCurve(const QString &effort)
 {
+    if (effort == QLatin1String("none"))    return { 0.72, 0.25, 0.25 };
     if (effort == QLatin1String("minimal")) return { 0.78, 0.35, 0.35 };
     if (effort == QLatin1String("low"))     return { 0.87, 0.55, 0.55 };
     if (effort == QLatin1String("high"))    return { 1.08, 1.85, 1.80 };
     if (effort == QLatin1String("xhigh"))   return { 1.14, 3.20, 3.10 };
     if (effort == QLatin1String("max"))     return { 1.18, 5.00, 4.60 };
-    return { 1.00, 1.00, 1.00 }; // medium
+    return { 1.00, 1.00, 1.00 }; // medium / default
+}
+
+BenchmarkScale defaultScaleFor(const QString &metric)
+{
+    if (metric == QLatin1String("aa_intelligence"))    return { 0.08, 0.60 };
+    if (metric == QLatin1String("aa_coding_agent"))    return { 0.15, 0.85 };
+    if (metric == QLatin1String("terminal_bench"))     return { 0.25, 0.85 };
+    if (metric == QLatin1String("swe_bench_verified")) return { 0.35, 0.92 };
+    if (metric == QLatin1String("swe_bench_pro"))      return { 0.30, 0.95 };
+    if (metric == QLatin1String("live_code_bench"))    return { 0.20, 0.90 };
+    if (metric == QLatin1String("aider_polyglot"))     return { 0.20, 0.90 };
+    if (metric == QLatin1String("bfcl"))               return { 0.30, 0.95 };
+    if (metric == QLatin1String("reasoning"))          return { 0.20, 0.90 };
+    return { 0.0, 1.0 };
 }
 
 } // namespace
@@ -91,6 +106,8 @@ QJsonObject CandidateScore::toJson() const
     if (!catalogId.isEmpty()) o.insert(QStringLiteral("catalog_id"), catalogId);
     o.insert(QStringLiteral("billing_mode"), billingMode);
     o.insert(QStringLiteral("score"), score);
+    o.insert(QStringLiteral("raw_prior"), rawPrior);
+    o.insert(QStringLiteral("trust_weight"), trustWeight);
     o.insert(QStringLiteral("q_prior"), qPrior);
     o.insert(QStringLiteral("q_local"), qLocal);
     o.insert(QStringLiteral("q_eff"), qEff);
@@ -119,6 +136,8 @@ QJsonObject RoutingDecision::toJson() const
     o.insert(QStringLiteral("auto_profile"), autoProfileName(autoProfile));
     o.insert(QStringLiteral("role"), role);
     o.insert(QStringLiteral("score"), score);
+    o.insert(QStringLiteral("raw_prior"), rawPrior);
+    o.insert(QStringLiteral("trust_weight"), trustWeight);
     o.insert(QStringLiteral("q_prior"), qPrior);
     o.insert(QStringLiteral("q_local"), qLocal);
     o.insert(QStringLiteral("q_eff"), qEff);
@@ -263,13 +282,28 @@ bool ModelScoringEngine::isModelAllowed(const QStringList &allowlist, const Prof
 QString ModelScoringEngine::normalizeEffort(const QString &effort)
 {
     const QString e = effort.trimmed().toLower();
-    if (e == QLatin1String("minimal") || e == QLatin1String("none")) return QStringLiteral("minimal");
+    if (e == QLatin1String("none") || e == QLatin1String("off")) return QStringLiteral("none");
+    if (e == QLatin1String("minimal")) return QStringLiteral("minimal");
     if (e == QLatin1String("low")) return QStringLiteral("low");
     if (e == QLatin1String("high")) return QStringLiteral("high");
     if (e == QLatin1String("xhigh") || e == QLatin1String("extra_high") || e == QLatin1String("extra-high"))
         return QStringLiteral("xhigh");
     if (e == QLatin1String("max")) return QStringLiteral("max");
+    if (e == QLatin1String("default")) return QStringLiteral("default");
     return QStringLiteral("medium");
+}
+
+double ModelScoringEngine::harmonizeBenchmarkScore(const QString &metric, double rawScore,
+                                                   const QHash<QString, BenchmarkScale> &catalogScales)
+{
+    const BenchmarkScale sc = catalogScales.contains(metric)
+        ? catalogScales.value(metric)
+        : defaultScaleFor(metric);
+    const double span = sc.frontier - sc.floor;
+    if (span <= 1e-6)
+        return std::clamp(rawScore, 0.05, 1.0);
+    const double t = (rawScore - sc.floor) / span;
+    return std::clamp(0.10 + t * 0.88, 0.05, 1.0);
 }
 
 QStringList ModelScoringEngine::defaultEffortLevels()
@@ -302,6 +336,11 @@ EffortMultipliers ModelScoringEngine::effortMultipliers(const ModelEntry *model,
 QStringList ModelScoringEngine::candidateEfforts(const ProfileEntry &entry, const ModelEntry *model,
                                                  const AutoConfig &cfg) const
 {
+    // Models probed with no configurable effort (["default"]) stay a single candidate (ADR-0019).
+    if (model && model->supportedEfforts.size() == 1
+        && normalizeEffort(model->supportedEfforts.first()) == QLatin1String("default")) {
+        return { QStringLiteral("default") };
+    }
     const QString fixed = entry.profile.effort.trimmed().toLower();
     if (!fixed.isEmpty() && fixed != QLatin1String("auto") && fixed != QLatin1String("default"))
         return { normalizeEffort(fixed) };
@@ -314,63 +353,94 @@ QStringList ModelScoringEngine::candidateEfforts(const ProfileEntry &entry, cons
     QStringList clean;
     for (const QString &ef : pool) {
         const QString n = normalizeEffort(ef);
+        if (n == QLatin1String("default") && pool.size() > 1)
+            continue;
         if (model && !model->supportedEfforts.isEmpty() && !model->supportedEfforts.contains(n))
             continue;
         if (!clean.contains(n))
             clean << n;
     }
     if (clean.isEmpty())
-        clean << normalizeEffort(model ? model->defaultEffort : QStringLiteral("medium"));
+        clean << (model && !model->supportedEfforts.isEmpty() ? normalizeEffort(model->supportedEfforts.first()) : QStringLiteral("medium"));
     return clean;
 }
 
 double ModelScoringEngine::rolePriorQuality(const ModelEntry *model, const QString &role,
-                                            const QString &effort) const
+                                            const QString &effort, bool harmonize,
+                                            double *outRaw, double *outTrust) const
 {
+    const double trust = m_catalog.sourceTrustFor(model);
+    if (outTrust) *outTrust = trust;
     if (!model || model->benchmarks.isEmpty()) {
         const EffortMultipliers mult = effortMultipliers(model, effort);
-        return std::clamp(0.45 * mult.qualityFactor, 0.05, 1.0);
+        const double raw = std::clamp(0.45 * mult.qualityFactor, 0.05, 1.0);
+        if (outRaw) *outRaw = raw;
+        return harmonize ? std::clamp(trust * raw + (1.0 - trust) * 0.50, 0.05, 1.0) : raw;
     }
-    const QString normEf = normalizeEffort(effort.isEmpty() ? model->defaultEffort : effort);
+    const QString effInput = (effort.isEmpty() || effort == QLatin1String("default"))
+        ? (model->defaultEffort.isEmpty() ? QStringLiteral("medium") : model->defaultEffort)
+        : effort;
+    const QString normEf = normalizeEffort(effInput);
     const auto ovIt = model->effortOverrides.constFind(normEf);
     const EffortOverride *ov = (ovIt != model->effortOverrides.constEnd()) ? &ovIt.value() : nullptr;
     const EffortMultipliers mult = effortMultipliers(model, normEf);
 
-    auto scoreFor = [&](const QString &key, bool *found) -> double {
+    auto scoreFor = [&](const QString &key, bool *found, bool useHarmonize) -> double {
+        double base = 0.0;
         if (ov && ov->benchmarks.contains(key)) {
             *found = true;
-            return ov->benchmarks.value(key);
-        }
-        if (model->benchmarks.contains(key)) {
+            base = ov->benchmarks.value(key);
+        } else if (model->benchmarks.contains(key)) {
             *found = true;
-            return std::clamp(model->benchmarks.value(key) * mult.qualityFactor, 0.05, 1.0);
+            base = model->benchmarks.value(key);
+            if (!useHarmonize)
+                return std::clamp(base * mult.qualityFactor, 0.05, 1.0);
+        } else {
+            *found = false;
+            return 0.0;
         }
-        *found = false;
-        return 0.0;
+        if (useHarmonize) {
+            const double scaled = harmonizeBenchmarkScore(key, base, m_catalog.benchmarkScales());
+            const bool isOverride = (ov && ov->benchmarks.contains(key));
+            return std::clamp(isOverride ? scaled : (scaled * mult.qualityFactor), 0.05, 1.0);
+        }
+        return std::clamp(base, 0.05, 1.0);
     };
 
     const QHash<QString, double> weights = roleWeights(role);
     double sumW = 0.0;
-    double sumScore = 0.0;
+    double sumRaw = 0.0;
+    double sumHarm = 0.0;
     for (auto it = weights.constBegin(); it != weights.constEnd(); ++it) {
         bool ok = false;
-        const double sc = scoreFor(it.key(), &ok);
+        const double sr = scoreFor(it.key(), &ok, false);
         if (ok) {
             sumW += it.value();
-            sumScore += it.value() * sc;
+            sumRaw += it.value() * sr;
+            sumHarm += it.value() * scoreFor(it.key(), &ok, true);
         }
     }
     if (sumW <= 0.0) {
-        double total = 0.0;
+        double totalRaw = 0.0;
+        double totalHarm = 0.0;
         int cnt = 0;
         for (auto it = model->benchmarks.constBegin(); it != model->benchmarks.constEnd(); ++it) {
             bool ok = false;
-            total += scoreFor(it.key(), &ok);
-            if (ok) ++cnt;
+            totalRaw += scoreFor(it.key(), &ok, false);
+            if (ok) {
+                totalHarm += scoreFor(it.key(), &ok, true);
+                ++cnt;
+            }
         }
-        return cnt > 0 ? std::clamp(total / double(cnt), 0.05, 1.0) : 0.45;
+        const double rawAvg = cnt > 0 ? std::clamp(totalRaw / double(cnt), 0.05, 1.0) : 0.45;
+        const double harmAvg = cnt > 0 ? std::clamp(totalHarm / double(cnt), 0.05, 1.0) : 0.45;
+        if (outRaw) *outRaw = rawAvg;
+        return harmonize ? std::clamp(trust * harmAvg + (1.0 - trust) * 0.50, 0.05, 1.0) : rawAvg;
     }
-    return std::clamp(sumScore / sumW, 0.05, 1.0);
+    const double rawRes = std::clamp(sumRaw / sumW, 0.05, 1.0);
+    const double harmRes = std::clamp(sumHarm / sumW, 0.05, 1.0);
+    if (outRaw) *outRaw = rawRes;
+    return harmonize ? std::clamp(trust * harmRes + (1.0 - trust) * 0.50, 0.05, 1.0) : rawRes;
 }
 
 double ModelScoringEngine::localPosteriorQuality(const LocalModelStats &st)
@@ -460,7 +530,8 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
     cs.qualityEffortFactor = mult.qualityFactor;
     cs.costMultiplier = mult.costMultiplier;
     cs.timeMultiplier = mult.timeMultiplier;
-    cs.qPrior = rolePriorQuality(model, role, chosenEffort);
+    cs.qPrior = rolePriorQuality(model, role, chosenEffort, cfg.harmonizeBenchmarks,
+                                 &cs.rawPrior, &cs.trustWeight);
     cs.localSamples = loc.totalSamples();
     cs.qLocal = cs.localSamples > 0 ? localPosteriorQuality(loc) : cs.qPrior;
     const double k = qMax(1.0, cfg.bayesianPriorStrength);
@@ -544,6 +615,8 @@ RoutingDecision ModelScoringEngine::rankAndSelect(const QList<const ProfileEntry
     dec.catalogId = best.catalogId;
     dec.billingMode = best.billingMode;
     dec.score = best.score;
+    dec.rawPrior = best.rawPrior;
+    dec.trustWeight = best.trustWeight;
     dec.qPrior = best.qPrior;
     dec.qLocal = best.qLocal;
     dec.qEff = best.qEff;
@@ -644,6 +717,8 @@ RoutingDecision ModelScoringEngine::selectEscalation(const QList<const ProfileEn
     dec.catalogId = next.catalogId;
     dec.billingMode = next.billingMode;
     dec.score = next.score;
+    dec.rawPrior = next.rawPrior;
+    dec.trustWeight = next.trustWeight;
     dec.qPrior = next.qPrior;
     dec.qLocal = next.qLocal;
     dec.qEff = next.qEff;

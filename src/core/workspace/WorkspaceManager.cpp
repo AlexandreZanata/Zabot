@@ -144,7 +144,10 @@ void WorktreeManager::commitAll(QObject *ctx, const QString &worktreePath, const
             return;
         }
         goals::git::sequence(ctx, worktreePath,
-                             { { QStringLiteral("add"), QStringLiteral("-A") },
+                             { { QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--"),
+                                 QStringLiteral("."), QStringLiteral(":(exclude)__pycache__/"),
+                                 QStringLiteral(":(exclude)**/__pycache__/"),
+                                 QStringLiteral(":(exclude)*.pyc"), QStringLiteral(":(exclude)*.pyo") },
                                goals::git::commitArgs(message) },
                              [ctx, worktreePath, done](bool ok, const QString &err) {
             if (!ok) {

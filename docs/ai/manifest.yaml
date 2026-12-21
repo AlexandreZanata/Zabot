@@ -121,6 +121,7 @@ decisions:
   ADR-0016: {title: "Enterprise security, transactional SQLite store, zabotd daemon, lightweight client, and PT/EN runtime i18n", status: accepted}
   ADR-0017: {title: "Benchmark-driven Auto model router and economic cascade", status: accepted}
   ADR-0018: {title: "Effort-aware scoring and escalation in the Auto model router", status: accepted}
+  ADR-0019: {title: "Cross-benchmark scale harmonization, source trust weights, and automatic effort discovery", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.

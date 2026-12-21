@@ -78,8 +78,8 @@ int usage(int code)
          "  zabotctl [--lang pt|en] policy check|rules|add|remove ...\n"
          "  zabotctl [--lang pt|en] secret backend|list|set|get|delete|migrate ...\n"
          "  zabotctl [--lang pt|en] sandbox-test\n"
-         "  zabotctl [--lang pt|en] catalog list|show|sync [--aa-url URL] [--merge-json FILE] [--out PATH]\n"
-         "  zabotctl [--lang pt|en] auto recommend|plan --config <orchestrator.json> [--profile P] [--allow M1,M2] [--effort E1,E2|auto]\n"
+         "  zabotctl [--lang pt|en] catalog list|show|sync|probe-efforts [--aa-url URL] [--merge-json FILE] [--out PATH]\n"
+         "  zabotctl [--lang pt|en] auto recommend|plan|calibrate|savings --config <orchestrator.json> [--profile P] [--allow M1,M2] [--effort E1,E2|auto]\n"
          "\n"
          "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
          "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";

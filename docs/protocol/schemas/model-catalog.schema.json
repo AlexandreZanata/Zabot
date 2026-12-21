@@ -18,11 +18,25 @@
           "name": { "type": "string", "minLength": 1 },
           "kind": {
             "type": "string",
-            "enum": ["bundled_prior", "artificial_analysis_api", "external_snapshot", "local_override"]
+            "enum": ["bundled_prior", "artificial_analysis_api", "external_snapshot", "vendor_report", "local_override"]
           },
+          "trust_weight": { "type": "number", "minimum": 0, "maximum": 1 },
           "url": { "type": "string" },
           "fetched_at": { "type": "string" },
           "attribution": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "benchmark_scales": {
+      "type": "object",
+      "description": "Optional raw [floor, frontier] ranges used to harmonize heterogeneous benchmarks onto a unified capability scale (ADR-0019).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["floor", "frontier"],
+        "properties": {
+          "floor": { "type": "number", "minimum": 0, "maximum": 1 },
+          "frontier": { "type": "number", "minimum": 0, "maximum": 1 }
         },
         "additionalProperties": false
       }
@@ -65,13 +79,13 @@
           },
           "default_effort": {
             "type": "string",
-            "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]
+            "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "default"]
           },
           "supported_efforts": {
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["minimal", "low", "medium", "high", "xhigh", "max"]
+              "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "default"]
             }
           },
           "effort_overrides": {
