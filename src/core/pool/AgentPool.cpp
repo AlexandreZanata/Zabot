@@ -60,6 +60,8 @@ QJsonObject TurnResult::metrics() const
         m.insert("first_text_ms", double(firstTextMs));
     m.insert("tool_calls", toolCalls);
     m.insert("warm", warm);
+    if (initAttempts > 1)
+        m.insert("init_attempts", initAttempts);
     m.insert("dispatch_latency_us", double(dispatchLatencyUs));
     if (stepBudgetExceeded)
         m.insert("step_budget_exceeded", true);
@@ -88,6 +90,15 @@ bool AgentPool::looksLikeQuota(const QString &text)
     static const QRegularExpression re(
             QStringLiteral("rate.?limit|usage limit|quota|\\b429\\b|too many requests|limite de uso|"
                            "insufficient_quota|credit balance|out of credits|hit your limit"),
+            QRegularExpression::CaseInsensitiveOption);
+    return re.match(text).hasMatch();
+}
+
+bool AgentPool::looksLikeTransientInit(const QString &text)
+{
+    static const QRegularExpression re(
+            QStringLiteral("init(?:ialize)?\\s*timeout|tempo limite.*inicializ|failedtostart|"
+                           "session/new.*timeout|econnreset|temporarily unavailable"),
             QRegularExpression::CaseInsensitiveOption);
     return re.match(text).hasMatch();
 }
@@ -143,6 +154,8 @@ AgentPool::Entry *AgentPool::ensureEntry(const SessionConfig &cfg)
         e->cancelGrace->setSingleShot(true);
         e->idleTimer = new QTimer(this);
         e->idleTimer->setSingleShot(true);
+        e->retryTimer = new QTimer(this);
+        e->retryTimer->setSingleShot(true);
         connect(e->turnTimer, &QTimer::timeout, this, [this, e]() {
             if (!e->busy())
                 return;
@@ -166,6 +179,19 @@ AgentPool::Entry *AgentPool::ensureEntry(const SessionConfig &cfg)
             if (!e->busy())
                 dropClient(e, QStringLiteral("idle_ttl"));
         });
+        connect(e->retryTimer, &QTimer::timeout, this, [this, e]() {
+            if (!e->busy() || e->cancelRequested)
+                return;
+            evictIfNeeded(e->key);
+            spawnClient(e);
+            if (!e->busy() || !e->client)
+                return;
+            e->turnTimer->start(qMax(1000, e->pendingTimeoutMs));
+            QJsonObject block;
+            block.insert(QStringLiteral("type"), QStringLiteral("text"));
+            block.insert(QStringLiteral("text"), e->pendingPrompt);
+            e->client->prompt(QJsonArray{ block });
+        });
         m_entries.insert(cfg.key, e);
     } else {
         e->cfg = cfg;
@@ -177,6 +203,7 @@ void AgentPool::spawnClient(Entry *e)
 {
     dropClient(e, QStringLiteral("respawn"));
     e->turnsInSession = 0;
+    e->clientReady = false;
     auto *client = new AcpClient(this);
     e->client = client;
 
@@ -187,6 +214,7 @@ void AgentPool::spawnClient(Entry *e)
     connect(client, &AcpClient::sessionReady, this, [this, e, client](const QString &) {
         if (e->client != client)
             return;
+        e->clientReady = true;
         emit sessionOpened(e->key, e->cfg.profile.id, !e->cfg.resumeSessionId.isEmpty());
         if (!e->busy())
             armIdleTimer(e);
@@ -194,6 +222,7 @@ void AgentPool::spawnClient(Entry *e)
     connect(client, &AcpClient::chunk, this, [e, client, markEvent](const QString &t) {
         if (e->client != client)
             return;
+        e->sawOutput = true;
         e->text += t;
         markEvent();
         if (e->busy() && e->firstTextMs < 0)
@@ -204,6 +233,7 @@ void AgentPool::spawnClient(Entry *e)
     connect(client, &AcpClient::thought, this, [e, client, markEvent](const QString &t) {
         if (e->client != client)
             return;
+        e->sawOutput = true;
         markEvent();
         if (e->cfg.onThought)
             e->cfg.onThought(t);
@@ -211,6 +241,7 @@ void AgentPool::spawnClient(Entry *e)
     connect(client, &AcpClient::toolCall, this, [e, client, markEvent](const QVariantMap &tool) {
         if (e->client != client)
             return;
+        e->sawOutput = true;
         markEvent();
         ++e->toolCalls;
         appendLog(e->cfg.logPath, QStringLiteral("[ferramenta] %1 %2\n")
@@ -308,14 +339,18 @@ void AgentPool::spawnClient(Entry *e)
         if (!e->busy() || e->client != client)
             return;
         const bool quota = looksLikeQuota(message) || looksLikeQuota(e->stderrTail.right(1500));
+        if (!quota && maybeRetryColdInit(e, message))
+            return;
         finishTurn(e, quota ? TurnResult::Kind::Quota : TurnResult::Kind::Failed, message);
     }, Qt::QueuedConnection);
     connect(client, &AcpClient::exited, this, [this, e, client](int code) {
         if (!e->busy() || e->client != client)
             return;
         const bool quota = looksLikeQuota(e->stderrTail.right(1500));
-        finishTurn(e, quota ? TurnResult::Kind::Quota : TurnResult::Kind::Exited,
-                   QStringLiteral("o processo do agente terminou (código %1)").arg(code));
+        const QString msg = QStringLiteral("o processo do agente terminou (código %1)").arg(code);
+        if (!quota && maybeRetryColdInit(e, msg))
+            return;
+        finishTurn(e, quota ? TurnResult::Kind::Quota : TurnResult::Kind::Exited, msg);
     }, Qt::QueuedConnection);
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -407,7 +442,10 @@ void AgentPool::runTurn(const SessionConfig &cfg, const QString &prompt, int tim
     QElapsedTimer dispatchTimer;
     dispatchTimer.start();
     e->idleTimer->stop();
+    e->retryTimer->stop();
     e->done = std::move(done);
+    e->pendingPrompt = prompt;
+    e->pendingTimeoutMs = timeoutMs;
     e->text.clear();
     e->stderrTail.clear();
     e->usage = QJsonObject();
@@ -417,6 +455,8 @@ void AgentPool::runTurn(const SessionConfig &cfg, const QString &prompt, int tim
     e->firstTextMs = -1;
     e->toolCalls = 0;
     e->maxToolCalls = maxToolCalls;
+    e->initRetriesUsed = 0;
+    e->sawOutput = false;
     e->timedOut = false;
     e->stepBudgetExceeded = false;
     e->cancelRequested = false;
@@ -460,17 +500,39 @@ void AgentPool::renewSession(const QString &key)
     e->turnsInSession = 0;
 }
 
+bool AgentPool::maybeRetryColdInit(Entry *e, const QString &reason)
+{
+    if (!e || !e->busy() || e->cancelRequested || e->timedOut || e->warmAtDispatch || e->sawOutput)
+        return false;
+    if (e->initRetriesUsed >= m_initRetryCount)
+        return false;
+    if (e->clientReady && !looksLikeTransientInit(reason))
+        return false;
+
+    ++e->initRetriesUsed;
+    e->turnTimer->stop();
+    e->cancelGrace->stop();
+    dropClient(e, QStringLiteral("init_retry"));
+    appendLog(e->cfg.logPath, QStringLiteral("\n[pool] cold-start retry %1/%2: %3\n")
+                                      .arg(e->initRetriesUsed).arg(m_initRetryCount).arg(reason));
+    emit initRetried(e->key, e->initRetriesUsed, reason);
+    e->retryTimer->start(m_initRetryBackoffMs);
+    return true;
+}
+
 void AgentPool::evict(const QString &key)
 {
     Entry *e = m_entries.take(key);
     if (!e)
         return;
+    e->retryTimer->stop();
     if (e->busy())
         finishTurn(e, TurnResult::Kind::Cancelled, QStringLiteral("sessão removida do pool"));
     dropClient(e, QStringLiteral("evict"));
     e->turnTimer->deleteLater();
     e->cancelGrace->deleteLater();
     e->idleTimer->deleteLater();
+    e->retryTimer->deleteLater();
     delete e;
 }
 
@@ -487,6 +549,7 @@ void AgentPool::finishTurn(Entry *e, TurnResult::Kind kind, const QString &error
         return;
     e->turnTimer->stop();
     e->cancelGrace->stop();
+    e->retryTimer->stop();
     TurnResult r;
     r.kind = kind;
     r.text = e->text.trimmed();
@@ -498,6 +561,7 @@ void AgentPool::finishTurn(Entry *e, TurnResult::Kind kind, const QString &error
     r.toolCalls = e->toolCalls;
     r.stepBudgetExceeded = e->stepBudgetExceeded;
     r.warm = e->warmAtDispatch;
+    r.initAttempts = 1 + e->initRetriesUsed;
     r.dispatchLatencyUs = e->dispatchUs;
     r.usage = e->usage;
     r.model = e->client ? e->client->currentModel() : QString();

@@ -1,10 +1,12 @@
 #include "EnterpriseCommands.h"
 
+#include "client/SshTunnel.h"
 #include "core/audit/AuditLog.h"
 #include "core/goals/GoalSpec.h"
 #include "core/goals/RunStore.h"
 #include "core/i18n/Translator.h"
 #include "core/policy/PolicyEngine.h"
+#include "core/scm/ScmProvider.h"
 #include "core/secrets/SecretVault.h"
 #include "core/store/BlobStore.h"
 #include "core/store/Database.h"
@@ -15,12 +17,14 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QTextStream>
+#include <QTimer>
 
 #include <errno.h>
 #include <string.h>
@@ -157,11 +161,43 @@ bool ensureMigratedWriter(store::StoreWriter &writer, QString *dataDirOut, QStri
 int runDaemonCommand(QStringList args)
 {
     const QString socketOpt = takeOpt(args, QStringLiteral("--socket"));
+    const QString sshHost = takeOpt(args, QStringLiteral("--ssh"));
+    const QString remoteSockOpt = takeOpt(args, QStringLiteral("--remote-socket"));
     const bool json = takeFlag(args, QStringLiteral("--json"));
-    const QString socket = socketOpt.isEmpty() ? daemon::RpcServer::defaultSocketPath() : socketOpt;
+    QString socket = socketOpt.isEmpty() ? daemon::RpcServer::defaultSocketPath() : socketOpt;
     if (args.isEmpty()) {
         err() << i18n::tr("cli.usage_hint") << "\n";
         return 1;
+    }
+
+    std::unique_ptr<client::SshTunnel> tunnel;
+    if (!sshHost.isEmpty()) {
+        const QString remoteSock = remoteSockOpt.isEmpty()
+            ? QStringLiteral("/run/user/1000/zabot-orq/core.sock") : remoteSockOpt;
+        socket = QDir::tempPath() + QStringLiteral("/zabot-ssh-%1.sock").arg(QCoreApplication::applicationPid());
+        tunnel = std::make_unique<client::SshTunnel>();
+        QString tErr;
+        QEventLoop loop;
+        bool ready = false;
+        QString failMsg;
+        QObject::connect(tunnel.get(), &client::SshTunnel::ready, &loop, [&](const QString &) {
+            ready = true;
+            loop.quit();
+        });
+        QObject::connect(tunnel.get(), &client::SshTunnel::failed, &loop, [&](const QString &msg) {
+            failMsg = msg;
+            loop.quit();
+        });
+        QTimer::singleShot(12000, &loop, &QEventLoop::quit);
+        if (!tunnel->start(sshHost, remoteSock, socket, &tErr)) {
+            err() << tErr << "\n";
+            return 1;
+        }
+        loop.exec();
+        if (!ready) {
+            err() << (failMsg.isEmpty() ? i18n::tr("ssh.tunnel_failed", { sshHost, QStringLiteral("timeout") }) : failMsg) << "\n";
+            return 1;
+        }
     }
 
     const QString sub = args.first();
@@ -602,6 +638,83 @@ int runSandboxTestCommand(QStringList args)
     }
     out() << QString::fromUtf8(p.readAll());
     return p.exitCode();
+}
+
+int runScmCommand(QStringList args)
+{
+    if (args.isEmpty()) {
+        err() << i18n::tr("cli.usage_hint") << "\n";
+        return 1;
+    }
+    const QString sub = args.takeFirst();
+    const QString repoDir = takeOpt(args, QStringLiteral("--repo"));
+    const QString prRef = takeOpt(args, QStringLiteral("--pr"));
+    const QString title = takeOpt(args, QStringLiteral("--title"));
+    const QString body = takeOpt(args, QStringLiteral("--body"));
+    const QString base = takeOpt(args, QStringLiteral("--base"));
+    const QString head = takeOpt(args, QStringLiteral("--head"));
+    const QString method = takeOpt(args, QStringLiteral("--method"));
+    const QString ghBin = takeOpt(args, QStringLiteral("--gh-bin"));
+    const QString managed = takeOpt(args, QStringLiteral("--managed-dir"));
+    const bool json = takeFlag(args, QStringLiteral("--json"));
+
+    const QString cwd = repoDir.isEmpty() ? QDir::currentPath() : repoDir;
+    policy::PolicyEngine pol;
+    if (!managed.isEmpty())
+        pol.setManagedDir(managed);
+    pol.setProjectRoot(cwd);
+    pol.reload();
+    QString dErr;
+    const QString d = dataDirPath(&dErr);
+    if (!d.isEmpty() && QFileInfo::exists(dbPathFor(d))) {
+        store::Database ro;
+        if (ro.open(dbPathFor(d), true))
+            pol.reloadFromDb(ro);
+    }
+
+    scm::ScmProvider provider;
+    if (!ghBin.isEmpty())
+        provider.setGhBinary(ghBin);
+    provider.setPolicyEngine(&pol);
+
+    QEventLoop loop;
+    scm::ScmResult result;
+    auto cb = [&](const scm::ScmResult &r) {
+        result = r;
+        loop.quit();
+    };
+    if (sub == QLatin1String("pr")) {
+        scm::PrCreateRequest req;
+        req.repoDir = cwd;
+        req.title = title;
+        req.body = body;
+        req.baseBranch = base;
+        req.headBranch = head;
+        req.draft = !takeFlag(args, QStringLiteral("--ready"));
+        provider.createDraftPr(req, cb);
+    } else if (sub == QLatin1String("checks")) {
+        provider.listChecks(cwd, prRef, cb);
+    } else if (sub == QLatin1String("comments")) {
+        provider.listReviewComments(cwd, prRef, cb);
+    } else if (sub == QLatin1String("merge")) {
+        provider.mergePr(cwd, prRef, method, cb);
+    } else {
+        err() << i18n::tr("cli.usage_hint") << "\n";
+        return 1;
+    }
+    loop.exec();
+
+    if (!result.ok) {
+        err() << result.error << "\n";
+        return result.blockedByPolicy ? 3 : 1;
+    }
+    if (json && !result.jsonArray.isEmpty())
+        out() << QJsonDocument(result.jsonArray).toJson(QJsonDocument::Indented);
+    else if (json && !result.json.isEmpty())
+        out() << QJsonDocument(result.json).toJson(QJsonDocument::Indented);
+    else
+        out() << result.text << "\n";
+    return 0;
 }
 
 } // namespace zabot::ctl

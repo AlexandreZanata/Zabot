@@ -611,6 +611,37 @@
           "items": {
             "type": "string"
           }
+        },
+        "allow_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowlist for the HTTP CONNECT proxy (ADR-0003, ADR-0020)."
+        },
+        "fail_closed_network": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enforce --unshare-net when no userspace netns relay (slirp4netns/pasta) is installed."
+        },
+        "use_systemd_scope": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wrap agents with systemd-run --user --scope cgroup v2 limits when available."
+        },
+        "memory_max": {
+          "type": "string",
+          "description": "Optional cgroup MemoryMax value (e.g. 2G)."
+        },
+        "cpu_weight": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional cgroup CPUWeight value."
+        },
+        "tasks_max": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional cgroup TasksMax value."
         }
       }
     }

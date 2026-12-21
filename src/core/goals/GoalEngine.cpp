@@ -2643,6 +2643,11 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
             p.insert("error", oneLine(r.error, 300));
         event(QStringLiteral("goals.turn_finished"), p);
     }
+    if (m_outcomeSink) {
+        const AgentProfile prof = m_spec.agents.value(profile);
+        m_outcomeSink(profile, prof.agent, prof.model, context, prof.effort,
+                      r.ok(), false, false, 0, r.durationMs);
+    }
     if (r.ok()) {
         ++h.turns;
         h.consecutiveFailures = 0;
@@ -3122,6 +3127,14 @@ SandboxPolicy GoalEngine::agentSandbox(const AgentProfile &profile, const QStrin
     p.hideHome = m_spec.sandbox.hideHome;
     p.network = m_spec.sandbox.agentNetwork;
     p.toolchains = m_spec.sandbox.toolchains;
+    p.useZabotSandbox = true;
+    p.allowHosts = m_spec.sandbox.allowHosts;
+    p.failClosedNetwork = m_spec.sandbox.failClosedNetwork;
+    p.proxyUrl = m_proxyUrl;
+    p.useSystemdScope = m_spec.sandbox.useSystemdScope;
+    p.memoryMax = m_spec.sandbox.memoryMax.isEmpty() ? QStringLiteral("2G") : m_spec.sandbox.memoryMax;
+    p.cpuWeight = m_spec.sandbox.cpuWeight;
+    p.tasksMax = m_spec.sandbox.tasksMax > 0 ? m_spec.sandbox.tasksMax : 256;
     p.writable << cwd;
     p.writable += sandbox::agentWritable(profile.agent);
     p.writable += profile.sandboxWritable;
@@ -3193,8 +3206,11 @@ void GoalEngine::persist()
 
 void GoalEngine::event(const QString &type, const QJsonObject &payload)
 {
+    const QString stream = QStringLiteral("run:%1").arg(m_state.runId);
     if (m_store)
-        m_store->appendEvent(type, QStringLiteral("run:%1").arg(m_state.runId), payload);
+        m_store->appendEvent(type, stream, payload);
+    if (m_eventSink)
+        m_eventSink(type, stream, payload);
 }
 
 void GoalEngine::say(const QString &line)

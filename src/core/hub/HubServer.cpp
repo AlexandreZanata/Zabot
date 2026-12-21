@@ -1,4 +1,5 @@
 #include "HubServer.h"
+#include "../i18n/Translator.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -506,25 +507,91 @@ bool HubServer::toolAllowed(const Principal &p, const QString &name)
     return false;
 }
 
+QString HubServer::schemaJsonForTool(const QString &name)
+{
+    for (const QJsonValue &tv : allToolSchemas()) {
+        const QJsonObject t = tv.toObject();
+        if (t.value(QStringLiteral("name")).toString() == name) {
+            QJsonObject pub = t;
+            pub.remove(QStringLiteral("x-scopes"));
+            return QString::fromUtf8(QJsonDocument(pub).toJson(QJsonDocument::Compact));
+        }
+    }
+    return QString();
+}
+
 void HubServer::dispatch(const Principal &principal, const QString &name, const QJsonObject &args, ToolReply reply)
 {
     if (!toolAllowed(principal, name)) {
-        reply(false, QStringLiteral("Ferramenta \"%1\" não permitida para o papel \"%2\".").arg(name, principal.role), {});
+        const QString reason = i18n::tr("hub.scope_denied", { name, principal.role });
+        emit policyDenied(principal.principalId, name, reason);
+        reply(false, reason, {});
         emit toolCalled(principal.principalId, name, false, 0);
         return;
     }
-    if (!m_handler) {
-        reply(false, QStringLiteral("Hub sem handler configurado."), {});
-        return;
+
+    if (m_toolPinHook) {
+        QString pinReason;
+        const QString canonical = schemaJsonForTool(name);
+        if (!m_toolPinHook(QStringLiteral("hub"), name, canonical, &pinReason)) {
+            const QString msg = pinReason.isEmpty() ? i18n::tr("policy.tool_changed", { QStringLiteral("hub"), name }) : pinReason;
+            emit toolPinViolation(QStringLiteral("hub"), name, msg);
+            reply(false, msg, {});
+            emit toolCalled(principal.principalId, name, false, 0);
+            return;
+        }
     }
-    auto timer = std::make_shared<QElapsedTimer>();
-    timer->start();
-    const QString pid = principal.principalId;
-    m_handler(principal, name, args, [this, pid, name, timer, reply](bool ok, const QString &text, const QJsonObject &structured) {
-        const qint64 us = timer->nsecsElapsed() / 1000;
-        emit toolCalled(pid, name, ok, us);
-        reply(ok, text, structured);
-    });
+
+    auto invokeHandler = [this, principal, name, args, reply]() {
+        if (!m_handler) {
+            reply(false, QStringLiteral("Hub sem handler configurado."), {});
+            return;
+        }
+        auto timer = std::make_shared<QElapsedTimer>();
+        timer->start();
+        const QString pid = principal.principalId;
+        m_handler(principal, name, args, [this, pid, name, timer, reply](bool ok, const QString &text, const QJsonObject &structured) {
+            const qint64 us = timer->nsecsElapsed() / 1000;
+            emit toolCalled(pid, name, ok, us);
+            reply(ok, text, structured);
+        });
+    };
+
+    if (m_policyHook) {
+        QString polReason;
+        const PolicyAction act = m_policyHook(principal, name, args, &polReason);
+        if (act == PolicyAction::Deny) {
+            const QString msg = polReason.isEmpty() ? i18n::tr("hub.policy_denied", { name }) : polReason;
+            emit policyDenied(principal.principalId, name, msg);
+            reply(false, msg, {});
+            emit toolCalled(principal.principalId, name, false, 0);
+            return;
+        }
+        if (act == PolicyAction::Ask) {
+            if (!m_approvalHook) {
+                const QString msg = polReason.isEmpty() ? i18n::tr("policy.ask", { name }) : polReason;
+                emit policyDenied(principal.principalId, name, msg);
+                reply(false, msg, {});
+                emit toolCalled(principal.principalId, name, false, 0);
+                return;
+            }
+            const QString pid = principal.principalId;
+            const QString reasonCopy = polReason;
+            m_approvalHook(principal, name, args, reasonCopy, [this, pid, name, reasonCopy, reply, invokeHandler](bool approved) {
+                if (!approved) {
+                    const QString msg = reasonCopy.isEmpty() ? i18n::tr("hub.policy_denied", { name }) : reasonCopy;
+                    emit policyDenied(pid, name, msg);
+                    reply(false, msg, {});
+                    emit toolCalled(pid, name, false, 0);
+                    return;
+                }
+                invokeHandler();
+            });
+            return;
+        }
+    }
+
+    invokeHandler();
 }
 
 QJsonArray HubServer::mcpServersForAgent(const Principal &principal, const QJsonObject &agentCaps,

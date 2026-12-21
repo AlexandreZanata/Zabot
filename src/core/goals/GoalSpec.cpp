@@ -620,7 +620,8 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
 
     // --- sandbox ---
     const QJsonObject sb = r.object(o, "sandbox", "goal.json", false);
-    r.unknownKeys(sb, { "mode", "hide_home", "agent_network", "command_network", "toolchains", "writable", "readable" },
+    r.unknownKeys(sb, { "mode", "hide_home", "agent_network", "command_network", "toolchains", "writable", "readable",
+                        "allow_hosts", "fail_closed_network", "use_systemd_scope", "memory_max", "cpu_weight", "tasks_max" },
                   QStringLiteral("sandbox"));
     const QString sbMode = r.str(sb, "mode", "sandbox", false, QStringLiteral("auto"));
     if (sbMode == QLatin1String("auto"))
@@ -639,6 +640,15 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
         spec.sandbox.writable << QDir::cleanPath(dir.absoluteFilePath(sandbox::expandHome(w)));
     for (const QString &rd : r.strings(sb, "readable", "sandbox"))
         spec.sandbox.readable << QDir::cleanPath(dir.absoluteFilePath(sandbox::expandHome(rd)));
+    for (const QString &h : r.strings(sb, "allow_hosts", "sandbox"))
+        spec.sandbox.allowHosts << h.trimmed();
+    spec.sandbox.failClosedNetwork = r.boolean(sb, "fail_closed_network", "sandbox", false);
+    spec.sandbox.useSystemdScope = r.boolean(sb, "use_systemd_scope", "sandbox", true);
+    spec.sandbox.memoryMax = r.str(sb, "memory_max", "sandbox", false, QString());
+    if (sb.contains(QLatin1String("cpu_weight")))
+        spec.sandbox.cpuWeight = qMax(0, sb.value(QLatin1String("cpu_weight")).toInt());
+    if (sb.contains(QLatin1String("tasks_max")))
+        spec.sandbox.tasksMax = qMax(0, sb.value(QLatin1String("tasks_max")).toInt());
     if (spec.sandbox.mode == SandboxMode::Bwrap && !sandbox::available())
         r.error(QStringLiteral("sandbox.mode é \"bwrap\", mas o bwrap (bubblewrap) não está instalado."));
 

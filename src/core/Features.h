@@ -17,6 +17,7 @@ class QNetworkAccessManager;
 
 namespace zabot {
 
+namespace core { class CoreApi; }
 class BotsViewModel;
 class KnowledgeViewModel;
 class ChatViewModel;
@@ -317,6 +318,7 @@ class ApprovalsViewModel : public QObject
     Q_PROPERTY(QVariantList rules READ rules NOTIFY rulesChanged)
 public:
     explicit ApprovalsViewModel(QObject *parent = nullptr);
+    void setCoreApi(core::CoreApi *core) { m_core = core; }
     QVariantList pending() const { return m_pending; }
     QVariantList rules() const { return m_rules; }
     Q_INVOKABLE void approve(const QString &id, const QString &scope = QString());
@@ -332,6 +334,7 @@ signals:
     void approved(const QString &id, const QString &scope);
     void denied(const QString &id);
 private:
+    core::CoreApi *m_core = nullptr;
     QVariantList m_pending;
     QVariantList m_rules;
 };

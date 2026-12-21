@@ -37,6 +37,13 @@ struct SandboxSpec {
     bool toolchains = true;      // home toolchains (pyenv, nvm, cargo…) visible read-only
     QStringList writable;
     QStringList readable;
+    // Enterprise kernel hardening / proxy / cgroup limits (ADR-0003, ADR-0020).
+    QStringList allowHosts;
+    bool failClosedNetwork = false;
+    bool useSystemdScope = true;
+    QString memoryMax;
+    int cpuWeight = 0;
+    int tasksMax = 0;
 };
 
 enum class AssignStrategy { Rotate, Spread, Failover };

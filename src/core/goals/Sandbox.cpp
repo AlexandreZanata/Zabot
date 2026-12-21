@@ -1,7 +1,10 @@
 #include "Sandbox.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <unistd.h>
@@ -56,6 +59,45 @@ QString bwrapPath()
 }
 
 bool available() { return !bwrapPath().isEmpty(); }
+
+QString zabotSandboxPath()
+{
+    if (QCoreApplication::instance()) {
+        const QString sibling = QFileInfo(QCoreApplication::applicationFilePath()).absolutePath()
+                                + QStringLiteral("/zabot-sandbox");
+        if (QFileInfo::exists(sibling) && QFileInfo(sibling).isExecutable())
+            return sibling;
+    }
+    return QStandardPaths::findExecutable(QStringLiteral("zabot-sandbox"));
+}
+
+bool netnsRelayAvailable()
+{
+    static const bool found = !QStandardPaths::findExecutable(QStringLiteral("slirp4netns")).isEmpty()
+                              || !QStandardPaths::findExecutable(QStringLiteral("pasta")).isEmpty();
+    return found;
+}
+
+bool systemdScopeAvailable()
+{
+    static const bool ok = []() {
+        if (qEnvironmentVariableIntValue("ZABOT_DISABLE_SYSTEMD_SCOPE") == 1)
+            return false;
+        const QString bin = QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+        if (bin.isEmpty())
+            return false;
+        QProcess p;
+        p.start(bin, { QStringLiteral("--user"), QStringLiteral("--scope"), QStringLiteral("--quiet"),
+                       QStringLiteral("/bin/true") });
+        if (!p.waitForFinished(3000)) {
+            p.kill();
+            p.waitForFinished(500);
+            return false;
+        }
+        return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    }();
+    return ok;
+}
 
 QString expandHome(const QString &path)
 {
@@ -128,7 +170,8 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
     QStringList a{ QStringLiteral("--die-with-parent"), QStringLiteral("--new-session"),
                    QStringLiteral("--unshare-pid"), QStringLiteral("--unshare-ipc"), QStringLiteral("--unshare-uts"),
                    QStringLiteral("--unshare-cgroup-try") };
-    if (!p.network)
+    const bool unshareNet = !p.network || (p.failClosedNetwork && !netnsRelayAvailable());
+    if (unshareNet)
         a << QStringLiteral("--unshare-net");
     a << QStringLiteral("--ro-bind") << QStringLiteral("/") << QStringLiteral("/")
       << QStringLiteral("--dev") << QStringLiteral("/dev")
@@ -141,12 +184,44 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
     if (p.hideHome)
         a << QStringLiteral("--tmpfs") << home();
 
+    QString sbBin = p.zabotSandboxBin;
+    if (sbBin.isEmpty() && p.useZabotSandbox)
+        sbBin = zabotSandboxPath();
+
     const QString prog = resolveProgram(*program, env);
     QStringList llRoPaths;
     auto addRoTracked = [&](const QString &path) {
         addRo(a, path);
         llRoPaths << path;
     };
+    auto addLandlockExecRoot = [&](const QString &execPath) {
+        if (execPath.isEmpty())
+            return;
+        const QString clean = QDir::cleanPath(execPath);
+        if (underHome(clean)) {
+            const QString top = topUnderHome(clean);
+            if (!top.isEmpty() && !llRoPaths.contains(top))
+                llRoPaths << top;
+            return;
+        }
+        // When HOME is overridden (e.g. tests or multi-account launchers), bwrap already mounts
+        // "/" read-only; allow Landlock read/exec on the interpreter's runtime prefix (e.g. ~/.pyenv).
+        const QString dir = QFileInfo(clean).absolutePath();
+        QString root = dir;
+        if (clean.startsWith(QLatin1String("/home/"))) {
+            const QString rel = clean.mid(6);
+            const QString user = rel.section(QLatin1Char('/'), 0, 0);
+            const QString tool = rel.section(QLatin1Char('/'), 1, 1);
+            if (!user.isEmpty() && !tool.isEmpty())
+                root = QStringLiteral("/home/") + user + QLatin1Char('/') + tool;
+        }
+        if (!root.isEmpty() && root != QLatin1String("/") && !llRoPaths.contains(root))
+            llRoPaths << root;
+    };
+    if (!p.hideHome)
+        llRoPaths << home();
+    for (const QString &candidate : { prog, QFileInfo(prog).canonicalFilePath() })
+        addLandlockExecRoot(candidate);
     if (p.hideHome) {
         for (const QString &candidate : { prog, QFileInfo(prog).canonicalFilePath() }) {
             const QString top = topUnderHome(candidate);
@@ -156,16 +231,19 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
         if (p.toolchains) {
             for (const QString &t : toolchainDirs())
                 addRoTracked(expandHome(t));
-            // PATH directories inside home (installers that put binaries in ~/.something/bin).
+            // PATH directories inside home (or outside overridden HOME in tests/CI).
             const QStringList path = env.value(QStringLiteral("PATH")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
             for (const QString &d : path) {
-                const QString top = topUnderHome(QDir::cleanPath(d));
+                const QString cleanDir = QDir::cleanPath(d);
+                const QString top = topUnderHome(cleanDir);
                 if (!top.isEmpty())
                     addRoTracked(top);
+                else if (p.toolchains && cleanDir.startsWith(QLatin1String("/home/")))
+                    addLandlockExecRoot(cleanDir);
             }
         }
-        if (!p.zabotSandboxBin.isEmpty() && underHome(p.zabotSandboxBin))
-            addRoTracked(p.zabotSandboxBin);
+        if (!sbBin.isEmpty() && underHome(sbBin))
+            addRoTracked(sbBin);
     }
     for (const QString &r : p.readable)
         addRoTracked(expandHome(r));
@@ -180,19 +258,29 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
     }
     for (const QString &v : scrubbedVariables())
         a << QStringLiteral("--unsetenv") << v;
+    if (!p.proxyUrl.isEmpty() && !unshareNet) {
+        a << QStringLiteral("--setenv") << QStringLiteral("HTTP_PROXY") << p.proxyUrl
+          << QStringLiteral("--setenv") << QStringLiteral("HTTPS_PROXY") << p.proxyUrl
+          << QStringLiteral("--setenv") << QStringLiteral("http_proxy") << p.proxyUrl
+          << QStringLiteral("--setenv") << QStringLiteral("https_proxy") << p.proxyUrl
+          << QStringLiteral("--setenv") << QStringLiteral("NO_PROXY") << QStringLiteral("localhost,127.0.0.1,::1")
+          << QStringLiteral("--setenv") << QStringLiteral("no_proxy") << QStringLiteral("localhost,127.0.0.1,::1");
+    }
     if (!p.cwd.isEmpty())
         a << QStringLiteral("--chdir") << p.cwd;
     a << QStringLiteral("--");
-    if (!p.zabotSandboxBin.isEmpty() && QFileInfo::exists(p.zabotSandboxBin)) {
-        a << p.zabotSandboxBin;
+    if (!sbBin.isEmpty() && QFileInfo::exists(sbBin)) {
+        a << sbBin;
         a << QStringLiteral("--ro") << QStringLiteral("/usr")
           << QStringLiteral("--ro") << QStringLiteral("/lib")
           << QStringLiteral("--ro") << QStringLiteral("/lib64")
           << QStringLiteral("--ro") << QStringLiteral("/bin")
           << QStringLiteral("--ro") << QStringLiteral("/sbin")
           << QStringLiteral("--ro") << QStringLiteral("/etc")
+          << QStringLiteral("--ro") << QStringLiteral("/opt")
+          << QStringLiteral("--ro") << QStringLiteral("/var/lib")
           << QStringLiteral("--ro") << QStringLiteral("/proc")
-          << QStringLiteral("--ro") << QStringLiteral("/dev")
+          << QStringLiteral("--rw") << QStringLiteral("/dev")
           << QStringLiteral("--rw") << QStringLiteral("/tmp")
           << QStringLiteral("--rw") << QStringLiteral("/var/tmp");
         for (const QString &r : llRoPaths)
@@ -201,16 +289,47 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
             a << QStringLiteral("--rw") << expandHome(w);
         if (!p.cwd.isEmpty())
             a << QStringLiteral("--rw") << p.cwd;
-        if (!p.network)
+        if (unshareNet)
             a << QStringLiteral("--no-net");
-        if (!p.proxyUrl.isEmpty())
+        if (!p.proxyUrl.isEmpty() && !unshareNet)
             a << QStringLiteral("--proxy") << p.proxyUrl;
         a << QStringLiteral("--");
     }
     a << prog;
     a += *args;
-    *program = bwrapPath();
-    *args = a;
+    QString outerProg = bwrapPath();
+    QStringList outerArgs = a;
+
+    // Optional systemd --user cgroup v2 resource limits wrapping the whole bwrap tree (ADR-0003, ADR-0020).
+    const bool wantsScope = p.useSystemdScope
+                            && (!p.memoryMax.isEmpty() || p.cpuWeight > 0 || p.tasksMax > 0 || !p.scopeUnitName.isEmpty());
+    if (wantsScope && systemdScopeAvailable()) {
+        const QString sdRun = QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+        if (!sdRun.isEmpty()) {
+            QStringList sa{ QStringLiteral("--user"), QStringLiteral("--scope"), QStringLiteral("--quiet"),
+                            QStringLiteral("--slice=zabot-tasks.slice") };
+            if (!p.scopeUnitName.isEmpty()) {
+                QString unit = p.scopeUnitName;
+                unit.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), QStringLiteral("-"));
+                if (!unit.endsWith(QLatin1String(".scope")))
+                    unit += QStringLiteral(".scope");
+                sa << QStringLiteral("--unit=%1").arg(unit);
+            }
+            if (!p.memoryMax.isEmpty())
+                sa << QStringLiteral("--property=MemoryMax=%1").arg(p.memoryMax);
+            if (p.cpuWeight > 0)
+                sa << QStringLiteral("--property=CPUWeight=%1").arg(p.cpuWeight);
+            if (p.tasksMax > 0)
+                sa << QStringLiteral("--property=TasksMax=%1").arg(p.tasksMax);
+            sa << QStringLiteral("--") << outerProg;
+            sa += outerArgs;
+            outerProg = sdRun;
+            outerArgs = sa;
+        }
+    }
+
+    *program = outerProg;
+    *args = outerArgs;
 }
 
 } // namespace zabot::goals::sandbox

@@ -1,0 +1,29 @@
+# AppArmor profile for Zabot Enterprise Orchestrator (zabotd / zabot-sandbox)
+# ADR-0003, ADR-0020. Install under /etc/apparmor.d/zabot-orq and reload with apparmor_parser.
+#include <tunables/global>
+
+profile zabot-orq /opt/zabot-orq/bin/{zabotd,zabotctl,zabot-sandbox} flags=(unconfined) {
+  userns,
+
+  # Allow read-only access to system libraries, certificates, and managed policy.
+  /usr/** r,
+  /lib/** r,
+  /lib64/** r,
+  /etc/ssl/** r,
+  /etc/zabot-orq/policy.d/** r,
+  /opt/zabot-orq/** rix,
+
+  # User data, runtime sockets, and temporary worktrees.
+  owner @{HOME}/.local/share/zabot-orq/** rwk,
+  owner @{HOME}/.config/zabot-orq/** rw,
+  owner @{HOME}/.cache/zabot-orq/** rw,
+  owner /run/user/*/zabot-orq/** rwk,
+  owner /tmp/** rwk,
+
+  # Legacy zabot 0.6.x data directory stays strictly read-only (INV-12).
+  owner @{HOME}/.local/share/zabot/** r,
+  deny owner @{HOME}/.local/share/zabot/** wk,
+
+  # Deny direct reading of SSH private keys or host keyrings from sandboxed helpers.
+  deny owner @{HOME}/.ssh/** rw,
+}

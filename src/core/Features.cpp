@@ -1,4 +1,5 @@
 #include "Features.h"
+#include "CoreApi.h"
 #include "policy/PolicyEngine.h"
 #include "store/Database.h"
 #include "store/Migrator.h"
@@ -3408,6 +3409,30 @@ void ApprovalsViewModel::deny(const QString &id)
 
 void ApprovalsViewModel::reloadRules()
 {
+    if (m_core) {
+        m_core->call(QStringLiteral("policy/rules"), QJsonObject(),
+                     [this](bool ok, const QJsonObject &res, int, const QString &errMsg) {
+            if (!ok) {
+                emit failed(errMsg);
+                return;
+            }
+            QVariantList out;
+            for (const QJsonValue &rv : res.value(QStringLiteral("rules")).toArray()) {
+                const QJsonObject ro = rv.toObject();
+                QVariantMap m;
+                m.insert(QStringLiteral("id"), ro.value(QStringLiteral("rule_id")).toString());
+                m.insert(QStringLiteral("layer"), ro.value(QStringLiteral("layer")).toString());
+                m.insert(QStringLiteral("effect"), ro.value(QStringLiteral("effect")).toString());
+                m.insert(QStringLiteral("action"), ro.value(QStringLiteral("action")).toString());
+                m.insert(QStringLiteral("target"), ro.value(QStringLiteral("target")).toString());
+                m.insert(QStringLiteral("scope"), ro.value(QStringLiteral("scope")).toString());
+                out.append(m);
+            }
+            m_rules = std::move(out);
+            emit rulesChanged();
+        });
+        return;
+    }
     zabot::policy::PolicyEngine engine;
     engine.reload();
     const QString dbPath = dataDir() + QStringLiteral("/zabot.db");
@@ -3433,6 +3458,18 @@ void ApprovalsViewModel::reloadRules()
 
 void ApprovalsViewModel::removeRule(const QString &id)
 {
+    if (m_core) {
+        m_core->call(QStringLiteral("policy/remove"),
+                     QJsonObject{ { QStringLiteral("rule_id"), id } },
+                     [this](bool ok, const QJsonObject &, int, const QString &errMsg) {
+            if (!ok) {
+                emit failed(errMsg);
+                return;
+            }
+            reloadRules();
+        });
+        return;
+    }
     zabot::policy::PolicyEngine engine;
     const QString dbPath = dataDir() + QStringLiteral("/zabot.db");
     QString err;

@@ -29,7 +29,7 @@ modules:
       - "src/core/store/{Database,Migrator,BlobStore,StoreWriter,LegacyImporter}.{h,cpp}"
     responsibility: StoreWriter (single writer QThread, batching, SHA-256 event hash chain), read connections, ev_events + ev_outbox, per-module expand/contract migrations with online backup, FTS5 (me_fts), BlobStore fan-out/GC, backup/restore
     target_classes: [Database, StoreWriter, Migrator, BlobStore, LegacyImporter]
-    tables: [ev_events, ev_outbox, ev_migrations, ev_blobs, ev_blob_refs, ev_audit_anchors, me_fts, te_model_outcomes]
+    tables: [ev_events, ev_outbox, ev_migrations, ev_blobs, ev_blob_refs, ev_audit_anchors, me_fts, te_model_outcomes, te_model_effort_outcomes]
     phase: "early (ADR-0016, zabotcore)"
     adr: [ADR-0007, ADR-0016]
 
@@ -103,17 +103,17 @@ modules:
     target: src/core/router/
     state: exists
     source:
-      - "src/core/router/{AgentRouter,ModelCatalog,ModelScoringEngine}.{h,cpp}"
+      - "src/core/router/{AgentRouter,CatalogSync,CatalogSignature,ModelCatalog,ModelScoringEngine,QuotaFeed}.{h,cpp}"
       - "docs/benchmarks/model-catalog.json"
       - "docs/protocol/schemas/model-catalog.schema.json"
       - "ui/qml/features/bots/panels/settings/FallbackPage.qml: bot.fallback (fallback order already configurable)"
       - "src/core/Features.cpp: UsageViewModel (quota windows per account)"
-    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, Strategy::Auto benchmark scoring, diversity, failover, circuit breaker, economic cascade escalation)
-    target_classes: [AgentRouter, ModelCatalog, ModelScoringEngine, ProfileEntry, CandidateInfo, AgentStats]
-    tables: [bt_bots, te_turn_metrics, te_task_usage, te_model_outcomes]
-    events: [agents.failed_over, router.decision_recorded, router.escalated]
-    phase: "exists (ADR-0005, ADR-0015, ADR-0017)"
-    adr: [ADR-0005, ADR-0015, ADR-0017]
+    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, Strategy::Auto benchmark scoring, diversity, failover, circuit breaker, economic cascade escalation, quota feed, TTL/connector catalog sync, Ed25519 signing)
+    target_classes: [AgentRouter, CatalogSync, CatalogSignature, ModelCatalog, ModelScoringEngine, QuotaFeed, ProfileEntry, CandidateInfo, AgentStats]
+    tables: [bt_bots, te_turn_metrics, te_task_usage, te_model_outcomes, te_model_effort_outcomes]
+    events: [agents.failed_over, router.decision_recorded, router.escalated, router.quota_updated]
+    phase: "exists (ADR-0005, ADR-0015, ADR-0017, ADR-0020)"
+    adr: [ADR-0005, ADR-0015, ADR-0017, ADR-0020]
 
   - id: hub
     process: zabotd
@@ -162,12 +162,14 @@ modules:
   - id: scm
     process: zabotd
     target: src/core/scm/
-    state: planned
-    responsibility: PR, CI checks, review comments (gh/glab or REST via a connector)
-    target_classes: [GitHubProvider, GitLabProvider, CiWatcher]
+    state: exists
+    source: ["src/core/scm/ScmProvider.{h,cpp}"]
+    responsibility: PR, CI checks, review comments (async gh CLI wrapper gated by PolicyEngine)
+    target_classes: [ScmProvider]
+    phase: "early (ADR-0020)"
+    adr: [ADR-0020]
     tables: [scm_pull_requests, scm_checks]
     events: [scm.*]
-    phase: "F1 (draft PR), F2 (CI and review)"
 
   - id: policy
     process: zabotd

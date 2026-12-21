@@ -24,10 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install bubblewrap and git
+      - name: Install bubblewrap, git, OpenSSL headers, and dpkg
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap git
+          sudo apt-get install -y --no-install-recommends bubblewrap git libsqlite3-dev libssl-dev dpkg
 
       # Python 3 for the end-to-end test and the fake ACP agent; jsonschema lets test_example_specs_validate
       # also check docs/examples against goal-spec.schema.json.
@@ -79,6 +79,34 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      - name: Build .deb package dry-run
+        run: bash packaging/deb/build_deb.sh build /tmp/zabot-deb
+
+  desktop-app-check:
+    name: Full QML app compile check (Qt 6.8.3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap git libsqlite3-dev libssl-dev libgl1-mesa-dev libxkbcommon-dev
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: 'qtwebengine qtwebchannel qtpositioning qtpdf'
+          cache: true
+      - name: Configure and build full app
+        run: |
+          cmake -S . -B build-app -DCMAKE_BUILD_TYPE=Release -DZABOT_BUILD_APP=ON
+          cmake --build build-app -j "$(nproc)"
 
   docs:
     name: Docs and catalogs

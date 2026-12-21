@@ -5,6 +5,7 @@
 #include "router/AgentRouter.h"
 #include "router/ModelCatalog.h"
 #include "router/ModelScoringEngine.h"
+#include "router/QuotaFeed.h"
 #include "store/LegacyImporter.h"
 #include "store/ModelTelemetryStore.h"
 
@@ -442,6 +443,30 @@ void InProcessCore::call(const QString &method, const QJsonObject &params, Callb
         res.insert(QStringLiteral("escalations"), s.escalations);
         res.insert(QStringLiteral("avg_savings_pct"), s.avgSavingsPct);
         ok(res);
+        return;
+    }
+
+    if (method == QLatin1String("router/quota")) {
+        const QString qPath = router::QuotaFeed::defaultPath(m_dataDir);
+        const auto wins = router::QuotaFeed::loadFromFile(qPath);
+        ok(router::QuotaFeed::toJson(wins));
+        return;
+    }
+
+    if (method == QLatin1String("router/set_quota")) {
+        const auto wins = router::QuotaFeed::parseJson(params);
+        const QString qPath = router::QuotaFeed::defaultPath(m_dataDir);
+        QString err;
+        if (!router::QuotaFeed::saveToFile(qPath, wins, &err)) {
+            fail(-32000, err);
+            return;
+        }
+        store::EventInput ev;
+        ev.type = QStringLiteral("router.quota_updated");
+        ev.streamId = QStringLiteral("router");
+        ev.payload.insert(QStringLiteral("windows_count"), wins.size());
+        m_writer.enqueueEvent(std::move(ev));
+        ok(router::QuotaFeed::toJson(wins));
         return;
     }
 

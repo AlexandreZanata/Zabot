@@ -2,8 +2,11 @@
 
 #include "core/orchestrator/OrchestratorConfig.h"
 #include "core/router/AgentRouter.h"
+#include "core/router/CatalogSignature.h"
+#include "core/router/CatalogSync.h"
 #include "core/router/ModelCatalog.h"
 #include "core/router/ModelScoringEngine.h"
+#include "core/router/QuotaFeed.h"
 #include "core/store/Database.h"
 #include "core/store/Migrator.h"
 #include "core/store/ModelTelemetryStore.h"
@@ -368,6 +371,124 @@ private slots:
         QVERIFY2(cfg.has_value(), qPrintable(errs.join('\n')));
         QVERIFY(cfg->autoConfig.considerEffort);
         QCOMPARE(cfg->autoConfig.allowedEfforts, (QStringList{ QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high") }));
+    }
+
+    void telemetryV4EffortDecaySeparatesEfforts()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dbPath = tmp.path() + QStringLiteral("/zabot.db");
+        zabot::store::StoreWriter writer;
+        QVERIFY(writer.open(dbPath, tmp.path() + QStringLiteral("/backups")));
+
+        const qint64 nowMs = 1800000000000LL;
+        const qint64 oldMs = nowMs - 60LL * 86400000LL; // 60 days ago = 2 half-lives -> weight 0.25
+        QVERIFY(writer.execWriteSync([&](zabot::store::Database &db, QString *err) {
+            return zabot::store::ModelTelemetryStore::recordEffortOutcome(
+                       db, QStringLiteral("oc-go"), QStringLiteral("opencode-go"),
+                       QStringLiteral("opencode-go/deepseek-v4.1-flash"), QStringLiteral("implement"),
+                       QStringLiteral("low"), false, true, false, 1, 5000, 0, err, oldMs) &&
+                   zabot::store::ModelTelemetryStore::recordEffortOutcome(
+                       db, QStringLiteral("oc-go"), QStringLiteral("opencode-go"),
+                       QStringLiteral("opencode-go/deepseek-v4.1-flash"), QStringLiteral("implement"),
+                       QStringLiteral("high"), true, true, true, 0, 12000, 0, err, nowMs);
+        }));
+
+        zabot::store::Database ro;
+        QVERIFY(ro.open(dbPath, true));
+        const auto rows = zabot::store::ModelTelemetryStore::loadEffortOutcomes(ro, 30.0, nowMs);
+        QCOMPARE(rows.size(), 2);
+        bool sawLow = false, sawHigh = false;
+        for (const auto &r : rows) {
+            if (r.effort == QLatin1String("low")) {
+                sawLow = true;
+                QVERIFY(qAbs(r.decayWeight - 0.25) < 0.01);
+                QVERIFY(qAbs(r.decayedFailures - 0.25) < 0.01);
+            } else if (r.effort == QLatin1String("high")) {
+                sawHigh = true;
+                QVERIFY(qAbs(r.decayWeight - 1.0) < 0.01);
+                QCOMPARE(r.successes, 1);
+            }
+        }
+        QVERIFY(sawLow && sawHigh);
+        writer.close();
+    }
+
+    void quotaFeedCatalogSyncConnectorsAndMissingAlert()
+    {
+        AgentRouter r;
+        r.setProfiles(sampleProfiles());
+        const qint64 nowMs = 1800000000000LL;
+        const QJsonObject quotaJson{
+            { QStringLiteral("windows"), QJsonArray{
+                QJsonObject{ { QStringLiteral("provider"), QStringLiteral("opencode-go") },
+                             { QStringLiteral("used_5h_pct"), 80.0 },
+                             { QStringLiteral("used_weekly_pct"), 30.0 } },
+                QJsonObject{ { QStringLiteral("provider"), QStringLiteral("claude-code") },
+                             { QStringLiteral("used_5h_pct"), 95.0 },
+                             { QStringLiteral("reset_at_ms"), double(nowMs - 1000) } }
+            } }
+        };
+        const auto wins = QuotaFeed::parseJson(quotaJson);
+        QCOMPARE(wins.size(), 2);
+        QVERIFY(QuotaFeed::applyToRouter(r, wins, nowMs) >= 1);
+        QVERIFY(qAbs(r.stats(QStringLiteral("oc-go")).quotaHeadroom - 0.20) < 0.01);
+
+        // CatalogSync connectors (SWE-bench, LiveCodeBench, Terminal-Bench, Aider, BFCL).
+        ModelCatalog cat = loadRepoCatalog();
+        const QJsonDocument sweDoc(QJsonArray{
+            QJsonObject{ { QStringLiteral("model_id"), QStringLiteral("custom-swe-model") },
+                         { QStringLiteral("resolved_pct"), 74.5 } }
+        });
+        QString err;
+        QCOMPARE(CatalogSync::mergeConnectorFeed(cat, CatalogSync::Connector::SweBench, sweDoc,
+                                                 QStringLiteral("https://example.invalid/swe"), QStringLiteral("2026-12-21"), &err), 1);
+        const ModelEntry *m = cat.findById(QStringLiteral("custom-swe-model"));
+        QVERIFY(m != nullptr);
+        QVERIFY(qAbs(m->benchmarks.value(QStringLiteral("swe_bench_verified")) - 0.745) < 0.001);
+
+        const QJsonDocument lcbDoc(QJsonObject{ { QStringLiteral("custom-lcb"), 68.0 } });
+        QCOMPARE(CatalogSync::mergeConnectorFeed(cat, CatalogSync::Connector::LiveCodeBench, lcbDoc, QString(), QString(), &err), 1);
+
+        // Missing model alert (e.g. muse-spark-1.3-contributor absent from local CLI).
+        const QStringList missing = CatalogSync::detectMissingModels(
+            cat, { QStringLiteral("opencode-go/deepseek-v4.1-flash") }, QStringLiteral("opencode-go/"));
+        QVERIFY(missing.size() >= 1);
+        QVERIFY(!missing.contains(QStringLiteral("opencode-go/deepseek-v4.1-flash")));
+
+        // TTL cache check.
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString cPath = tmp.path() + QStringLiteral("/cat.json");
+        QVERIFY(cat.saveToFile(cPath));
+        QVERIFY(CatalogSync::isCacheFresh(cPath, 3600));
+    }
+
+    void ed25519CatalogSigningAndTamperDetection()
+    {
+        if (!CatalogSignature::available())
+            QSKIP("Built without libcrypto");
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString privPem = tmp.path() + QStringLiteral("/priv.pem");
+        const QString pubPem = tmp.path() + QStringLiteral("/pub.pem");
+        const QString catPath = tmp.path() + QStringLiteral("/catalog.json");
+        QString err;
+        QVERIFY2(CatalogSignature::generateKeypair(privPem, pubPem, &err), qPrintable(err));
+
+        QFile f(catPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"version":1,"models":[]})");
+        f.close();
+
+        QVERIFY2(CatalogSignature::signFile(catPath, privPem, QString(), &err), qPrintable(err));
+        QVERIFY2(CatalogSignature::verifyFile(catPath, pubPem, QString(), &err), qPrintable(err));
+
+        // Tampering fails verification.
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(R"({"version":1,"models":[{"id":"evil"}]})");
+        f.close();
+        QVERIFY(!CatalogSignature::verifyFile(catPath, pubPem, QString(), &err));
     }
 };
 

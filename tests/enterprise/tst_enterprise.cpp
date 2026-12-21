@@ -3,9 +3,14 @@
 #include "core/acp/AcpTerminalHost.h"
 #include "core/audit/AuditLog.h"
 #include "core/bus/AgentBus.h"
+#include "core/goals/Sandbox.h"
+#include "core/hub/HubServer.h"
 #include "core/i18n/Translator.h"
+#include "core/InProcessCore.h"
 #include "core/policy/PolicyEngine.h"
+#include "core/pool/AgentPool.h"
 #include "core/sandbox/NetProxy.h"
+#include "core/scm/ScmProvider.h"
 #include "core/secrets/SecretVault.h"
 #include "core/store/BlobStore.h"
 #include "core/store/Database.h"
@@ -13,6 +18,8 @@
 #include "core/store/Migrator.h"
 #include "core/store/StoreWriter.h"
 #include "client/ClientStore.h"
+#include "client/SshTunnel.h"
+#include "ui/viewmodels/EnterpriseProxies.h"
 
 #include <QDir>
 #include <QFile>
@@ -487,6 +494,281 @@ private slots:
         // Stale event ignored after reconnect.
         QJsonObject stale{ { QStringLiteral("seq"), 9999 }, { QStringLiteral("type"), QStringLiteral("tick") } };
         QVERIFY(!store.applyEvent(stale));
+    }
+
+    void hubServerPolicyPinningAndApprovalHooks()
+    {
+        zabot::hub::HubServer hub;
+        bool handlerCalled = false;
+        hub.setHandler([&](const zabot::hub::Principal &, const QString &, const QJsonObject &, zabot::hub::ToolReply reply) {
+            handlerCalled = true;
+            reply(true, QStringLiteral("ok"), {});
+        });
+        const auto p = hub.createPrincipal(QStringLiteral("p1"), QString(), QStringLiteral("orchestrator"), 0);
+
+        QSignalSpy deniedSpy(&hub, &zabot::hub::HubServer::policyDenied);
+        QSignalSpy pinSpy(&hub, &zabot::hub::HubServer::toolPinViolation);
+
+        // Policy Deny blocks dispatch.
+        hub.setPolicyHook([](const zabot::hub::Principal &, const QString &, const QJsonObject &, QString *reason) {
+            if (reason) *reason = QStringLiteral("blocked");
+            return zabot::hub::PolicyAction::Deny;
+        });
+        bool resOk = true;
+        hub.dispatch(p, QStringLiteral("task_status"), QJsonObject{ { QStringLiteral("task_ids"), QJsonArray() } },
+                     [&](bool ok, const QString &, const QJsonObject &) { resOk = ok; });
+        QVERIFY(!resOk);
+        QVERIFY(!handlerCalled);
+        QCOMPARE(deniedSpy.count(), 1);
+
+        // Policy Ask without approval hook fails closed.
+        hub.setPolicyHook([](const zabot::hub::Principal &, const QString &, const QJsonObject &, QString *) {
+            return zabot::hub::PolicyAction::Ask;
+        });
+        resOk = true;
+        hub.dispatch(p, QStringLiteral("task_status"), QJsonObject{ { QStringLiteral("task_ids"), QJsonArray() } },
+                     [&](bool ok, const QString &, const QJsonObject &) { resOk = ok; });
+        QVERIFY(!resOk);
+        QVERIFY(!handlerCalled);
+
+        // Policy Ask with approving hook proceeds.
+        hub.setApprovalHook([](const zabot::hub::Principal &, const QString &, const QJsonObject &,
+                               const QString &, std::function<void(bool)> done) { done(true); });
+        hub.dispatch(p, QStringLiteral("task_status"), QJsonObject{ { QStringLiteral("task_ids"), QJsonArray() } },
+                     [&](bool ok, const QString &, const QJsonObject &) { resOk = ok; });
+        QVERIFY(resOk);
+        QVERIFY(handlerCalled);
+
+        // Tool schema pin violation blocks before handler.
+        handlerCalled = false;
+        hub.setToolPinHook([](const QString &, const QString &, const QString &, QString *reason) {
+            if (reason) *reason = QStringLiteral("hash mismatch");
+            return false;
+        });
+        resOk = true;
+        hub.dispatch(p, QStringLiteral("task_status"), QJsonObject{ { QStringLiteral("task_ids"), QJsonArray() } },
+                     [&](bool ok, const QString &, const QJsonObject &) { resOk = ok; });
+        QVERIFY(!resOk);
+        QVERIFY(!handlerCalled);
+        QCOMPARE(pinSpy.count(), 1);
+    }
+
+    void sandboxDefaultsAndFailClosedNetns()
+    {
+        zabot::goals::SandboxPolicy pol;
+        QVERIFY(pol.useZabotSandbox);
+        pol.enabled = true;
+        pol.network = true;
+        pol.failClosedNetwork = true;
+        QString prog = QStringLiteral("/bin/true");
+        QStringList args;
+        zabot::goals::sandbox::wrap(pol, QProcessEnvironment::systemEnvironment(), &prog, &args);
+        if (zabot::goals::sandbox::available()) {
+            if (!zabot::goals::sandbox::netnsRelayAvailable())
+                QVERIFY(args.contains(QStringLiteral("--unshare-net")));
+            const QString sb = zabot::goals::sandbox::zabotSandboxPath();
+            if (!sb.isEmpty())
+                QVERIFY(args.contains(sb));
+        }
+    }
+
+    void agentPoolColdStartRetryRecovers()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString marker = tmp.path() + QStringLiteral("/attempt.txt");
+        const QString script = tmp.path() + QStringLiteral("/flaky_acp.py");
+        {
+            QFile f(script);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(
+                "import json, os, sys\n"
+                "marker = sys.argv[1]\n"
+                "if not os.path.exists(marker):\n"
+                "    open(marker, 'w').write('1')\n"
+                "    sys.stderr.write('init timeout transient\\n')\n"
+                "    sys.exit(1)\n"
+                "for line in sys.stdin:\n"
+                "    msg = json.loads(line)\n"
+                "    mid = msg.get('id')\n"
+                "    meth = msg.get('method')\n"
+                "    if meth == 'initialize':\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':1,'agentCapabilities':{}}})+'\\n')\n"
+                "    elif meth == 'session/new':\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'sessionId':'s1','configOptions':[]}})+'\\n')\n"
+                "    elif meth == 'session/prompt':\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'recovered'}}}})+'\\n')\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'stopReason':'end_turn'}})+'\\n')\n"
+                "    sys.stdout.flush()\n");
+            f.close();
+        }
+        zabot::pool::AgentPool pool;
+        pool.setInitRetryCount(1);
+        pool.setInitRetryBackoffMs(50);
+        QSignalSpy retrySpy(&pool, &zabot::pool::AgentPool::initRetried);
+
+        zabot::pool::SessionConfig sc;
+        sc.key = QStringLiteral("k1");
+        sc.profile.id = QStringLiteral("flaky");
+        sc.profile.agent = QStringLiteral("custom");
+        sc.profile.command = QStringLiteral("python3");
+        sc.profile.args = { script, marker };
+        sc.cwd = tmp.path();
+        sc.sandbox.enabled = false;
+
+        bool done = false;
+        zabot::pool::TurnResult result;
+        pool.runTurn(sc, QStringLiteral("hi"), 10000, 0, [&](const zabot::pool::TurnResult &r) {
+            result = r;
+            done = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(result.initAttempts, 2);
+        QCOMPARE(result.text, QStringLiteral("recovered"));
+        QCOMPARE(retrySpy.count(), 1);
+    }
+
+    void scmProviderMockGhAndPolicyGate()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString fakeGh = tmp.path() + QStringLiteral("/fake_gh.sh");
+        {
+            QFile f(fakeGh);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"pr\" ] && [ \"$2\" = \"checks\" ]; then\n"
+                "  echo '[{\"name\":\"ci\",\"state\":\"SUCCESS\",\"bucket\":\"pass\",\"link\":\"\"}]'\n"
+                "  exit 0\n"
+                "fi\n"
+                "if [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n"
+                "  echo '{\"reviews\":[],\"comments\":[{\"body\":\"LGTM\"}]}'\n"
+                "  exit 0\n"
+                "fi\n"
+                "echo 'https://example.invalid/pr/99'\n");
+            f.close();
+            QFile::setPermissions(fakeGh, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        }
+        zabot::policy::PolicyEngine pol;
+        zabot::scm::ScmProvider scm;
+        scm.setGhBinary(fakeGh);
+        scm.setPolicyEngine(&pol);
+
+        // Default policy blocks pr.merge (Ask) and git.push (Ask).
+        bool done = false;
+        zabot::scm::ScmResult res;
+        scm.mergePr(tmp.path(), QStringLiteral("99"), QStringLiteral("squash"), [&](const zabot::scm::ScmResult &r) {
+            res = r; done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(!res.ok);
+        QVERIFY(res.blockedByPolicy);
+
+        // Checks and review comments work asynchronously.
+        done = false;
+        scm.listChecks(tmp.path(), QStringLiteral("99"), [&](const zabot::scm::ScmResult &r) {
+            res = r; done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(res.ok);
+        QCOMPARE(res.jsonArray.size(), 1);
+
+        // Explicitly allowing git.push permits draft PR creation.
+        zabot::policy::PolicyRule allowPush;
+        allowPush.layer = zabot::policy::Layer::Project;
+        allowPush.effect = zabot::policy::Effect::Allow;
+        allowPush.action = QStringLiteral("git.push");
+        allowPush.target = QStringLiteral("*");
+        QVERIFY(pol.addRule(allowPush));
+
+        done = false;
+        zabot::scm::PrCreateRequest pr;
+        pr.repoDir = tmp.path();
+        pr.title = QStringLiteral("Draft");
+        pr.headBranch = QStringLiteral("feat/x");
+        scm.createDraftPr(pr, [&](const zabot::scm::ScmResult &r) {
+            res = r; done = true;
+        });
+        QTRY_VERIFY(done);
+        QVERIFY(res.ok);
+        QVERIFY(res.text.contains(QStringLiteral("/pr/99")));
+    }
+
+    void sshTunnelArgsAndMockLifecycle()
+    {
+        const QStringList args = zabot::client::SshTunnel::buildArgs(
+            QStringLiteral("dev@host"), QStringLiteral("/run/user/1000/zabot-orq/core.sock"),
+            QStringLiteral("/tmp/local.sock"));
+        QVERIFY(args.contains(QStringLiteral("BatchMode=yes")));
+        QVERIFY(args.contains(QStringLiteral("ExitOnForwardFailure=yes")));
+        QVERIFY(args.contains(QStringLiteral("/tmp/local.sock:/run/user/1000/zabot-orq/core.sock")));
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString fakeSsh = tmp.path() + QStringLiteral("/fake_ssh.sh");
+        const QString localSock = tmp.path() + QStringLiteral("/fwd.sock");
+        {
+            QFile f(fakeSsh);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/bin/sh\ntouch \"$1\"\nsleep 10\n");
+            f.close();
+        }
+        // Use a small python mock that parses -L local:remote and creates local file.
+        const QString pySsh = tmp.path() + QStringLiteral("/fake_ssh.py");
+        {
+            QFile f(pySsh);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("#!/usr/bin/env python3\nimport sys, time\n"
+                    "for i, a in enumerate(sys.argv):\n"
+                    "    if a == '-L' and i + 1 < len(sys.argv):\n"
+                    "        open(sys.argv[i+1].split(':',1)[0], 'w').close()\n"
+                    "time.sleep(10)\n");
+            f.close();
+            QFile::setPermissions(pySsh, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        }
+        zabot::client::SshTunnel tunnel;
+        tunnel.setSshBinary(pySsh);
+        QSignalSpy readySpy(&tunnel, &zabot::client::SshTunnel::ready);
+        QString err;
+        QVERIFY2(tunnel.start(QStringLiteral("u@h"), QStringLiteral("/r.sock"), localSock, &err), qPrintable(err));
+        QTRY_VERIFY_WITH_TIMEOUT(!readySpy.isEmpty(), 3000);
+        tunnel.stop();
+        QVERIFY(!tunnel.isRunning());
+    }
+
+    void enterpriseProxiesBindToInProcessCore()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        zabot::core::InProcessCore core;
+        QString err;
+        QVERIFY2(core.init(tmp.path(), tmp.path(), QString(), &err), qPrintable(err));
+
+        zabot::ui::AutoRouterProxy autoProxy;
+        autoProxy.setCoreApi(&core);
+        QSignalSpy modelsSpy(&autoProxy, &zabot::ui::AutoRouterProxy::modelsChanged);
+        QSignalSpy savingsSpy(&autoProxy, &zabot::ui::AutoRouterProxy::savingsChanged);
+        autoProxy.refreshCatalog();
+        autoProxy.refreshSavings();
+        autoProxy.pushQuotaWindow(QStringLiteral("opencode-go"), 25.0, 40.0);
+        QTRY_VERIFY(!modelsSpy.isEmpty());
+        QTRY_VERIFY(!savingsSpy.isEmpty());
+        QVERIFY(!autoProxy.models().isEmpty());
+
+        zabot::ui::TasksProxy tasksProxy;
+        tasksProxy.setCoreApi(&core);
+        QSignalSpy runsSpy(&tasksProxy, &zabot::ui::TasksProxy::runsChanged);
+        tasksProxy.refresh();
+        QTRY_VERIFY(!runsSpy.isEmpty());
+
+        zabot::ui::ChangesProxy changesProxy;
+        changesProxy.setCoreApi(&core);
+        QSignalSpy undoSpy(&changesProxy, &zabot::ui::ChangesProxy::undoRequested);
+        changesProxy.requestUndoCheckpoint(QStringLiteral("cp-1"));
+        QCOMPARE(undoSpy.count(), 1);
+        core.shutdown();
     }
 };
 

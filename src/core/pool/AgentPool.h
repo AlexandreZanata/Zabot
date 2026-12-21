@@ -31,6 +31,7 @@ struct TurnResult {
     int toolCalls = 0;
     bool stepBudgetExceeded = false;
     bool warm = false;              // true when dispatched on an already-warm ACP session (SLO-04)
+    int initAttempts = 1;           // > 1 when cold-start retry recovered a transient init error (ADR-0020)
     qint64 dispatchLatencyUs = 0;   // call -> session/prompt sent (SLO-02/SLO-03)
     QJsonObject usage;
     bool ok() const { return kind == Kind::Ok; }
@@ -72,6 +73,8 @@ public:
 
     void setMaxWarm(int maxWarm) { m_maxWarm = qMax(1, maxWarm); }
     void setIdleTtlMs(qint64 ms) { m_idleTtlMs = qMax<qint64>(0, ms); }
+    void setInitRetryCount(int retries) { m_initRetryCount = qMax(0, retries); }
+    void setInitRetryBackoffMs(int ms) { m_initRetryBackoffMs = qMax(50, ms); }
 
     bool isWarm(const QString &key) const;
     bool isBusy(const QString &key) const;
@@ -96,6 +99,7 @@ public:
 signals:
     void sessionOpened(const QString &key, const QString &profileId, bool resumed);
     void sessionClosed(const QString &key, const QString &reason);
+    void initRetried(const QString &key, int attempt, const QString &reason);
 
 private:
     struct Entry {
@@ -105,7 +109,10 @@ private:
         QTimer *turnTimer = nullptr;
         QTimer *cancelGrace = nullptr;
         QTimer *idleTimer = nullptr;
+        QTimer *retryTimer = nullptr;
         std::function<void(const TurnResult &)> done;
+        QString pendingPrompt;
+        int pendingTimeoutMs = 0;
         QString text;
         QString stderrTail;
         QJsonObject usage;
@@ -117,6 +124,9 @@ private:
         int toolCalls = 0;
         int maxToolCalls = 0;
         int turnsInSession = 0;
+        int initRetriesUsed = 0;
+        bool clientReady = false;
+        bool sawOutput = false;
         bool warmAtDispatch = false;
         bool timedOut = false;
         bool stepBudgetExceeded = false;
@@ -127,14 +137,18 @@ private:
     Entry *ensureEntry(const SessionConfig &cfg);
     void spawnClient(Entry *e);
     void dropClient(Entry *e, const QString &reason);
+    bool maybeRetryColdInit(Entry *e, const QString &reason);
     void finishTurn(Entry *e, TurnResult::Kind kind, const QString &error, const QString &stopReason = QString());
     void evictIfNeeded(const QString &keepKey);
     void armIdleTimer(Entry *e);
     static bool looksLikeQuota(const QString &text);
+    static bool looksLikeTransientInit(const QString &text);
 
     QHash<QString, Entry *> m_entries;
     int m_maxWarm = 6;
     qint64 m_idleTtlMs = 600000;
+    int m_initRetryCount = 1;
+    int m_initRetryBackoffMs = 500;
 };
 
 } // namespace zabot::pool

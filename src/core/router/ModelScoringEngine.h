@@ -27,6 +27,19 @@ struct LocalModelStats {
     int repairTurns = 0;
     qint64 totalDurationMs = 0;
     qint64 totalCostMicros = 0;
+    // Optional exponentially decayed counts (ADR-0020). Negative values mean "use raw integer counts".
+    double effTurnsOk = -1.0;
+    double effTurnsFailed = -1.0;
+    double effVerifyPass = -1.0;
+    double effVerifyFail = -1.0;
+    double effRepairTurns = -1.0;
+    double totalSamplesF() const {
+        const double ok = effTurnsOk >= 0.0 ? effTurnsOk : double(turnsOk);
+        const double fl = effTurnsFailed >= 0.0 ? effTurnsFailed : double(turnsFailed);
+        const double vp = effVerifyPass >= 0.0 ? effVerifyPass : double(verifyPass);
+        const double vf = effVerifyFail >= 0.0 ? effVerifyFail : double(verifyFail);
+        return ok + fl + vp + vf;
+    }
     int totalSamples() const { return turnsOk + turnsFailed + verifyPass + verifyFail; }
 };
 
@@ -116,10 +129,16 @@ public:
 
     void setBillingOverride(const QString &profileId, const BillingInfo &billing);
     void setLocalStats(const QString &profileId, const QString &role, const LocalModelStats &stats);
+    void setLocalEffortStats(const QString &profileId, const QString &role, const QString &effort,
+                             const LocalModelStats &stats);
     void recordLocalOutcome(const QString &profileId, const QString &role,
                             bool turnOk, bool hasVerify, bool verifyOk, int repairTurns = 0,
                             qint64 durationMs = 0, qint64 costMicros = 0);
+    void recordLocalEffortOutcome(const QString &profileId, const QString &role, const QString &effort,
+                                  bool turnOk, bool hasVerify, bool verifyOk, int repairTurns = 0,
+                                  qint64 durationMs = 0, qint64 costMicros = 0);
     LocalModelStats localStats(const QString &profileId, const QString &role) const;
+    LocalModelStats localEffortStats(const QString &profileId, const QString &role, const QString &effort) const;
 
     bool isModelAllowed(const QStringList &allowlist, const ProfileEntry &entry) const;
     static QString normalizeEffort(const QString &effort);
@@ -159,11 +178,13 @@ private:
                                  const QString &effortOverride = QString()) const;
     QStringList candidateEfforts(const ProfileEntry &entry, const ModelEntry *model, const AutoConfig &cfg) const;
     static QString outcomeKey(const QString &profileId, const QString &role);
+    static QString effortOutcomeKey(const QString &profileId, const QString &role, const QString &effort);
     static bool matchAllowPattern(const QString &pattern, const QString &candidate);
 
     ModelCatalog m_catalog;
     QHash<QString, BillingInfo> m_billingOverrides;
     QHash<QString, LocalModelStats> m_outcomes;
+    QHash<QString, LocalModelStats> m_effortOutcomes;
 };
 
 } // namespace zabot::router

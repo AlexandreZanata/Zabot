@@ -35,8 +35,24 @@ public:
         QString goalOverride;
     };
 
+    // Optional real-time sinks into zabotcore StoreWriter (ADR-0020, INV-05).
+    using EventSink = std::function<void(const QString &type, const QString &stream, const QJsonObject &payload)>;
+    using OutcomeSink = std::function<void(const QString &profileId, const QString &agentId, const QString &model,
+                                           const QString &role, const QString &effort,
+                                           bool turnOk, bool hasVerify, bool verifyOk,
+                                           int repairTurns, qint64 durationMs)>;
+
     OrchestratorEngine(OrchestratorConfig cfg, Options opts, QObject *parent = nullptr);
     ~OrchestratorEngine() override;
+
+    void setEventSink(EventSink sink) { m_eventSink = std::move(sink); }
+    void setOutcomeSink(OutcomeSink sink) { m_outcomeSink = std::move(sink); }
+    void setPolicyHook(hub::PolicyHook hook) { m_hub.setPolicyHook(std::move(hook)); }
+    void setApprovalHook(hub::ApprovalHook hook) { m_hub.setApprovalHook(std::move(hook)); }
+    void setToolPinHook(hub::ToolPinHook hook) { m_hub.setToolPinHook(std::move(hook)); }
+    void setProxyUrl(const QString &url) { m_proxyUrl = url; }
+    router::AgentRouter &router() { return m_router; }
+    const OrchestratorConfig &config() const { return m_cfg; }
 
     bool start(QString *error);
     void requestStop(const QString &reason, const QString &status = QStringLiteral("stopped"));
@@ -156,6 +172,9 @@ private:
     QString m_lastOrchText;
     QString m_lastWaveNote;
     qint64 m_startedMs = 0;
+    EventSink m_eventSink;
+    OutcomeSink m_outcomeSink;
+    QString m_proxyUrl;
 };
 
 } // namespace zabot::orchestrator

@@ -217,6 +217,12 @@ QString ModelScoringEngine::outcomeKey(const QString &profileId, const QString &
     return profileId + QLatin1Char('|') + role.trimmed().toLower();
 }
 
+QString ModelScoringEngine::effortOutcomeKey(const QString &profileId, const QString &role, const QString &effort)
+{
+    const QString ef = effort.trimmed().isEmpty() ? QStringLiteral("default") : normalizeEffort(effort);
+    return profileId + QLatin1Char('|') + role.trimmed().toLower() + QLatin1Char('|') + ef;
+}
+
 void ModelScoringEngine::setBillingOverride(const QString &profileId, const BillingInfo &billing)
 {
     m_billingOverrides.insert(profileId, billing);
@@ -225,6 +231,12 @@ void ModelScoringEngine::setBillingOverride(const QString &profileId, const Bill
 void ModelScoringEngine::setLocalStats(const QString &profileId, const QString &role, const LocalModelStats &stats)
 {
     m_outcomes.insert(outcomeKey(profileId, role), stats);
+}
+
+void ModelScoringEngine::setLocalEffortStats(const QString &profileId, const QString &role,
+                                             const QString &effort, const LocalModelStats &stats)
+{
+    m_effortOutcomes.insert(effortOutcomeKey(profileId, role, effort), stats);
 }
 
 void ModelScoringEngine::recordLocalOutcome(const QString &profileId, const QString &role,
@@ -241,9 +253,37 @@ void ModelScoringEngine::recordLocalOutcome(const QString &profileId, const QStr
     if (costMicros > 0) st.totalCostMicros += costMicros;
 }
 
+void ModelScoringEngine::recordLocalEffortOutcome(const QString &profileId, const QString &role,
+                                                  const QString &effort, bool turnOk, bool hasVerify,
+                                                  bool verifyOk, int repairTurns, qint64 durationMs,
+                                                  qint64 costMicros)
+{
+    recordLocalOutcome(profileId, role, turnOk, hasVerify, verifyOk, repairTurns, durationMs, costMicros);
+    LocalModelStats &st = m_effortOutcomes[effortOutcomeKey(profileId, role, effort)];
+    if (turnOk) ++st.turnsOk; else ++st.turnsFailed;
+    if (hasVerify) {
+        if (verifyOk) ++st.verifyPass; else ++st.verifyFail;
+    }
+    if (repairTurns > 0) st.repairTurns += repairTurns;
+    if (durationMs > 0) st.totalDurationMs += durationMs;
+    if (costMicros > 0) st.totalCostMicros += costMicros;
+}
+
 LocalModelStats ModelScoringEngine::localStats(const QString &profileId, const QString &role) const
 {
     return m_outcomes.value(outcomeKey(profileId, role));
+}
+
+LocalModelStats ModelScoringEngine::localEffortStats(const QString &profileId, const QString &role,
+                                                     const QString &effort) const
+{
+    const QString key = effortOutcomeKey(profileId, role, effort);
+    if (m_effortOutcomes.contains(key)) {
+        const LocalModelStats st = m_effortOutcomes.value(key);
+        if (st.totalSamples() > 0 || st.totalSamplesF() > 0.0)
+            return st;
+    }
+    return localStats(profileId, role);
 }
 
 bool ModelScoringEngine::matchAllowPattern(const QString &pattern, const QString &candidate)
@@ -445,12 +485,15 @@ double ModelScoringEngine::rolePriorQuality(const ModelEntry *model, const QStri
 
 double ModelScoringEngine::localPosteriorQuality(const LocalModelStats &st)
 {
-    const double turnRate = double(st.turnsOk + 1) / double(st.turnsOk + st.turnsFailed + 2);
-    const int verTotal = st.verifyPass + st.verifyFail;
-    const double verifyRate = verTotal > 0
-        ? (double(st.verifyPass + 1) / double(verTotal + 2))
-        : turnRate;
-    const double repairRatio = verTotal > 0 ? (double(st.repairTurns) / double(verTotal)) : 0.0;
+    const double tOk = st.effTurnsOk >= 0.0 ? st.effTurnsOk : double(st.turnsOk);
+    const double tFail = st.effTurnsFailed >= 0.0 ? st.effTurnsFailed : double(st.turnsFailed);
+    const double vPass = st.effVerifyPass >= 0.0 ? st.effVerifyPass : double(st.verifyPass);
+    const double vFail = st.effVerifyFail >= 0.0 ? st.effVerifyFail : double(st.verifyFail);
+    const double rep = st.effRepairTurns >= 0.0 ? st.effRepairTurns : double(st.repairTurns);
+    const double turnRate = (tOk + 1.0) / (tOk + tFail + 2.0);
+    const double verTotal = vPass + vFail;
+    const double verifyRate = verTotal > 0.0 ? ((vPass + 1.0) / (verTotal + 2.0)) : turnRate;
+    const double repairRatio = verTotal > 0.0 ? (rep / verTotal) : 0.0;
     const double repairFactor = 1.0 / (1.0 + 0.4 * repairRatio);
     return std::clamp(0.35 * turnRate + 0.65 * verifyRate * repairFactor, 0.05, 1.0);
 }
@@ -516,7 +559,7 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
     const BillingInfo billing = m_billingOverrides.contains(entry.profile.id)
         ? m_billingOverrides.value(entry.profile.id)
         : (model ? model->billing : BillingInfo());
-    const LocalModelStats loc = localStats(entry.profile.id, role);
+    const LocalModelStats loc = localEffortStats(entry.profile.id, role, chosenEffort);
     const ProfileWeights w = weightsFor(cfg.profile, role);
     const double minQ = cfg.minQuality >= 0.0 ? cfg.minQuality : w.minQuality;
 
@@ -532,10 +575,11 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
     cs.timeMultiplier = mult.timeMultiplier;
     cs.qPrior = rolePriorQuality(model, role, chosenEffort, cfg.harmonizeBenchmarks,
                                  &cs.rawPrior, &cs.trustWeight);
+    const double nEff = loc.totalSamplesF();
     cs.localSamples = loc.totalSamples();
-    cs.qLocal = cs.localSamples > 0 ? localPosteriorQuality(loc) : cs.qPrior;
+    cs.qLocal = nEff > 0.0 ? localPosteriorQuality(loc) : cs.qPrior;
     const double k = qMax(1.0, cfg.bayesianPriorStrength);
-    const double alpha = double(cs.localSamples) / (double(cs.localSamples) + k);
+    const double alpha = nEff / (nEff + k);
     cs.qEff = (1.0 - alpha) * cs.qPrior + alpha * cs.qLocal;
     cs.quotaHeadroom = rt.quotaHeadroom;
     cs.warm = rt.warm;

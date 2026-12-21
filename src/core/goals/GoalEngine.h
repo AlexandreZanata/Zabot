@@ -36,8 +36,19 @@ public:
         bool resume = false;
     };
 
+    // Optional real-time sinks into zabotcore StoreWriter (ADR-0020, INV-05).
+    using EventSink = std::function<void(const QString &type, const QString &stream, const QJsonObject &payload)>;
+    using OutcomeSink = std::function<void(const QString &profileId, const QString &agentId, const QString &model,
+                                           const QString &role, const QString &effort,
+                                           bool turnOk, bool hasVerify, bool verifyOk,
+                                           int repairTurns, qint64 durationMs)>;
+
     GoalEngine(GoalSpec spec, Options opts, QObject *parent = nullptr);
     ~GoalEngine() override;
+
+    void setEventSink(EventSink sink) { m_eventSink = std::move(sink); }
+    void setOutcomeSink(OutcomeSink sink) { m_outcomeSink = std::move(sink); }
+    void setProxyUrl(const QString &url) { m_proxyUrl = url; }
 
     // Synchronous checks (directories, lock, state). The rest is asynchronous.
     bool start(QString *error);
@@ -288,6 +299,9 @@ private:
     QString m_stopReason;
     bool m_finished = false;
     qint64 m_startedMs = 0;
+    EventSink m_eventSink;
+    OutcomeSink m_outcomeSink;
+    QString m_proxyUrl;
 };
 
 } // namespace zabot::goals

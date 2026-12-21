@@ -110,6 +110,14 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
         event(QStringLiteral("hub.tool_called"), QStringLiteral("session:%1").arg(pid),
               QJsonObject{ { "session_id", pid }, { "tool", name }, { "ok", ok }, { "duration_us", double(us) } });
     });
+    connect(&m_hub, &hub::HubServer::policyDenied, this, [this](const QString &pid, const QString &name, const QString &reason) {
+        event(QStringLiteral("policy.denied"), QStringLiteral("session:%1").arg(pid),
+              QJsonObject{ { "principal_id", pid }, { "tool", name }, { "reason", reason } });
+    });
+    connect(&m_hub, &hub::HubServer::toolPinViolation, this, [this](const QString &server, const QString &name, const QString &reason) {
+        event(QStringLiteral("policy.tool_definition_changed"), QStringLiteral("policy"),
+              QJsonObject{ { "server", server }, { "tool", name }, { "reason", reason } });
+    });
     m_hub.setHandler([this](const hub::Principal &p, const QString &name, const QJsonObject &args, hub::ToolReply reply) {
         handleHubTool(p, name, args, std::move(reply));
     });
@@ -312,6 +320,16 @@ goals::SandboxPolicy OrchestratorEngine::buildSandbox(const goals::AgentProfile 
     pol.hideHome = m_cfg.sandbox.hideHome;
     pol.network = isCommand ? m_cfg.sandbox.commandNetwork : m_cfg.sandbox.agentNetwork;
     pol.toolchains = m_cfg.sandbox.toolchains;
+    pol.useZabotSandbox = true;
+    pol.allowHosts = m_cfg.sandbox.allowHosts;
+    pol.failClosedNetwork = m_cfg.sandbox.failClosedNetwork;
+    if (!isCommand) {
+        pol.proxyUrl = m_proxyUrl;
+        pol.useSystemdScope = m_cfg.sandbox.useSystemdScope;
+        pol.memoryMax = m_cfg.sandbox.memoryMax.isEmpty() ? QStringLiteral("2G") : m_cfg.sandbox.memoryMax;
+        pol.cpuWeight = m_cfg.sandbox.cpuWeight;
+        pol.tasksMax = m_cfg.sandbox.tasksMax > 0 ? m_cfg.sandbox.tasksMax : 256;
+    }
     pol.cwd = cwd;
     for (const QString &r : m_cfg.sandbox.readable)
         pol.readable << r;
@@ -486,10 +504,20 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
         m_router.setBusyDelta(profileId, -1);
         if (r.ok()) {
             m_router.recordSuccess(profileId, r.firstTextMs, r.durationMs);
-            m_router.scoringEngine().recordLocalOutcome(profileId, m_cfg.orchestratorRole, true, false, false, 0, r.durationMs);
+            m_router.scoringEngine().recordLocalEffortOutcome(profileId, m_cfg.orchestratorRole, m_orchEffort, true, false, false, 0, r.durationMs);
+            if (m_outcomeSink) {
+                const auto *pe = m_router.profile(profileId);
+                m_outcomeSink(profileId, pe ? pe->profile.agent : QString(), r.model,
+                              m_cfg.orchestratorRole, m_orchEffort, true, false, false, 0, r.durationMs);
+            }
         } else if (r.kind != pool::TurnResult::Kind::Cancelled) {
             m_router.recordFailure(profileId, r.kind == pool::TurnResult::Kind::Quota, r.error);
-            m_router.scoringEngine().recordLocalOutcome(profileId, m_cfg.orchestratorRole, false, false, false, 0, r.durationMs);
+            m_router.scoringEngine().recordLocalEffortOutcome(profileId, m_cfg.orchestratorRole, m_orchEffort, false, false, false, 0, r.durationMs);
+            if (m_outcomeSink) {
+                const auto *pe = m_router.profile(profileId);
+                m_outcomeSink(profileId, pe ? pe->profile.agent : QString(), r.model,
+                              m_cfg.orchestratorRole, m_orchEffort, false, false, false, 0, r.durationMs);
+            }
         }
         onOrchestratorTurn(r);
     });
@@ -810,12 +838,24 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
         m_router.setBusyDelta(profileId, -1);
         if (r.ok()) {
             m_router.recordSuccess(profileId, r.firstTextMs, r.durationMs);
-            if (TaskRecord *rt = m_graph.find(taskId))
-                m_router.scoringEngine().recordLocalOutcome(profileId, rt->role, true, false, false, 0, r.durationMs);
+            if (TaskRecord *rt = m_graph.find(taskId)) {
+                m_router.scoringEngine().recordLocalEffortOutcome(profileId, rt->role, m_taskEfforts.value(taskId), true, false, false, 0, r.durationMs);
+                if (m_outcomeSink) {
+                    const auto *pe = m_router.profile(profileId);
+                    m_outcomeSink(profileId, pe ? pe->profile.agent : rt->assignedAgent, r.model,
+                                  rt->role, m_taskEfforts.value(taskId), true, false, false, 0, r.durationMs);
+                }
+            }
         } else if (r.kind != pool::TurnResult::Kind::Cancelled) {
             m_router.recordFailure(profileId, r.kind == pool::TurnResult::Kind::Quota, r.error);
-            if (TaskRecord *rt = m_graph.find(taskId))
-                m_router.scoringEngine().recordLocalOutcome(profileId, rt->role, false, false, false, 0, r.durationMs);
+            if (TaskRecord *rt = m_graph.find(taskId)) {
+                m_router.scoringEngine().recordLocalEffortOutcome(profileId, rt->role, m_taskEfforts.value(taskId), false, false, false, 0, r.durationMs);
+                if (m_outcomeSink) {
+                    const auto *pe = m_router.profile(profileId);
+                    m_outcomeSink(profileId, pe ? pe->profile.agent : rt->assignedAgent, r.model,
+                                  rt->role, m_taskEfforts.value(taskId), false, false, false, 0, r.durationMs);
+                }
+            }
         }
         onTaskTurn(taskId, r);
     });
@@ -902,8 +942,14 @@ void OrchestratorEngine::finalizeWriteTask(const QString &taskId)
                     return;
                 r3->verified = vok;
                 if (r3->verify && !m_cfg.verifyCommand.isEmpty()) {
-                    m_router.scoringEngine().recordLocalOutcome(r3->assignedProfile, r3->role,
-                                                                true, true, vok, r3->verifyAttempts);
+                    m_router.scoringEngine().recordLocalEffortOutcome(r3->assignedProfile, r3->role,
+                                                                      m_taskEfforts.value(taskId),
+                                                                      true, true, vok, r3->verifyAttempts);
+                    if (m_outcomeSink) {
+                        const auto *pe = m_router.profile(r3->assignedProfile);
+                        m_outcomeSink(r3->assignedProfile, r3->assignedAgent, pe ? pe->profile.model : QString(),
+                                      r3->role, m_taskEfforts.value(taskId), true, true, vok, r3->verifyAttempts, 0);
+                    }
                 }
                 if (!vok) {
                     if (r3->verifyAttempts < m_cfg.verifyRetries) {
@@ -1570,6 +1616,8 @@ void OrchestratorEngine::event(const QString &type, const QString &stream, const
 {
     if (m_store)
         m_store->appendEvent(type, stream, payload);
+    if (m_eventSink)
+        m_eventSink(type, stream, payload);
 }
 
 void OrchestratorEngine::say(const QString &line)

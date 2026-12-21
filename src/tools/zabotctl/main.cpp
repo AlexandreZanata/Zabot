@@ -13,6 +13,11 @@
 #include "core/orchestrator/OrchestratorConfig.h"
 #include "core/orchestrator/OrchestratorEngine.h"
 #include "core/orchestrator/OrchestratorStore.h"
+#include "core/policy/PolicyEngine.h"
+#include "core/router/QuotaFeed.h"
+#include "core/sandbox/NetProxy.h"
+#include "core/store/ModelTelemetryStore.h"
+#include "core/store/StoreWriter.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -71,15 +76,16 @@ int usage(int code)
          "\n"
          "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
          "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
-         "  zabotctl [--lang pt|en] daemon ping|status|drain|stop [--socket PATH] [--json]\n"
+         "  zabotctl [--lang pt|en] daemon ping|status|drain|stop [--socket PATH] [--ssh USER@HOST] [--json]\n"
          "  zabotctl [--lang pt|en] audit verify|export|purge [--format jsonl|otlp|journald] [--out PATH] [--days N] [--json]\n"
          "  zabotctl [--lang pt|en] backup <dest.db> | restore <backup.db> [--dest PATH]\n"
          "  zabotctl [--lang pt|en] import-legacy <legacy_dir> [--json]\n"
          "  zabotctl [--lang pt|en] policy check|rules|add|remove ...\n"
          "  zabotctl [--lang pt|en] secret backend|list|set|get|delete|migrate ...\n"
          "  zabotctl [--lang pt|en] sandbox-test\n"
-         "  zabotctl [--lang pt|en] catalog list|show|sync|probe-efforts [--aa-url URL] [--merge-json FILE] [--out PATH]\n"
-         "  zabotctl [--lang pt|en] auto recommend|plan|calibrate|savings --config <orchestrator.json> [--profile P] [--allow M1,M2] [--effort E1,E2|auto]\n"
+         "  zabotctl [--lang pt|en] scm pr|checks|comments|merge [--repo PATH] [--pr ID] [--json]\n"
+         "  zabotctl [--lang pt|en] catalog list|show|sync|probe-efforts|keygen|sign|verify|check-missing ...\n"
+         "  zabotctl [--lang pt|en] auto recommend|plan|calibrate|savings|set-quota|init --config <orchestrator.json> ...\n"
          "\n"
          "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
          "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";
@@ -232,12 +238,58 @@ int runEngine(GoalSpec spec, GoalEngine::Options opts)
                  "worktree, mas as ferramentas próprias do agente não. Prefira instalar o bubblewrap.\n";
     }
     err().flush();
+    zabot::store::StoreWriter writer;
+    bool writerOk = false;
+    {
+        QString dErr;
+        const QString d = dataRoot(&dErr);
+        if (!d.isEmpty()) {
+            QDir().mkpath(d + QStringLiteral("/backups"));
+            writerOk = writer.open(d + QStringLiteral("/zabot.db"), d + QStringLiteral("/backups"));
+        }
+    }
+    zabot::sandbox::NetProxy proxy;
+    QString proxyUrl;
+    if (!spec.sandbox.allowHosts.isEmpty()) {
+        proxy.setAllowHosts(spec.sandbox.allowHosts);
+        QString pErr;
+        if (proxy.start(0, &pErr)) {
+            proxyUrl = proxy.proxyUrl();
+            if (!sandbox::netnsRelayAvailable()) {
+                err() << "AVISO: slirp4netns/pasta ausente; proxy HTTP CONNECT ativo via env em "
+                      << proxyUrl << " (use fail_closed_network=true para --unshare-net estrito).\n";
+            }
+        }
+    }
     GoalEngine engine(std::move(spec), opts);
+    if (!proxyUrl.isEmpty())
+        engine.setProxyUrl(proxyUrl);
+    if (writerOk) {
+        engine.setEventSink([&writer](const QString &type, const QString &stream, const QJsonObject &payload) {
+            zabot::store::EventInput ev;
+            ev.type = type;
+            ev.streamId = stream;
+            ev.payload = payload;
+            writer.enqueueEvent(std::move(ev));
+        });
+        engine.setOutcomeSink([&writer](const QString &prof, const QString &ag, const QString &mod,
+                                        const QString &role, const QString &effort,
+                                        bool turnOk, bool hasVer, bool verOk, int rep, qint64 durMs) {
+            writer.execWriteSync([&](zabot::store::Database &db, QString *e) {
+                return zabot::store::ModelTelemetryStore::recordEffortOutcome(
+                    db, prof, ag, mod, role, effort, turnOk, hasVer, verOk, rep, durMs, 0, e);
+            });
+        });
+    }
     QObject::connect(&engine, &GoalEngine::log, [](const QString &line) {
         out() << line << "\n";
         out().flush();
     });
-    QObject::connect(&engine, &GoalEngine::finished, [](int code) { QCoreApplication::exit(code); });
+    QObject::connect(&engine, &GoalEngine::finished, [&writer, writerOk](int code) {
+        if (writerOk)
+            writer.flush(3000);
+        QCoreApplication::exit(code);
+    });
 
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sigFds) != 0) {
         err() << "Não foi possível preparar o tratamento de sinais.\n";
@@ -526,7 +578,87 @@ int runOrchestratorEngine(zabot::orchestrator::OrchestratorConfig cfg,
 {
     using zabot::orchestrator::OrchestratorEngine;
     opts.zabotctlPath = QCoreApplication::applicationFilePath();
+
+    // Wire StoreWriter, PolicyEngine, tool SHA-256 pinning, QuotaFeed, and NetProxy automatically (ADR-0020).
+    zabot::store::StoreWriter writer;
+    zabot::policy::PolicyEngine policy;
+    bool writerOk = false;
+    QString dErr;
+    const QString dataDir = dataRoot(&dErr);
+    if (!dataDir.isEmpty()) {
+        QDir().mkpath(dataDir + QStringLiteral("/backups"));
+        writerOk = writer.open(dataDir + QStringLiteral("/zabot.db"), dataDir + QStringLiteral("/backups"));
+        policy.setProjectRoot(cfg.projectPath);
+        policy.reload();
+        if (writerOk) {
+            zabot::store::Database ro;
+            if (ro.open(dataDir + QStringLiteral("/zabot.db"), true))
+                policy.reloadFromDb(ro);
+        }
+    }
+    zabot::sandbox::NetProxy proxy;
+    QString proxyUrl;
+    if (!cfg.sandbox.allowHosts.isEmpty()) {
+        proxy.setAllowHosts(cfg.sandbox.allowHosts);
+        QString pErr;
+        if (proxy.start(0, &pErr)) {
+            proxyUrl = proxy.proxyUrl();
+            if (!sandbox::netnsRelayAvailable()) {
+                err() << "AVISO: slirp4netns/pasta ausente; proxy HTTP CONNECT ativo via env em "
+                      << proxyUrl << " (use fail_closed_network=true para --unshare-net estrito).\n";
+            }
+        }
+    }
+
     OrchestratorEngine engine(std::move(cfg), opts);
+    if (!proxyUrl.isEmpty())
+        engine.setProxyUrl(proxyUrl);
+    if (!dataDir.isEmpty()) {
+        const QString qPath = zabot::router::QuotaFeed::defaultPath(dataDir);
+        if (QFileInfo::exists(qPath))
+            zabot::router::QuotaFeed::applyToRouter(engine.router(), zabot::router::QuotaFeed::loadFromFile(qPath));
+    }
+    engine.setPolicyHook([&policy](const zabot::hub::Principal &p, const QString &toolName,
+                                   const QJsonObject &, QString *reason) {
+        const auto d = policy.evaluate(QStringLiteral("mcp.call:hub/") + toolName, toolName, p.role, p.principalId);
+        if (reason) *reason = d.reason;
+        if (d.effect == zabot::policy::Effect::Deny) return zabot::hub::PolicyAction::Deny;
+        if (d.effect == zabot::policy::Effect::Ask) return zabot::hub::PolicyAction::Ask;
+        return zabot::hub::PolicyAction::Allow;
+    });
+    if (writerOk) {
+        engine.setToolPinHook([&writer, &policy](const QString &srv, const QString &tool,
+                                                 const QString &schemaJson, QString *reason) {
+            zabot::policy::ToolPinStatus st = zabot::policy::ToolPinStatus::Match;
+            QString pinErr;
+            writer.execWriteSync([&](zabot::store::Database &db, QString *e) {
+                st = policy.verifyOrPinTool(db, srv, tool, schemaJson, true, nullptr, nullptr, &pinErr);
+                if (st == zabot::policy::ToolPinStatus::Changed && e)
+                    *e = pinErr;
+                return st != zabot::policy::ToolPinStatus::Changed;
+            }, &pinErr);
+            if (st == zabot::policy::ToolPinStatus::Changed) {
+                if (reason) *reason = pinErr;
+                return false;
+            }
+            return true;
+        });
+        engine.setEventSink([&writer](const QString &type, const QString &stream, const QJsonObject &payload) {
+            zabot::store::EventInput ev;
+            ev.type = type;
+            ev.streamId = stream;
+            ev.payload = payload;
+            writer.enqueueEvent(std::move(ev));
+        });
+        engine.setOutcomeSink([&writer](const QString &prof, const QString &ag, const QString &mod,
+                                        const QString &role, const QString &effort,
+                                        bool turnOk, bool hasVer, bool verOk, int rep, qint64 durMs) {
+            writer.execWriteSync([&](zabot::store::Database &db, QString *e) {
+                return zabot::store::ModelTelemetryStore::recordEffortOutcome(
+                    db, prof, ag, mod, role, effort, turnOk, hasVer, verOk, rep, durMs, 0, e);
+            });
+        });
+    }
     QObject::connect(&engine, &OrchestratorEngine::log, [](const QString &line) {
         out() << line << "\n";
         out().flush();
@@ -535,7 +667,9 @@ int runOrchestratorEngine(zabot::orchestrator::OrchestratorConfig cfg,
         out() << chunk;
         out().flush();
     });
-    QObject::connect(&engine, &OrchestratorEngine::finished, [](int code) {
+    QObject::connect(&engine, &OrchestratorEngine::finished, [&writer, writerOk](int code) {
+        if (writerOk)
+            writer.flush(3000);
         out() << "\n";
         out().flush();
         QCoreApplication::exit(code);
@@ -805,7 +939,8 @@ int main(int argc, char **argv)
     if (top == QLatin1String("daemon") || top == QLatin1String("audit") ||
         top == QLatin1String("backup") || top == QLatin1String("restore") ||
         top == QLatin1String("import-legacy") || top == QLatin1String("policy") ||
-        top == QLatin1String("secret") || top == QLatin1String("sandbox-test")) {
+        top == QLatin1String("secret") || top == QLatin1String("sandbox-test") ||
+        top == QLatin1String("scm")) {
         QStringList rest = args.mid(1);
         int code = 1;
         if (top == QLatin1String("daemon")) code = zabot::ctl::runDaemonCommand(rest);
@@ -816,6 +951,7 @@ int main(int argc, char **argv)
         else if (top == QLatin1String("policy")) code = zabot::ctl::runPolicyCommand(rest);
         else if (top == QLatin1String("secret")) code = zabot::ctl::runSecretCommand(rest);
         else if (top == QLatin1String("sandbox-test")) code = zabot::ctl::runSandboxTestCommand(rest);
+        else if (top == QLatin1String("scm")) code = zabot::ctl::runScmCommand(rest);
         out().flush();
         err().flush();
         return code;

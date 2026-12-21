@@ -26,6 +26,19 @@ using ToolReply = std::function<void(bool ok, const QString &text, const QJsonOb
 using ToolHandler = std::function<void(const Principal &principal, const QString &name,
                                        const QJsonObject &args, ToolReply reply)>;
 
+enum class PolicyAction { Allow, Ask, Deny };
+
+// Synchronous policy hook invoked on every tools/call across ACP, HTTP, and Unix transports (ADR-0020, INV-08).
+using PolicyHook = std::function<PolicyAction(const Principal &principal, const QString &toolName,
+                                              const QJsonObject &args, QString *reason)>;
+// Asynchronous interactive approval hook invoked when PolicyHook returns Ask (fail-closed when unset).
+using ApprovalHook = std::function<void(const Principal &principal, const QString &toolName,
+                                        const QJsonObject &args, const QString &reason,
+                                        std::function<void(bool approved)> done)>;
+// Schema pinning hook (SHA-256 verification against po_tool_definitions).
+using ToolPinHook = std::function<bool(const QString &serverName, const QString &toolName,
+                                       const QString &canonicalSchemaJson, QString *reason)>;
+
 // Multi-transport MCP Hub server (ADR-0009, ADR-0015).
 // Pure QtCore + POSIX sockets + QSocketNotifier (no polling, no QtNetwork dependency):
 //   1. In-process dispatch() for MCP-over-ACP (type: "acp", SLO-01).
@@ -47,6 +60,9 @@ public:
     QString httpUrl() const;
 
     void setHandler(ToolHandler handler) { m_handler = std::move(handler); }
+    void setPolicyHook(PolicyHook hook) { m_policyHook = std::move(hook); }
+    void setApprovalHook(ApprovalHook hook) { m_approvalHook = std::move(hook); }
+    void setToolPinHook(ToolPinHook hook) { m_toolPinHook = std::move(hook); }
 
     // Principal lifecycle (tokens live only in memory).
     Principal createPrincipal(const QString &principalId, const QString &taskId,
@@ -56,6 +72,7 @@ public:
 
     // Tool definitions (matching docs/protocol/schemas/hub-tools.schema.json + goal_status/goal_stop).
     static QJsonArray allToolSchemas();
+    static QString schemaJsonForTool(const QString &name);
     static QStringList defaultScopesForRole(const QString &role);
     static QJsonArray toolSchemasForScopes(const QStringList &scopes);
     static bool toolAllowed(const Principal &p, const QString &name);
@@ -69,6 +86,8 @@ public:
 
 signals:
     void toolCalled(const QString &principalId, const QString &toolName, bool ok, qint64 durationUs);
+    void policyDenied(const QString &principalId, const QString &toolName, const QString &reason);
+    void toolPinViolation(const QString &serverName, const QString &toolName, const QString &reason);
 
 private:
     struct UnixConn {
@@ -107,6 +126,9 @@ private:
     static bool constantTimeEquals(const QString &a, const QString &b);
 
     ToolHandler m_handler;
+    PolicyHook m_policyHook;
+    ApprovalHook m_approvalHook;
+    ToolPinHook m_toolPinHook;
     QHash<QString, Principal> m_principalsById;
     QString m_socketPath;
     int m_unixListenFd = -1;

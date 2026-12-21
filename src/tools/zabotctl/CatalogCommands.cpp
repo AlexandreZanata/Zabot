@@ -5,8 +5,11 @@
 #include "core/i18n/Translator.h"
 #include "core/orchestrator/OrchestratorConfig.h"
 #include "core/router/AgentRouter.h"
+#include "core/router/CatalogSignature.h"
+#include "core/router/CatalogSync.h"
 #include "core/router/ModelCatalog.h"
 #include "core/router/ModelScoringEngine.h"
+#include "core/router/QuotaFeed.h"
 #include "core/secrets/SecretVault.h"
 #include "core/store/Database.h"
 #include "core/store/ModelTelemetryStore.h"
@@ -115,7 +118,7 @@ bool fetchUrlWithCurl(const QString &url, const QString &apiKeyHeader, QByteArra
     return true;
 }
 
-void hydrateLocalTelemetry(router::ModelScoringEngine &engine)
+void hydrateLocalTelemetry(router::ModelScoringEngine &engine, double halfLifeDays = 30.0)
 {
     QString dErr;
     const QString d = goals::dataRoot(&dErr);
@@ -139,6 +142,34 @@ void hydrateLocalTelemetry(router::ModelScoringEngine &engine)
         st.totalCostMicros = o.totalCostMicros;
         engine.setLocalStats(o.profileId, o.role, st);
     }
+    const auto effOutcomes = store::ModelTelemetryStore::loadEffortOutcomes(ro, halfLifeDays);
+    for (const auto &o : effOutcomes) {
+        router::LocalModelStats st;
+        st.turnsOk = o.successes;
+        st.turnsFailed = o.failures;
+        st.verifyPass = o.verifyPass;
+        st.verifyFail = o.verifyFail;
+        st.repairTurns = o.repairTurns;
+        st.totalDurationMs = o.totalDurationMs;
+        st.totalCostMicros = o.totalCostMicros;
+        st.effTurnsOk = o.decayedSuccesses;
+        st.effTurnsFailed = o.decayedFailures;
+        st.effVerifyPass = o.decayedVerifyPass;
+        st.effVerifyFail = o.decayedVerifyFail;
+        st.effRepairTurns = o.decayedRepairTurns;
+        engine.setLocalEffortStats(o.profileId, o.role, o.effort, st);
+    }
+}
+
+void hydrateQuotas(router::AgentRouter &router)
+{
+    QString dErr;
+    const QString d = goals::dataRoot(&dErr);
+    if (d.isEmpty())
+        return;
+    const QString qp = router::QuotaFeed::defaultPath(d);
+    if (QFileInfo::exists(qp))
+        router::QuotaFeed::applyToRouter(router, router::QuotaFeed::loadFromFile(qp));
 }
 
 } // namespace
@@ -188,12 +219,112 @@ int runCatalogCommand(QStringList args)
         return 0;
     }
 
+    if (sub == QLatin1String("keygen")) {
+        const QString privOut = takeOpt(args, QStringLiteral("--priv"));
+        const QString pubOut = takeOpt(args, QStringLiteral("--pub"));
+        if (privOut.isEmpty() || pubOut.isEmpty()) {
+            err() << i18n::tr("cli.usage_hint") << "\n";
+            return 1;
+        }
+        QString kErr;
+        if (!router::CatalogSignature::generateKeypair(privOut, pubOut, &kErr)) {
+            err() << kErr << "\n";
+            return 1;
+        }
+        out() << i18n::tr("catalog.key_generated", { privOut, pubOut }) << "\n";
+        return 0;
+    }
+
+    if (sub == QLatin1String("sign") && !args.isEmpty()) {
+        const QString keyPath = takeOpt(args, QStringLiteral("--key"));
+        const QString sigOut = takeOpt(args, QStringLiteral("--out"));
+        const QString catPath = args.first();
+        if (keyPath.isEmpty()) {
+            err() << i18n::tr("cli.usage_hint") << "\n";
+            return 1;
+        }
+        QString sErr;
+        if (!router::CatalogSignature::signFile(catPath, keyPath, sigOut, &sErr)) {
+            err() << sErr << "\n";
+            return 1;
+        }
+        const QString finalSig = sigOut.isEmpty() ? router::CatalogSignature::defaultSigPath(catPath) : sigOut;
+        out() << i18n::tr("catalog.signed_ok", { finalSig }) << "\n";
+        return 0;
+    }
+
+    if (sub == QLatin1String("verify") && !args.isEmpty()) {
+        const QString pubPath = takeOpt(args, QStringLiteral("--pubkey"));
+        const QString sigIn = takeOpt(args, QStringLiteral("--sig"));
+        const QString catPath = args.first();
+        if (pubPath.isEmpty()) {
+            err() << i18n::tr("cli.usage_hint") << "\n";
+            return 1;
+        }
+        QString vErr;
+        if (!router::CatalogSignature::verifyFile(catPath, pubPath, sigIn, &vErr)) {
+            err() << vErr << "\n";
+            return 1;
+        }
+        out() << i18n::tr("catalog.verify_ok", { catPath }) << "\n";
+        return 0;
+    }
+
+    if (sub == QLatin1String("check-missing")) {
+        const QString cmdOpt = takeOpt(args, QStringLiteral("--cmd"));
+        const QString prefixOpt = takeOpt(args, QStringLiteral("--prefix"));
+        const QString modelsFile = takeOpt(args, QStringLiteral("--models-file"));
+        QStringList avail;
+        if (!modelsFile.isEmpty()) {
+            QFile f(modelsFile);
+            if (!f.open(QIODevice::ReadOnly)) { err() << f.errorString() << "\n"; return 1; }
+            avail = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        } else {
+            const QString bin = cmdOpt.isEmpty() ? QStringLiteral("opencode") : cmdOpt;
+            QProcess p;
+            p.start(bin, { QStringLiteral("models") });
+            if (!p.waitForFinished(15000) || p.exitCode() != 0) {
+                err() << QString::fromUtf8(p.readAllStandardError()).trimmed() << "\n";
+                return 1;
+            }
+            avail = QString::fromUtf8(p.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        }
+        const router::ModelCatalog cat = loadEffectiveCatalog(catalogOpt);
+        const QStringList missing = router::CatalogSync::detectMissingModels(cat, avail, prefixOpt);
+        if (json) {
+            out() << QJsonDocument(QJsonObject{ { QStringLiteral("missing"), QJsonArray::fromStringList(missing) } })
+                         .toJson(QJsonDocument::Indented);
+        } else if (!missing.isEmpty()) {
+            err() << i18n::tr("catalog.missing_alert", { missing.join(QStringLiteral(", ")) }) << "\n";
+        }
+        return missing.isEmpty() ? 0 : 3;
+    }
+
     if (sub == QLatin1String("sync")) {
         const QString aaUrl = takeOpt(args, QStringLiteral("--aa-url"));
         const QString aaKeyEnv = takeOpt(args, QStringLiteral("--aa-api-key-env"));
         const QString outPathOpt = takeOpt(args, QStringLiteral("--out"));
         const QStringList mergeFiles = takeAllOpts(args, QStringLiteral("--merge-json"));
+        const QString connectorOpt = takeOpt(args, QStringLiteral("--connector"));
+        const QString ttlHoursStr = takeOpt(args, QStringLiteral("--ttl-hours"));
+        const QString pubkeyOpt = takeOpt(args, QStringLiteral("--pubkey"));
+        const bool requireSigned = takeFlag(args, QStringLiteral("--require-signed"));
         const bool skipAa = takeFlag(args, QStringLiteral("--no-aa"));
+
+        const QString destPath = outPathOpt.isEmpty() ? router::ModelCatalog::defaultUserCatalogPath() : outPathOpt;
+        const qint64 ttlHours = ttlHoursStr.toLongLong();
+        if (ttlHours > 0 && router::CatalogSync::isCacheFresh(destPath, ttlHours * 3600)) {
+            out() << i18n::tr("catalog.cache_fresh", { destPath }) << "\n";
+            return 0;
+        }
+        if (requireSigned) {
+            const QString srcPath = catalogOpt.isEmpty() ? router::ModelCatalog::bundledCatalogPath() : catalogOpt;
+            QString vErr;
+            if (pubkeyOpt.isEmpty() || !router::CatalogSignature::verifyFile(srcPath, pubkeyOpt, QString(), &vErr)) {
+                err() << (vErr.isEmpty() ? i18n::tr("catalog.verify_fail", { srcPath }) : vErr) << "\n";
+                return 1;
+            }
+        }
 
         router::ModelCatalog cat = loadEffectiveCatalog(catalogOpt);
         const QString effectiveKeyEnv = aaKeyEnv.isEmpty() ? QStringLiteral("ARTIFICIAL_ANALYSIS_API_KEY") : aaKeyEnv;
@@ -238,6 +369,7 @@ int runCatalogCommand(QStringList args)
             }
         }
 
+        const auto conn = router::CatalogSync::parseConnector(connectorOpt);
         for (const QString &file : mergeFiles) {
             QFile f(file);
             if (!f.open(QIODevice::ReadOnly)) {
@@ -246,19 +378,17 @@ int runCatalogCommand(QStringList args)
             }
             QJsonParseError pe {};
             const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
-            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (pe.error != QJsonParseError::NoError) {
                 err() << pe.errorString() << "\n";
                 return 1;
             }
             QString mergeErr;
-            const QString base = QFileInfo(file).completeBaseName();
-            if (cat.mergeExternalBenchmarks(doc.object(), base, base, QStringLiteral("External snapshot: %1").arg(base), &mergeErr) < 0) {
+            if (router::CatalogSync::mergeConnectorFeed(cat, conn, doc, file, QString(), &mergeErr) < 0) {
                 err() << mergeErr << "\n";
                 return 1;
             }
         }
 
-        const QString destPath = outPathOpt.isEmpty() ? router::ModelCatalog::defaultUserCatalogPath() : outPathOpt;
         QString saveErr;
         if (!cat.saveToFile(destPath, &saveErr)) {
             err() << saveErr << "\n";
@@ -485,6 +615,81 @@ int runAutoCommand(QStringList args)
         return 0;
     }
 
+    if (sub == QLatin1String("set-quota")) {
+        const QString provOpt = takeOpt(args, QStringLiteral("--provider"));
+        const QString profIdOpt = takeOpt(args, QStringLiteral("--profile-id"));
+        const QString used5hOpt = takeOpt(args, QStringLiteral("--used-5h"));
+        const QString usedWkOpt = takeOpt(args, QStringLiteral("--used-weekly"));
+        const QString headroomOpt = takeOpt(args, QStringLiteral("--headroom"));
+        if (provOpt.isEmpty() && profIdOpt.isEmpty()) {
+            err() << i18n::tr("cli.usage_hint") << "\n";
+            return 1;
+        }
+        QString dErr;
+        const QString d = goals::dataRoot(&dErr);
+        if (d.isEmpty()) { err() << dErr << "\n"; return 2; }
+        const QString qp = router::QuotaFeed::defaultPath(d);
+        QList<router::QuotaWindow> wins = QFileInfo::exists(qp) ? router::QuotaFeed::loadFromFile(qp) : QList<router::QuotaWindow>();
+        router::QuotaWindow w;
+        w.provider = provOpt.trimmed().toLower();
+        w.profileId = profIdOpt.trimmed();
+        if (!used5hOpt.isEmpty()) w.used5hPct = used5hOpt.toDouble();
+        if (!usedWkOpt.isEmpty()) w.usedWeeklyPct = usedWkOpt.toDouble();
+        if (!headroomOpt.isEmpty()) w.explicitHeadroom = headroomOpt.toDouble();
+        bool replaced = false;
+        for (router::QuotaWindow &cur : wins) {
+            if ((!w.profileId.isEmpty() && cur.profileId == w.profileId)
+                || (w.profileId.isEmpty() && cur.profileId.isEmpty() && cur.provider == w.provider)) {
+                cur = w;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            wins.append(w);
+        QString sErr;
+        if (!router::QuotaFeed::saveToFile(qp, wins, &sErr)) { err() << sErr << "\n"; return 1; }
+        const QString label = !w.profileId.isEmpty() ? w.profileId : w.provider;
+        out() << i18n::tr("router.quota_updated", { label, QString::number(w.effectiveHeadroom() * 100.0, 'f', 0) }) << "\n";
+        return 0;
+    }
+
+    if (sub == QLatin1String("init")) {
+        const bool doProbe = takeFlag(args, QStringLiteral("--probe"));
+        const QString outCfg = takeOpt(args, QStringLiteral("--out"));
+        if (doProbe) {
+            QStringList probeArgs{ QStringLiteral("probe-efforts") };
+            runCatalogCommand(probeArgs);
+        }
+        const auto defCfg = orchestrator::defaultOrchestratorConfig(QDir::currentPath(), QStringLiteral("Descreva a meta aqui"));
+        QJsonObject root;
+        root.insert(QStringLiteral("name"), defCfg.name);
+        root.insert(QStringLiteral("project"), defCfg.projectPath);
+        root.insert(QStringLiteral("goal"), defCfg.goal);
+        root.insert(QStringLiteral("auto"), QJsonObject{ { QStringLiteral("enabled"), true },
+                                                        { QStringLiteral("profile"), QStringLiteral("value") },
+                                                        { QStringLiteral("consider_effort"), true } });
+        QJsonObject agentsObj;
+        for (const auto &pe : defCfg.profiles) {
+            agentsObj.insert(pe.profile.id, QJsonObject{
+                { QStringLiteral("agent"), pe.profile.agent },
+                { QStringLiteral("command"), pe.profile.command },
+                { QStringLiteral("args"), QJsonArray::fromStringList(pe.profile.args) },
+                { QStringLiteral("model"), pe.profile.model }
+            });
+        }
+        root.insert(QStringLiteral("agents"), agentsObj);
+        const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if (!outCfg.isEmpty()) {
+            QFile f(outCfg);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { err() << f.errorString() << "\n"; return 1; }
+            f.write(bytes);
+        } else {
+            out() << QString::fromUtf8(bytes);
+        }
+        return 0;
+    }
+
     if (sub == QLatin1String("calibrate")) {
         if (args.isEmpty()) { err() << i18n::tr("cli.usage_hint") << "\n"; return 1; }
         const QString journalPath = args.first();
@@ -550,7 +755,7 @@ int runAutoCommand(QStringList args)
                 const QString rl = taskRole.value(stream);
                 const QString ef = taskEffort.value(stream);
                 writer.execWriteSync([&](store::Database &db, QString *e) {
-                    return store::ModelTelemetryStore::recordOutcome(db, prof, ag, mod, rl, ok, true, ok, 0, 0, 0, e, ef);
+                    return store::ModelTelemetryStore::recordEffortOutcome(db, prof, ag, mod, rl, ef, ok, true, ok, 0, 0, 0, e);
                 });
                 ++outcomes;
             }
@@ -594,6 +799,7 @@ int runAutoCommand(QStringList args)
         router.scoringEngine().setBillingOverride(bit.key(), bit.value());
     router.scoringEngine().setCatalog(loadEffectiveCatalog(catalogOpt.isEmpty() ? cfg->autoCatalogPath : catalogOpt));
     hydrateLocalTelemetry(router.scoringEngine());
+    hydrateQuotas(router);
 
     if (sub == QLatin1String("recommend")) {
         const QString role = roleOpt.isEmpty() ? QStringLiteral("implement") : roleOpt;

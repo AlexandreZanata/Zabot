@@ -148,6 +148,46 @@ constexpr Entry kCatalog[] = {
       "Calibration complete from %1: %2 decision(s) and %3 task outcome(s) recorded." },
     { "router.savings_summary", "Decisões: %1 | Escalonamentos: %2 | Economia média estimada: %3%.",
       "Decisions: %1 | Escalations: %2 | Avg estimated savings: %3%." },
+    { "router.quota_updated", "Cota atualizada para %1: folga=%2%.",
+      "Quota updated for %1: headroom=%2%." },
+
+    // Hub mediation (ADR-0020)
+    { "hub.scope_denied", "Ferramenta \"%1\" não permitida para o papel \"%2\".",
+      "Tool \"%1\" is not allowed for role \"%2\"." },
+    { "hub.policy_denied", "Chamada da ferramenta \"%1\" negada pela política.",
+      "Call to tool \"%1\" denied by policy." },
+
+    // Catalog sync, signing & drift alerts (ADR-0020)
+    { "catalog.cache_fresh", "Cache do catálogo ainda válido (%1); pulando download.",
+      "Catalog cache is still fresh (%1); skipping download." },
+    { "catalog.missing_alert", "Alerta: modelo(s) ausente(s) no CLI local: %1.",
+      "Alert: model(s) missing from local CLI: %1." },
+    { "catalog.signed_ok", "Catálogo assinado com Ed25519: %1.",
+      "Catalog signed with Ed25519: %1." },
+    { "catalog.verify_ok", "Assinatura Ed25519 do catálogo válida: %1.",
+      "Catalog Ed25519 signature valid: %1." },
+    { "catalog.verify_fail", "FALHA na verificação da assinatura do catálogo: %1.",
+      "Catalog signature verification FAILED: %1." },
+    { "catalog.crypto_unavail", "Biblioteca OpenSSL libcrypto não disponível neste build.",
+      "OpenSSL libcrypto library is not available in this build." },
+    { "catalog.key_generated", "Par de chaves Ed25519 gerado em %1 e %2.",
+      "Ed25519 keypair generated at %1 and %2." },
+
+    // SCM (ADR-0020)
+    { "scm.gh_missing", "CLI `gh` não encontrado no PATH.",
+      "`gh` CLI not found on PATH." },
+    { "scm.policy_blocked", "Operação SCM \"%1\" bloqueada pela política: %2.",
+      "SCM operation \"%1\" blocked by policy: %2." },
+    { "scm.failed", "Falha no comando SCM (%1): %2.",
+      "SCM command failed (%1): %2." },
+
+    // SSH remote daemon tunnel (ADR-0020)
+    { "ssh.missing", "Binário `ssh` não encontrado no PATH.",
+      "`ssh` binary not found on PATH." },
+    { "ssh.tunnel_failed", "Falha no túnel SSH para %1: %2.",
+      "SSH tunnel to %1 failed: %2." },
+    { "ssh.tunnel_ready", "Túnel SSH ativo: %1 -> %2.",
+      "SSH tunnel active: %1 -> %2." },
 };
 
 std::atomic<int> g_lang{ -1 };

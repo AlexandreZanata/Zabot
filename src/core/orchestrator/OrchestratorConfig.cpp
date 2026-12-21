@@ -217,6 +217,13 @@ std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QS
             cfg.sandbox.writable << goals::sandbox::expandHome(w.toString());
         for (const QJsonValue &r : sb.value("readable").toArray())
             cfg.sandbox.readable << goals::sandbox::expandHome(r.toString());
+        for (const QJsonValue &h : sb.value("allow_hosts").toArray())
+            cfg.sandbox.allowHosts << h.toString().trimmed();
+        cfg.sandbox.failClosedNetwork = sb.value("fail_closed_network").toBool(false);
+        cfg.sandbox.useSystemdScope = sb.value("use_systemd_scope").toBool(true);
+        cfg.sandbox.memoryMax = sb.value("memory_max").toString();
+        cfg.sandbox.cpuWeight = qMax(0, sb.value("cpu_weight").toInt(0));
+        cfg.sandbox.tasksMax = qMax(0, sb.value("tasks_max").toInt(0));
     }
 
     if (!errs->isEmpty())

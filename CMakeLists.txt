@@ -18,6 +18,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
+pkg_check_modules(LIBCRYPTO IMPORTED_TARGET libcrypto)
 qt_standard_project_setup(REQUIRES 6.5)
 
 # Continuous-goal engine (ADR-0010): QtCore only, no UI.
@@ -64,10 +65,14 @@ qt_add_library(zabotorch STATIC
     src/core/pool/AgentPool.cpp
     src/core/router/AgentRouter.h
     src/core/router/AgentRouter.cpp
+    src/core/router/CatalogSync.h
+    src/core/router/CatalogSync.cpp
     src/core/router/ModelCatalog.h
     src/core/router/ModelCatalog.cpp
     src/core/router/ModelScoringEngine.h
     src/core/router/ModelScoringEngine.cpp
+    src/core/router/QuotaFeed.h
+    src/core/router/QuotaFeed.cpp
     src/core/workspace/WorkspaceManager.h
     src/core/workspace/WorkspaceManager.cpp
 )
@@ -104,18 +109,30 @@ qt_add_library(zabotcore STATIC
     src/core/sandbox/SystemdScope.cpp
     src/core/acp/AcpTerminalHost.h
     src/core/acp/AcpTerminalHost.cpp
+    src/core/router/CatalogSignature.h
+    src/core/router/CatalogSignature.cpp
+    src/core/scm/ScmProvider.h
+    src/core/scm/ScmProvider.cpp
     src/client/ClientStore.h
     src/client/ClientStore.cpp
     src/client/RemoteCore.h
     src/client/RemoteCore.cpp
+    src/client/SshTunnel.h
+    src/client/SshTunnel.cpp
     src/daemon/RpcServer.h
     src/daemon/RpcServer.cpp
+    src/ui/viewmodels/EnterpriseProxies.h
+    src/ui/viewmodels/EnterpriseProxies.cpp
 )
 target_include_directories(zabotcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotcore PUBLIC zabotgoals zabotorch Qt6::Core PkgConfig::SQLITE3)
 if(SYSTEMD_FOUND)
     target_compile_definitions(zabotcore PUBLIC ZABOT_HAVE_SYSTEMD=1)
     target_link_libraries(zabotcore PUBLIC PkgConfig::SYSTEMD)
+endif()
+if(LIBCRYPTO_FOUND)
+    target_compile_definitions(zabotcore PUBLIC ZABOT_HAVE_LIBCRYPTO=1)
+    target_link_libraries(zabotcore PUBLIC PkgConfig::LIBCRYPTO)
 endif()
 
 add_executable(zabot-sandbox src/tools/zabot-sandbox/main.cpp)
@@ -157,9 +174,11 @@ if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/policy/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/sandbox/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/acp/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/scm/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/InProcessCore.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/client/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewmodels/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*/*.cpp)
     set_source_files_properties(${ZABOT_STRICT_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror")

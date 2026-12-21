@@ -18,8 +18,11 @@ struct SandboxPolicy {
     QStringList readable;   // mounted read-only (missing ones are ignored)
     QStringList masked;     // covered by an empty tmpfs (e.g. host daemon sockets)
     QString cwd;
-    // Optional kernel-hardening wrapper (zabot-sandbox), HTTP CONNECT proxy, and cgroup limits (ADR-0003).
+    // Optional kernel-hardening wrapper (zabot-sandbox), HTTP CONNECT proxy, and cgroup limits (ADR-0003, ADR-0020).
+    bool useZabotSandbox = true;    // auto-discover sibling/PATH zabot-sandbox when enabled
     QString zabotSandboxBin;
+    bool failClosedNetwork = false; // when true and no slirp4netns/pasta relay exists, enforce --unshare-net
+    QStringList allowHosts;
     QString proxyUrl;
     QString memoryMax;
     int cpuWeight = 0;
@@ -33,6 +36,12 @@ namespace sandbox {
 // Path of bwrap, or empty if it is not installed.
 QString bwrapPath();
 bool available();
+// Path of zabot-sandbox (sibling binary dir first, then PATH), or empty if absent.
+QString zabotSandboxPath();
+// True when a userspace netns relay (slirp4netns or pasta) is installed on PATH.
+bool netnsRelayAvailable();
+// True when `systemd-run --user --scope` works on this host (cached probe).
+bool systemdScopeAvailable();
 
 // State directories (relative to home) that each native agent needs to authenticate and
 // store sessions. Writable = credentials and sessions; readable = config and binaries.
