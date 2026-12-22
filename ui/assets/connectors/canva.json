@@ -44,6 +44,6 @@
   "notes": [
     "O servidor é o do próprio Canva (mcp.canva.com): nada é instalado no seu computador.",
     "Alguns recursos (modelos com preenchimento automático, kits de marca) dependem do seu plano do Canva.",
-    "Os tokens do login ficam no chaveiro do sistema e nunca são mostrados aos agentes nem gravados em arquivo."
+    "Os tokens do login ficam num arquivo do zabot que só a sua conta neste computador lê; o zabot não os passa aos agentes."
   ]
 }

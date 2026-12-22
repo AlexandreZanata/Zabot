@@ -10,6 +10,12 @@
 #include <QVariantMap>
 #include <functional>
 
+#include "policy/ConnectorGate.h"
+
+namespace zabot::hub {
+class HubServer;
+}
+
 namespace zabot {
 
 class MarkdownSupport;
@@ -251,6 +257,20 @@ private:
     void flushDeliveries(const QString &key);
     void updateRelayRow(const QString &topicId, const QString &relayId, const QString &state);
     QString resolveTeammate(const QString &token, const QString &selfId) const;
+    // Connector gate (ADR-0021): every connector call of an agent passes here, and what changes something in the
+    // app waits for the owner's answer to a card. No agent receives a connector server or its credentials.
+    void callConnectorTool(const QString &key, const QString &botId, const QString &serverName, const QString &toolName,
+                           const QJsonObject &arguments, const std::function<void(bool, const QString &)> &done);
+    policy::ConnectorDecision gateFor(const QString &botId, const QString &connectorId, const QString &toolName) const;
+    QVariantMap connectorServer(const QString &botId, const QString &serverName) const;
+    void runConnectorTool(const QVariantMap &server, const QString &toolName, const QJsonObject &arguments, bool write,
+                          const std::function<void(bool, const QString &)> &done);
+    void resolveConnectorCall(const QString &id, bool approved);
+    void releaseConnectorCalls(const QString &key, bool drop);
+    bool hasPendingCard(const QString &key) const;
+    void refreshCardState(const QString &key);
+    // `hub` with only find_tools/call_tool, for agents without MCP-over-ACP.
+    QJsonArray connectorHubServers(const QString &key, const QJsonObject &agentCaps);
     void mcpListTools(const QVariantMap &server, const std::function<void(bool, const QJsonArray &, const QString &)> &done);
     void mcpCallTool(const QVariantMap &server, const QString &tool, const QJsonObject &arguments,
                      const std::function<void(bool, const QString &)> &done);
@@ -299,6 +319,19 @@ private:
         QString key;
     };
     QHash<QString, PendingPermission> m_permissions;
+    struct PendingConnectorCall {
+        QString key;
+        QString botId;
+        QString topicId;
+        QString serverName;
+        QString toolName;
+        QJsonObject arguments;
+        QString title;
+        bool expired = false;
+        std::function<void(bool, const QString &)> done; // empty once the agent stopped waiting
+    };
+    QHash<QString, PendingConnectorCall> m_connectorCalls;
+    hub::HubServer *m_connectorHub = nullptr;
     MessagesModel *m_messages = nullptr;
     QString m_botId;
     QString m_topicId;

@@ -4,6 +4,8 @@
 #include "Features.h"
 #include "AcpClient.h"
 #include "goals/GoalControl.h"
+#include "hub/HubServer.h"
+#include "i18n/Translator.h"
 #include "Util.h"
 
 #include <QDateTime>
@@ -36,6 +38,7 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <utility>
 
 namespace zabot {
 
@@ -1432,6 +1435,7 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
     const bool needClient = !s->client || !s->client->isRunning();
     if (needClient) {
         if (s->client) {
+            releaseConnectorCalls(key, true);
             s->client->disconnect(this);
             if (s->client->isPromptActive())
                 s->client->cancel();
@@ -1495,9 +1499,9 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
         if (approvalsMode.isEmpty()) approvalsMode = QStringLiteral("ask");
         if (approvalsMode == QLatin1String("auto") || approvalsMode == QLatin1String("allow"))
             mode = QStringLiteral("auto");
-        QJsonArray mcpServers;
-        if (m_connectors)
-            mcpServers = QJsonArray::fromVariantList(m_connectors->mcpServersFor(botId));
+        // Agents never receive a connector server or its credentials: they reach the apps through the hub's
+        // find_tools/call_tool, where the connector gate decides (ADR-0009, ADR-0021).
+        const QVariantList connectedApps = m_connectors ? m_connectors->mcpServersFor(botId) : QVariantList();
         QString systemPrompt;
         {
             QString bname = bot.value("name").toString(); if (bname.isEmpty()) bname = botId;
@@ -1521,10 +1525,8 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
             }
             systemPrompt += QStringLiteral("- Rotinas: %1\n").arg(routineNames.isEmpty() ? QStringLiteral("nenhuma") : routineNames.join(", "));
             QStringList connNames;
-            for (const QJsonValue &cv : mcpServers) {
-                const QString cid = cv.toObject().value("name").toString();
-                connNames << (m_connectors ? m_connectors->nameOf(cid) : cid);
-            }
+            for (const QVariant &cv : connectedApps)
+                connNames << m_connectors->nameOf(cv.toMap().value("name").toString());
             systemPrompt += QStringLiteral("- Conectores: %1\n").arg(connNames.isEmpty() ? QStringLiteral("nenhum") : connNames.join(", "));
             QStringList skillNames;
             for (const QVariant &sv : bot.value("skills").toList())
@@ -1560,13 +1562,17 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
                 }
                 handleHubTool(key, botId, name, args, done);
             });
+        } else if (!connectedApps.isEmpty()) {
+            client->setMcpServerFactory([this, key](const QJsonObject &agentCaps) {
+                return connectorHubServers(key, agentCaps);
+            });
         }
         QString resumeId;
         const QJsonObject savedSession = m_local.value("sessions").toObject().value(topicId).toObject();
         if (savedSession.value("agent").toString() == agent)
             resumeId = savedSession.value("sessionId").toString();
         client->connectSession(cwd, bot.value("model").toString(), bot.value("effort").toString(), mode,
-                               mcpServers, systemPrompt, resumeId);
+                               QJsonArray(), systemPrompt, resumeId);
         client->start(program, launch.value("args").toStringList(), cwd, env, logPath);
     }
 
@@ -1584,10 +1590,7 @@ void ChatViewModel::startAgentTurn(const QString &text, const QVariantList &ment
     s->turnStarted = double(nowMs());
     s->failure.clear();
     s->currentTool.clear();
-    bool pendingHere = false;
-    for (const PendingPermission &pp : m_permissions)
-        if (pp.key == key) { pendingHere = true; break; }
-    s->cardOpen = pendingHere;
+    s->cardOpen = hasPendingCard(key);
 
     QJsonArray blocks;
     QJsonObject tb;
@@ -1987,6 +1990,7 @@ void ChatViewModel::compactNow()
     if (s && (s->busy || s->promptActive))
         return;
     if (s && s->client) {
+        releaseConnectorCalls(s->botId + "|" + s->topicId, true);
         s->client->disconnect(this);
         s->client->stopProcess();
         s->client->deleteLater();
@@ -2166,6 +2170,10 @@ void ChatViewModel::onSessionPermission(const QString &key, qint64 requestId, co
 void ChatViewModel::onApprovalApproved(const QString &id, const QString &scope)
 {
     Q_UNUSED(scope);
+    if (m_connectorCalls.contains(id)) {
+        resolveConnectorCall(id, true);
+        return;
+    }
     if (!m_permissions.contains(id))
         return;
     const PendingPermission p = m_permissions.take(id);
@@ -2190,25 +2198,15 @@ void ChatViewModel::onApprovalApproved(const QString &id, const QString &scope)
         optionId = p.options.first().toMap().value("optionId").toString();
     if (p.client)
         p.client->replyPermission(p.requestId, optionId, false);
-    ChatSession *s = m_sessions.value(p.key);
-    if (s) {
-        bool pendingHere = false;
-        for (const PendingPermission &pp : m_permissions)
-            if (pp.key == p.key) { pendingHere = true; break; }
-        s->cardOpen = pendingHere;
-        if (!pendingHere && s->promptActive) {
-            s->activity = QStringLiteral("in_turn");
-            s->activityText = QStringLiteral("Pensando no assunto…");
-        }
-        if (p.key == m_botId + "|" + m_topicId) {
-            syncFromSession();
-            emit statusChanged();
-        }
-    }
+    refreshCardState(p.key);
 }
 
 void ChatViewModel::onApprovalDenied(const QString &id)
 {
+    if (m_connectorCalls.contains(id)) {
+        resolveConnectorCall(id, false);
+        return;
+    }
     if (!m_permissions.contains(id))
         return;
     const PendingPermission p = m_permissions.take(id);
@@ -2235,29 +2233,258 @@ void ChatViewModel::onApprovalDenied(const QString &id)
         else
             p.client->replyPermission(p.requestId, optionId, false);
     }
-    ChatSession *s = m_sessions.value(p.key);
-    if (s) {
-        bool pendingHere = false;
-        for (const PendingPermission &pp : m_permissions)
-            if (pp.key == p.key) { pendingHere = true; break; }
-        s->cardOpen = pendingHere;
-        if (!pendingHere && s->promptActive) {
-            s->activity = QStringLiteral("in_turn");
-            s->activityText = QStringLiteral("Pensando no assunto…");
-        }
-        if (p.key == m_botId + "|" + m_topicId) {
-            syncFromSession();
-            emit statusChanged();
+    refreshCardState(p.key);
+}
+
+// ===========================================================================
+// Connector gate (ADR-0021, INV-08)
+// ===========================================================================
+
+bool ChatViewModel::hasPendingCard(const QString &key) const
+{
+    for (const PendingPermission &pp : m_permissions)
+        if (pp.key == key)
+            return true;
+    for (const PendingConnectorCall &pc : m_connectorCalls)
+        if (pc.key == key)
+            return true;
+    return false;
+}
+
+void ChatViewModel::refreshCardState(const QString &key)
+{
+    ChatSession *s = m_sessions.value(key);
+    if (!s)
+        return;
+    s->cardOpen = hasPendingCard(key);
+    if (!s->cardOpen && s->promptActive) {
+        s->activity = QStringLiteral("in_turn");
+        s->activityText = QStringLiteral("Pensando no assunto…");
+    }
+    if (key == m_botId + "|" + m_topicId) {
+        syncFromSession();
+        emit statusChanged();
+    }
+}
+
+QVariantMap ChatViewModel::connectorServer(const QString &botId, const QString &serverName) const
+{
+    if (m_connectors) {
+        for (const QVariant &sv : m_connectors->mcpServersFor(botId)) {
+            const QVariantMap sm = sv.toMap();
+            if (sm.value("name").toString().compare(serverName, Qt::CaseInsensitive) == 0)
+                return sm;
         }
     }
+    return {};
+}
+
+policy::ConnectorDecision ChatViewModel::gateFor(const QString &botId, const QString &connectorId,
+                                                 const QString &toolName) const
+{
+    if (!m_connectors)
+        return {};
+    const QVariantMap bot = m_bots ? m_bots->bot(botId) : QVariantMap();
+    return policy::ConnectorGate::evaluate(m_connectors->manifest(connectorId), m_connectors->accessOf(connectorId),
+                                           bot.value("approvalsMode").toString(), toolName);
+}
+
+void ChatViewModel::runConnectorTool(const QVariantMap &server, const QString &toolName, const QJsonObject &arguments,
+                                     bool write, const std::function<void(bool, const QString &)> &done)
+{
+    mcpCallTool(server, toolName, arguments, [write, done](bool ok, const QString &text) {
+        // A timeout does not say whether the app received the request: warn before the agent repeats it.
+        done(ok, ok || !write ? text : i18n::tr("gate.maybe_done", { text }));
+    });
+}
+
+void ChatViewModel::callConnectorTool(const QString &key, const QString &botId, const QString &serverName,
+                                      const QString &toolName, const QJsonObject &arguments,
+                                      const std::function<void(bool, const QString &)> &done)
+{
+    const QVariantMap server = connectorServer(botId, serverName);
+    if (server.isEmpty()) {
+        done(false, QStringLiteral("O servidor %1 não está conectado para este agente.").arg(serverName));
+        return;
+    }
+    const QString connectorId = server.value("name").toString();
+    const policy::ConnectorDecision gate = gateFor(botId, connectorId, toolName);
+    qInfo() << "[gate] connector=" << connectorId << "tool=" << toolName << "action=" << int(gate.action)
+            << "always=" << gate.always << "write=" << gate.write;
+    if (gate.action == policy::ConnectorAction::Deny) {
+        done(false, gate.reason);
+        return;
+    }
+    if (gate.action == policy::ConnectorAction::Allow) {
+        runConnectorTool(server, toolName, arguments, gate.write, done);
+        return;
+    }
+    if (!m_approvals) {
+        done(false, i18n::tr("gate.no_owner", { gate.title }));
+        return;
+    }
+    for (const PendingConnectorCall &pc : m_connectorCalls) {
+        if (pc.key == key && pc.serverName == connectorId && pc.toolName == toolName && pc.arguments == arguments) {
+            done(true, i18n::tr("gate.duplicate", { gate.title }));
+            return;
+        }
+    }
+
+    const QString id = "appr_" + QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
+    PendingConnectorCall call;
+    call.key = key;
+    call.botId = botId;
+    call.topicId = key.mid(key.indexOf(QLatin1Char('|')) + 1);
+    call.serverName = connectorId;
+    call.toolName = toolName;
+    call.arguments = arguments;
+    call.title = gate.title;
+    call.done = done;
+    m_connectorCalls.insert(id, call);
+
+    QString topicTitle;
+    for (const QVariantMap &t : m_allTopics) {
+        if (t.value("id").toString() == call.topicId) {
+            topicTitle = t.value("title").toString();
+            break;
+        }
+    }
+    const QString qualified = policy::ConnectorGate::visibleText(connectorId + QStringLiteral("__") + toolName);
+    QVariantMap approval;
+    approval.insert("id", id);
+    approval.insert("approvalId", id);
+    approval.insert("bot", botId);
+    approval.insert("topic", call.topicId);
+    approval.insert("topicTitle", topicTitle);
+    approval.insert("title", QStringLiteral("%1: %2").arg(m_connectors->nameOf(connectorId), gate.title));
+    approval.insert("target", policy::ConnectorGate::describeArguments(arguments));
+    approval.insert("detail", !gate.known ? i18n::tr("gate.detail_unknown", { qualified })
+                              : gate.always ? i18n::tr("gate.detail_always", { qualified })
+                                            : i18n::tr("gate.detail_ask", { qualified }));
+    approval.insert("irreversible", gate.always && gate.write);
+    approval.insert("scopes", QVariantList());
+
+    // Agents give up on a tool after about a minute. Answer before that, so that a late approval runs once and its
+    // result arrives as a new message instead of the agent calling again.
+    bool okMs = false;
+    const int testMs = qEnvironmentVariableIntValue("ZABOT_TEST_CONNECTOR_WAIT_MS", &okMs);
+    QTimer::singleShot(okMs && testMs > 0 ? testMs : 45000, this, [this, id]() {
+        const auto it = m_connectorCalls.find(id);
+        if (it == m_connectorCalls.end() || !it->done)
+            return;
+        const auto waiting = std::exchange(it->done, nullptr);
+        waiting(true, i18n::tr("gate.waiting", { it->title }));
+    });
+    const QVariantMap bot = m_bots ? m_bots->bot(botId) : QVariantMap();
+    const qint64 ttlMs = qint64(qBound(1, bot.value("approvalsTtl", 1440).toInt(), 30000)) * 60000;
+    QTimer::singleShot(int(ttlMs), Qt::CoarseTimer, this, [this, id]() {
+        const auto it = m_connectorCalls.find(id);
+        if (it == m_connectorCalls.end())
+            return;
+        it->expired = true;
+        m_approvals->deny(id);
+    });
+
+    m_approvals->addPending(approval);
+    if (ChatSession *s = m_sessions.value(key)) {
+        s->cardOpen = true;
+        s->activity = QStringLiteral("awaiting_approval");
+        s->activityText = QStringLiteral("Aguardando sua aprovação");
+    }
+    if (key == m_botId + "|" + m_topicId) {
+        syncFromSession();
+        emit statusChanged();
+    }
+}
+
+void ChatViewModel::resolveConnectorCall(const QString &id, bool approved)
+{
+    const PendingConnectorCall call = m_connectorCalls.take(id);
+    const auto answer = [this, call](bool ok, const QString &text) {
+        if (call.done)
+            call.done(ok, text);
+        else
+            deliverToOrigin(call.botId, call.topicId,
+                            i18n::tr("gate.delivery", { call.serverName + QStringLiteral("__") + call.toolName, text }));
+    };
+    refreshCardState(call.key);
+    if (!approved) {
+        answer(false, i18n::tr(call.expired ? "gate.expired" : "gate.refused", { call.title }));
+        return;
+    }
+    // The owner may have disconnected the app or changed its access while the card was open.
+    const QVariantMap server = connectorServer(call.botId, call.serverName);
+    const policy::ConnectorDecision gate = gateFor(call.botId, call.serverName, call.toolName);
+    if (server.isEmpty() || gate.action == policy::ConnectorAction::Deny) {
+        answer(false, server.isEmpty() ? QStringLiteral("O servidor %1 não está conectado para este agente.").arg(call.serverName)
+                                       : gate.reason);
+        return;
+    }
+    runConnectorTool(server, call.toolName, call.arguments, gate.write, answer);
+}
+
+// The turn ended. drop: the owner stopped it or it failed, so what the agent was waiting for is withdrawn. Otherwise
+// the card stays and the result arrives as a new message.
+void ChatViewModel::releaseConnectorCalls(const QString &key, bool drop)
+{
+    const QStringList ids = m_connectorCalls.keys();
+    for (const QString &id : ids) {
+        const auto it = m_connectorCalls.find(id);
+        if (it == m_connectorCalls.end() || it->key != key || !it->done)
+            continue;
+        const auto waiting = std::exchange(it->done, nullptr);
+        const QString title = it->title;
+        if (drop) {
+            m_connectorCalls.erase(it);
+            m_approvals->deny(id); // removes the card; the call is no longer in the map
+        }
+        waiting(!drop, i18n::tr(drop ? "gate.refused" : "gate.waiting", { title }));
+    }
+}
+
+QJsonArray ChatViewModel::connectorHubServers(const QString &key, const QJsonObject &agentCaps)
+{
+    if (!m_connectorHub) {
+        auto *hub = new hub::HubServer(this);
+        const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        const QString socket = QStringLiteral("%1/app-hub-%2.sock")
+                .arg(runtime.isEmpty() ? dataDir() + QStringLiteral("/run") : runtime + QStringLiteral("/zabot-orq"))
+                .arg(QCoreApplication::applicationPid());
+        QString error;
+        if (!hub->start(socket, true, &error) && !hub->start(QString(), true, &error)) {
+            qWarning() << "[gate] connector hub unavailable:" << error;
+            delete hub;
+            return {};
+        }
+        hub->setHandler([this](const hub::Principal &p, const QString &name, const QJsonObject &args, hub::ToolReply reply) {
+            const QString bot = p.taskId.left(p.taskId.indexOf(QLatin1Char('|')));
+            handleHubTool(p.taskId, bot, name, args, [reply](bool ok, const QString &text) { reply(ok, text, {}); });
+        });
+        m_connectorHub = hub;
+    }
+    // One principal per conversation: a new session replaces the token of the previous one.
+    const hub::Principal principal = m_connectorHub->createPrincipal(QStringLiteral("connectors:") + key, key,
+                                                                     QStringLiteral("chat"), 0, { QStringLiteral("connectors") });
+    QJsonObject caps = agentCaps;
+    QJsonObject mcpCaps = caps.value("mcpCapabilities").toObject();
+    mcpCaps.remove("acp"); // this session has no MCP-over-ACP server attached
+    caps.insert("mcpCapabilities", mcpCaps);
+    QString ctl = QCoreApplication::applicationDirPath() + QStringLiteral("/zabotctl");
+    if (!QFileInfo(ctl).isExecutable())
+        ctl = QStandardPaths::findExecutable(QStringLiteral("zabotctl"));
+    if (ctl.isEmpty() && !mcpCaps.value("http").toBool(false)) {
+        qWarning() << "[gate] zabotctl not found: this agent has no access to the connected apps";
+        return {};
+    }
+    return m_connectorHub->mcpServersForAgent(principal, caps, ctl);
 }
 
 void ChatViewModel::finalizeSessionTurn(const QString &key, const QString &stopReason, const QString &failureMessage)
 {
-    Q_UNUSED(stopReason);
     ChatSession *s = m_sessions.value(key);
     if (!s)
         return;
+    releaseConnectorCalls(key, stopReason == QLatin1String("cancelled") || !failureMessage.isEmpty());
     s->promptActive = false;
     s->busy = false;
     s->turnStarted = 0;
@@ -2295,10 +2522,7 @@ void ChatViewModel::finalizeSessionTurn(const QString &key, const QString &stopR
             }
         }
     }
-    bool pendingHere = false;
-    for (const PendingPermission &pp : m_permissions)
-        if (pp.key == key) { pendingHere = true; break; }
-    s->cardOpen = pendingHere;
+    s->cardOpen = hasPendingCard(key);
     if (failureMessage.isEmpty())
         flushDeliveries(key);
     if (key == m_botId + "|" + m_topicId) {
@@ -2441,7 +2665,7 @@ void ChatViewModel::flushDeliveries(const QString &key)
     s->turnStarted = double(nowMs());
     s->failure.clear();
     s->currentTool.clear();
-    s->cardOpen = false;
+    s->cardOpen = hasPendingCard(key);
     QJsonArray blocks;
     QJsonObject tb;
     tb.insert("type", "text");
@@ -3115,7 +3339,7 @@ void ChatViewModel::handleHubTool(const QString &key, const QString &botId, cons
         }
         auto found = std::make_shared<QStringList>();
         auto step = std::make_shared<std::function<void(int)>>();
-        *step = [this, matched, query, done, found, step](int idx) {
+        *step = [this, botId, matched, query, done, found, step](int idx) {
             if (idx >= matched.size()) {
                 if (found->isEmpty())
                     done(true, QStringLiteral("Nenhuma ferramenta encontrada para \"%1\" nos apps conectados.").arg(query));
@@ -3125,7 +3349,7 @@ void ChatViewModel::handleHubTool(const QString &key, const QString &botId, cons
             }
             const QVariantMap server = matched.at(idx).toMap();
             const QString serverName = server.value("name").toString();
-            mcpListTools(server, [this, matched, serverName, query, step, idx, found](bool ok, const QJsonArray &tools, const QString &) {
+            mcpListTools(server, [this, botId, matched, serverName, query, step, idx, found](bool ok, const QJsonArray &tools, const QString &) {
                 if (ok) {
                     const QString q = query.toLower();
                     QStringList tokens = q.split(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}]+")), Qt::SkipEmptyParts);
@@ -3174,7 +3398,10 @@ void ChatViewModel::handleHubTool(const QString &key, const QString &botId, cons
                             desc = desc.left(nl);
                         if (desc.size() > 200)
                             desc = desc.left(200) + QStringLiteral("…");
-                        *found << QStringLiteral("- %1__%2: %3 (schema: %4)").arg(serverName, tName, desc, schemaText);
+                        const policy::ConnectorDecision gate = gateFor(botId, serverName, tName);
+                        const QString tag = gate.action == policy::ConnectorAction::Ask ? i18n::tr("gate.tag_asks")
+                                : gate.action == policy::ConnectorAction::Deny ? i18n::tr("gate.tag_denied") : QString();
+                        *found << QStringLiteral("- %1__%2: %3%5 (schema: %4)").arg(serverName, tName, desc, schemaText, tag);
                         if (found->size() >= 30)
                             break;
                     }
@@ -3199,22 +3426,7 @@ void ChatViewModel::handleHubTool(const QString &key, const QString &botId, cons
         }
         const QString serverName = fullName.left(us);
         const QString toolName = fullName.mid(us + 2);
-        QVariantMap server;
-        if (m_connectors) {
-            for (const QVariant &sv : m_connectors->mcpServersFor(botId)) {
-                const QVariantMap sm = sv.toMap();
-                if (sm.value("name").toString().compare(serverName, Qt::CaseInsensitive) == 0) {
-                    server = sm;
-                    break;
-                }
-            }
-        }
-        if (server.isEmpty()) {
-            done(false, QStringLiteral("O servidor %1 não está conectado para este agente.").arg(serverName));
-            return;
-        }
-        QJsonObject arguments = args.value("arguments").isObject() ? args.value("arguments").toObject() : QJsonObject();
-        mcpCallTool(server, toolName, arguments, done);
+        callConnectorTool(key, botId, serverName, toolName, args.value("arguments").toObject(), done);
         return;
     }
 

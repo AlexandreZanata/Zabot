@@ -4,7 +4,7 @@
   "version": 1,
   "name": "X (Twitter)",
   "tagline": "Publicar e pesquisar posts",
-  "description": "Seus agentes pesquisam posts no X e, com a sua confirmação a cada vez, publicam posts e respostas na sua conta (com até 4 imagens). O acesso é o de um app que você cria no portal de desenvolvedores do X; as chaves ficam no chaveiro do sistema.",
+  "description": "Seus agentes pesquisam posts no X e, com a sua confirmação a cada vez, publicam posts e respostas na sua conta (com até 4 imagens). O acesso é o de um app que você cria no portal de desenvolvedores do X; as chaves ficam num arquivo do zabot que só a sua conta neste computador lê.",
   "icon": "x",
   "category": "Comunicação",
   "publisher": "Comunidade (twitter-mcp)",
@@ -44,8 +44,8 @@
     "Escreva um post anunciando a versão nova e me mostre antes de publicar."
   ],
   "notes": [
-    "A pesquisa exige um plano pago da API do X (Basic ou acima); no plano gratuito, só publicar funciona.",
+    "A API do X é paga por uso: publicar e pesquisar gastam os créditos do seu app. Veja os preços no portal de desenvolvedores.",
     "Cada publicação pede a sua confirmação, sempre.",
-    "O X não tem servidor MCP oficial com login pelo navegador: o zabot roda o twitter-mcp (npm, comunidade) com o Node.js."
+    "O zabot usa o twitter-mcp (npm, feito pela comunidade) com o Node.js, e não o servidor MCP do próprio X."
   ]
 }

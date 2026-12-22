@@ -75,7 +75,7 @@
   ],
   "notes": [
     "O servidor é o do próprio GitHub (api.githubcopilot.com): nada é instalado no seu computador.",
-    "O token fica no chaveiro do sistema e vai só no cabeçalho de cada requisição ao GitHub; os agentes nunca o veem.",
+    "O token fica num arquivo do zabot que só a sua conta neste computador lê e vai só no cabeçalho de cada requisição ao GitHub; o zabot não o passa aos agentes.",
     "Com o GitHub CLI (gh), o zabot usa o mesmo login do gh, com os acessos da sua conta; se você sair do gh (gh auth logout), conecte de novo.",
     "Com acesso só de leitura, o zabot usa o endereço só de leitura do GitHub: a garantia é também do serviço.",
     "Merge e criar repositório pedem confirmação toda vez; apagar fica bloqueado.",

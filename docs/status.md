@@ -417,3 +417,13 @@
   - Live `calibration_suite.py` verification (`opencode/muse-ember-1.1-free`, `bwrap` + `zabot-sandbox` + `systemd-run --user --scope` + `PolicyEngine` + direct `StoreWriter`): `tier1_easy_bug@low` PASS (27.86 s), `tier1_easy_bug@high` PASS (23.9 s), `tier2_algo_concurrency@high` PASS (44.03 s).
 - **Automated verification:** 9/9 `ctest` suites passed (50.19 s) with `-DZABOT_BUILD_APP=OFF -DZABOT_WARNINGS_AS_ERRORS=ON`; `tools/check_docs.py`: OK; `git diff ui/qml/`: empty (`INV-02`); secret scan: clean.
 - **Honest environment limits:** `Qt6Qml`/`Qt6WebEngineQuick` are not installed on this host (`-DZABOT_BUILD_APP=ON` and `INV-02` QML screenshots remain unverified; `ui/qml/` untouched); `systemd 255` lacks `systemd-creds --user`; `slirp4netns`/`pasta`, `libvterm`, `rpmbuild`, and `glab` are absent; `claude` OAuth is not logged in; `ARTIFICIAL_ANALYSIS_API_KEY` is unset; and only a 15 s accelerated soak (not 24–72 wall-clock hours) ran here.
+
+## Connector confirmation gate (2026-12-21, ADR-0021, step SM-0)
+
+- **Defect fixed:** the connector pages promised a confirmation ("Cada publicação pede a sua confirmação, sempre") that no C++ code enforced, and `session/new` handed the connector servers to the agent, tokens included. Now `ConnectorGate` decides every `call_tool`, and agents receive only the `hub`.
+- **Second hole, found while validating:** in the chat, Zabot answered `fs/read_text_file` and `fs/write_text_file` for any path, so an agent could ask Zabot for `connectors/secrets.json` or rewrite its own approval mode. `AcpClient` now refuses the data directory, except the agent's own folder and account.
+- **Behaviour change:** Codex, OpenCode, Gemini and the other agents without MCP-over-ACP no longer see the apps' tools directly; they use `find_tools`/`call_tool` over loopback HTTP or `zabotctl hub-bridge`. Tools that write in an app with read-only access, which is the default, are now refused.
+- **Language:** `src/main.cpp` fixes the message catalog to PT-BR, because the screens exist only in PT-BR; on a system in English the cards would have come out in English.
+- **Tests:** `connector_gate_unit` (qtbase, in CI) and `connector_chat` (real `ChatViewModel`, fake agent and fake app, over HTTP, stdio and MCP-over-ACP).
+- **Not verified:** the full QML app (no Qt WebEngine on this host), the card on screen, and real agents or real apps.
+- **Known limit:** see [`docs/architecture/security.md`](architecture/security.md), section 3.1: a chat agent with a shell can still read `connectors/secrets.json`.

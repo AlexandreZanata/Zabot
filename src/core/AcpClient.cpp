@@ -1,4 +1,5 @@
 #include "AcpClient.h"
+#include "Util.h"
 
 #include <QDir>
 #include <QFile>
@@ -54,6 +55,13 @@ void AcpClient::start(const QString &program, const QStringList &args, const QSt
     m_proc.setArguments(args);
     m_proc.setWorkingDirectory(cwd);
     m_proc.setProcessEnvironment(env);
+    m_fsOwn.clear();
+    for (const QString &own : { cwd, env.value("CLAUDE_CONFIG_DIR"), env.value("CODEX_HOME"), env.value("GEMINI_CLI_HOME"),
+                                env.value("QWEN_HOME") }) {
+        const QString canon = own.isEmpty() ? QString() : QFileInfo(own).canonicalFilePath();
+        if (!canon.isEmpty())
+            m_fsOwn << canon;
+    }
     m_proc.setProcessChannelMode(QProcess::SeparateChannels);
     m_proc.start();
     if (!m_proc.waitForStarted(5000)) {
@@ -390,10 +398,13 @@ void AcpClient::setFsRoots(const QStringList &roots)
     }
 }
 
+static bool isUnder(const QString &path, const QString &root)
+{
+    return path == root || path.startsWith(root + QLatin1Char('/'));
+}
+
 bool AcpClient::fsAllowed(const QString &path) const
 {
-    if (m_fsRoots.isEmpty())
-        return true;
     if (!QFileInfo(path).isAbsolute())
         return false;
     // Resolve links through the nearest existing ancestor (the file may not exist yet).
@@ -410,8 +421,19 @@ bool AcpClient::fsAllowed(const QString &path) const
     if (canon.isEmpty())
         return false;
     const QString resolved = QDir::cleanPath(canon + suffix);
+    if (m_fsRoots.isEmpty()) {
+        // No roots: the agent works anywhere the user does, except in zabot's own data (connector secrets and access,
+        // approval settings, other agents' folders). Serving those would let it skip the connector gate (ADR-0021).
+        const QString data = QFileInfo(dataDir()).canonicalFilePath();
+        if (!isUnder(resolved, data))
+            return true;
+        for (const QString &own : m_fsOwn)
+            if (own != data && isUnder(own, data) && isUnder(resolved, own))
+                return true;
+        return false;
+    }
     for (const QString &root : m_fsRoots) {
-        if (resolved == root || resolved.startsWith(root + QLatin1Char('/')))
+        if (isUnder(resolved, root))
             return true;
     }
     return false;

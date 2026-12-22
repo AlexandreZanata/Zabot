@@ -300,6 +300,11 @@ QString ConnectorsViewModel::nameOf(const QString &id) const
     return m.value("name").toString(id);
 }
 
+QString ConnectorsViewModel::accessOf(const QString &id) const
+{
+    return connectorState(m_state).value(id).toObject().value("access").toString("read");
+}
+
 void ConnectorsViewModel::connectTo(const QString &id, const QVariantMap &values, const QString &access)
 {
     const QJsonObject m = manifest(id);

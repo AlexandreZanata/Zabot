@@ -45,6 +45,6 @@
     "O servidor é o do próprio Linear (mcp.linear.app): nada é instalado no seu computador.",
     "Com acesso só de leitura, o zabot usa o endereço só de leitura do Linear: a garantia é também do serviço.",
     "Apagar fica bloqueado neste conector.",
-    "Os tokens do login ficam no chaveiro do sistema e nunca são mostrados aos agentes nem gravados em arquivo."
+    "Os tokens do login ficam num arquivo do zabot que só a sua conta neste computador lê; o zabot não os passa aos agentes."
   ]
 }
