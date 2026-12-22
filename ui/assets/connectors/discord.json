@@ -109,6 +109,6 @@
   ],
   "notes": [
     "O Discord não tem servidor MCP oficial: o zabot roda o mcp-discord (npm) no seu computador, com o Node.js.",
-    "O token fica no chaveiro do sistema e só o processo do mcp-discord o recebe; os agentes nunca o veem."
+    "O token fica num arquivo do zabot que só a sua conta neste computador lê e só o processo do mcp-discord o recebe; o zabot não o passa aos agentes."
   ]
 }

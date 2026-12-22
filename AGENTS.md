@@ -22,6 +22,7 @@ Load only what the task needs. Always: this file + `docs/ai/manifest.yaml` + [`d
 | UI↔core protocol | [`docs/protocol/core-rpc.md`](docs/protocol/core-rpc.md), [`core-rpc.schema.json`](docs/protocol/schemas/core-rpc.schema.json) |
 | Hub tools (MCP) | [`docs/protocol/hub-tools.md`](docs/protocol/hub-tools.md), [`hub-tools.schema.json`](docs/protocol/schemas/hub-tools.schema.json), playbook [`add-hub-tool`](docs/ai/playbooks/add-hub-tool.md) |
 | Database, migrations, events, blobs | [`docs/architecture/persistence.md`](docs/architecture/persistence.md), [`docs/ai/events.yaml`](docs/ai/events.yaml), playbook [`add-migration`](docs/ai/playbooks/add-migration.md) |
+| Social media (drafts, approval, publishing) | [`docs/plan/social-media.md`](docs/plan/social-media.md), ADR-0021 |
 | Sandbox, policies, secrets, audit | [`docs/architecture/security.md`](docs/architecture/security.md), ADR-0003 |
 | systemd, packaging, updates | [`docs/architecture/linux-and-distribution.md`](docs/architecture/linux-and-distribution.md) |
 | Tests, logs, metrics, QML regression | [`docs/architecture/observability-and-quality.md`](docs/architecture/observability-and-quality.md) |
@@ -85,7 +86,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 - **Goal engine and `zabotctl` only** (qtbase is enough): configure with `-DZABOT_BUILD_APP=OFF`.
-- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`; `test_bench_probe.py` covers the benchmark harness's quota probe with the same fake.
+- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`; `test_bench_probe.py` covers the benchmark harness's quota probe with the same fake. `tests/connectors/` covers the connector gate: `connector_gate_unit` needs qtbase only; `connector_chat` drives the chat view model with a fake agent and a fake app, and is built only where Qt Quick is installed (WebEngine is not needed).
 - **CI:** [`.github/workflows/goals.yml`](.github/workflows/goals.yml) runs on every PR and every push to `main`: it builds the goal engine and `zabotctl` with qtbase only and `-DZABOT_WARNINGS_AS_ERRORS=ON` (`-Wall -Wextra -Wpedantic -Werror` on `src/core/goals` and `src/tools`), runs `ctest` with bwrap, and runs [`tools/check_docs.py`](tools/check_docs.py) (relative links, frontmatter, JSON Schemas, the example spec, `docs/ai/*.yaml`). The full QML app is not built in CI.
 - **Docs check locally:** `pip install -r tools/requirements-docs.txt && python3 tools/check_docs.py`.
 - **Benchmarks with real agents** (manual, spends provider quota): `bench/goals/run_bench.py`, see [`bench/goals/README.md`](bench/goals/README.md).

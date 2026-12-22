@@ -16,6 +16,7 @@
 #include "core/Features.h"
 #include "core/ImageProviders.h"
 #include "core/MarkdownSupport.h"
+#include "core/i18n/Translator.h"
 
 using namespace zabot;
 
@@ -27,6 +28,8 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName("zabot");
     QCoreApplication::setApplicationVersion("0.6.4");
     QQuickStyle::setStyle("Basic");
+    // The screens are written in PT-BR only: do not mix in catalog messages in the system's language.
+    i18n::Translator::setLanguage(i18n::Lang::Pt);
 
     // Backend singletons (context properties consumed by the recovered QML). Declared before
     // the engine so the engine is destroyed first and no QML binding re-evaluates against dead

@@ -177,9 +177,10 @@ modules:
     state: exists
     source:
       - "src/core/policy/PolicyEngine.{h,cpp}"
+      - "src/core/policy/ConnectorGate.{h,cpp}: per-tool decision for connector calls (ADR-0021)"
       - "src/core/Features.cpp: ApprovalsViewModel wired to PolicyEngine"
     responsibility: PolicyEngine, layered TOML rules (managed with [locks] > project > agent > session), default ask gates for git.push/pr.merge, approvals, MCP tool hash pinning
-    target_classes: [PolicyEngine]
+    target_classes: [PolicyEngine, ConnectorGate]
     tables: [po_rules, po_approvals, po_tool_definitions]
     events: [policy.*]
     qml_contracts: [Approvals, AgentFolders]
@@ -222,12 +223,12 @@ modules:
     state: exists
     source:
       - "src/core/Features.cpp: ConnectorsViewModel, OAuth (DCR, PKCE, callback 127.0.0.1:47821)"
-      - "src/core/Chat.cpp: mcpListTools, mcpCallTool, mcpRequest, mcpHttpCall, mcpStdioCall, m_mcpToolCache"
+      - "src/core/Chat.cpp: mcpListTools, mcpCallTool, mcpRequest, mcpHttpCall, mcpStdioCall, m_mcpToolCache, callConnectorTool (gate and owner cards), connectorHubServers (hub for agents without MCP-over-ACP)"
     responsibility: connector catalog, OAuth, warm MCP clients (gateway)
     target_classes: [ConnectorService, OAuthFlow, McpClient, McpGateway]
     qml_contracts: [Connectors]
     phase: F0
-    adr: [ADR-0009]
+    adr: [ADR-0009, ADR-0021]
 
   - id: chat
     process: zabotd

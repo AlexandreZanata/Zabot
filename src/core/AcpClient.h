@@ -137,6 +137,7 @@ private:
     QList<QPair<QString, QJsonValue>> m_configQueue;
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
     QStringList m_fsRoots;
+    QStringList m_fsOwn; // the agent's own folders, resolved: its working directory and its account
     PolicyCheck m_policyCheck;
     TerminalHandler m_terminalHandler;
     std::function<QByteArray(const QByteArray &)> m_redactor;

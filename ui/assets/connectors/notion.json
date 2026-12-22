@@ -43,7 +43,7 @@
   ],
   "notes": [
     "O servidor é o do próprio Notion (mcp.notion.com): nada é instalado no seu computador.",
-    "Os tokens do login ficam no chaveiro do sistema e nunca são mostrados aos agentes nem gravados em arquivo.",
+    "Os tokens do login ficam num arquivo do zabot que só a sua conta neste computador lê; o zabot não os passa aos agentes.",
     "Mover e duplicar páginas ficam bloqueados neste conector."
   ]
 }

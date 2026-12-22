@@ -101,6 +101,8 @@ qt_add_library(zabotcore STATIC
     src/core/store/ModelTelemetryStore.cpp
     src/core/audit/AuditLog.h
     src/core/audit/AuditLog.cpp
+    src/core/policy/ConnectorGate.h
+    src/core/policy/ConnectorGate.cpp
     src/core/policy/PolicyEngine.h
     src/core/policy/PolicyEngine.cpp
     src/core/sandbox/NetProxy.h
@@ -276,7 +278,44 @@ if(ZABOT_BUILD_TESTS)
     add_test(NAME autorouter_unit COMMAND tst_autorouter)
     set_tests_properties(autorouter_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    qt_add_executable(tst_connector_gate tests/connectors/tst_connector_gate.cpp)
+    target_link_libraries(tst_connector_gate PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    target_compile_definitions(tst_connector_gate PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME connector_gate_unit COMMAND tst_connector_gate)
+    set_tests_properties(connector_gate_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     find_package(Python3 COMPONENTS Interpreter)
+
+    # The chat view model with a fake agent and a fake app. Needs the Qt modules of the UI, but not WebEngine.
+    find_package(Qt6 6.5 QUIET OPTIONAL_COMPONENTS Gui Qml Quick QuickControls2 Svg Sql Network)
+    if(Python3_FOUND AND TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND TARGET Qt6::Svg AND TARGET Qt6::Sql)
+        qt_add_executable(tst_connector_chat
+            tests/connectors/tst_connector_chat.cpp
+            src/core/AppItems.h
+            src/core/AppItems.cpp
+            src/core/Bots.h
+            src/core/Bots.cpp
+            src/core/Chat.h
+            src/core/Chat.cpp
+            src/core/Features.h
+            src/core/Features.cpp
+            src/core/ImageProviders.h
+            src/core/ImageProviders.cpp
+            src/core/MarkdownSupport.h
+            src/core/MarkdownSupport.cpp
+        )
+        find_package(OpenSSL REQUIRED)
+        target_link_libraries(tst_connector_chat PRIVATE zabotcore zabotorch zabotgoals Qt6::Gui Qt6::Qml Qt6::Quick
+                              Qt6::QuickControls2 Qt6::Svg Qt6::Sql Qt6::Network Qt6::Test OpenSSL::Crypto util)
+        target_compile_definitions(tst_connector_chat PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+                                   ZABOT_PYTHON="${Python3_EXECUTABLE}")
+        add_dependencies(tst_connector_chat zabotctl)
+        add_test(NAME connector_chat COMMAND tst_connector_chat)
+        set_tests_properties(connector_chat PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    else()
+        message(STATUS "connector_chat not built: it needs Python 3 and Qt Quick, QuickControls2, Svg and Sql")
+    endif()
+
     if(Python3_FOUND)
         add_test(NAME goals_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py

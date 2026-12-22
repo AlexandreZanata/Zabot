@@ -31,7 +31,11 @@
     { "name": "goal_status", "input": "#/$defs/goal_status", "scopes": ["chat", "orchestrator"], "phase": "F1",
       "description": "Reads the state (and recent alerts) of one or all continuous-goal runs." },
     { "name": "goal_stop", "input": "#/$defs/goal_stop", "scopes": ["chat", "orchestrator"], "phase": "F1",
-      "description": "Sends a stop request to an active continuous-goal run." }
+      "description": "Sends a stop request to an active continuous-goal run." },
+    { "name": "find_tools", "input": "#/$defs/find_tools", "scopes": ["connectors"], "phase": "F1",
+      "description": "Finds tools of the connected apps; each line says whether the tool waits for the owner." },
+    { "name": "call_tool", "input": "#/$defs/call_tool", "scopes": ["connectors"], "phase": "F1",
+      "description": "Calls a tool of a connected app through the connector gate (ADR-0021). What changes something in the app waits for the owner's answer; if it takes long, the call returns and the result arrives in a new message." }
   ],
   "x-outputs": {
     "task_create": ["task_id", "status", "agent", "account", "warm"],
@@ -47,7 +51,9 @@
     "agents_available": ["candidates[].agent", "candidates[].account", "candidates[].warm", "candidates[].quota_headroom", "candidates[].ttft_ms_avg"],
     "message_agent": ["delivered", "warm", "queued_position"],
     "goal_status": ["runs[].run_id", "runs[].status", "runs[].best_metric", "runs[].iteration", "runs[].alerts[]"],
-    "goal_stop": ["run_id", "requested", "status"]
+    "goal_stop": ["run_id", "requested", "status"],
+    "find_tools": [],
+    "call_tool": []
   },
   "$defs": {
     "TaskId": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -212,6 +218,24 @@
       "properties": {
         "run_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reason": { "type": "string", "maxLength": 500 }
+      },
+      "additionalProperties": false
+    },
+    "find_tools": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "description": "What the agent wants to do, in a few words." },
+        "server": { "type": "string", "description": "Only tools of this app (the prefix before __)." }
+      },
+      "additionalProperties": false
+    },
+    "call_tool": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "description": "Exact name returned by find_tools (server__tool)." },
+        "arguments": { "type": "object", "description": "Arguments per the tool's own inputSchema." }
       },
       "additionalProperties": false
     }

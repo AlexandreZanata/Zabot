@@ -466,6 +466,24 @@ QJsonArray HubServer::allToolSchemas()
                     { "reason", propStr("Motivo opcional.") } },
                     { "run_id" }),
             { "chat", "orchestrator" }));
+    // Connector gateway (ADR-0009, ADR-0021). Only principals created with the `connectors` scope see it: the app
+    // gives it to agents without MCP-over-ACP, and its handler applies the connector gate.
+    out.append(toolDef(
+            QStringLiteral("find_tools"),
+            QStringLiteral("Acha ferramentas dos apps conectados. Diga o assunto em query; server limita a um app. Devolve nome, descrição e schema de entrada; chame a escolhida com call_tool. Nunca abra o site do app no navegador."),
+            makeSchema({
+                    { "query", propStr("O que você quer fazer, em poucas palavras.") },
+                    { "server", propStr("Só ferramentas deste app (prefixo antes de __, opcional).") } },
+                    { "query" }),
+            { "connectors" }));
+    out.append(toolDef(
+            QStringLiteral("call_tool"),
+            QStringLiteral("Chama uma ferramenta de app conectado achada com find_tools. O que muda algo no app pode esperar a confirmação do dono."),
+            makeSchema({
+                    { "name", propStr("Nome exato, como find_tools devolveu (servidor__ferramenta).") },
+                    { "arguments", QJsonObject{ { "type", "object" }, { "description", "Argumentos conforme o inputSchema da ferramenta." } } } },
+                    { "name" }),
+            { "connectors" }));
     return out;
 }
 

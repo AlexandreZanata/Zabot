@@ -2,8 +2,8 @@
 id: arch-security
 title: Enterprise security
 status: current
-updated: 2026-12-18
-related: [ADR-0003, ADR-0009, INV-07, INV-08, INV-09]
+updated: 2026-12-21
+related: [ADR-0003, ADR-0009, ADR-0021, INV-07, INV-08, INV-09]
 ---
 
 # Security
@@ -68,6 +68,30 @@ Premise: **ACP permission is cooperative**. The agent may be in "approve everyth
 
 - **Tool pinning:** if the definition of an MCP tool changes (hash ≠ `po_tool_definitions.approved_sha256`), it requires a new approval.
 - **Remote approval** (WhatsApp/Telegram/Discord): by default only low-risk actions; `git.push`, `pr.merge` and `secret.use` require the app.
+
+### 3.1 Connector gate (ADR-0021)
+
+Every connector call of a chat agent passes `ConnectorGate` (`src/core/policy/ConnectorGate.h`) before it reaches the app:
+
+| The connector's manifest says | Bot approves by itself (`auto`) | Bot asks (`ask`) | Bot refuses (`deny`) |
+|---|---|---|---|
+| `allow` | runs | runs | runs |
+| `ask` | runs | card | refused |
+| `ask_always`, unknown mode or no rule | card | card | refused |
+| `deny` | refused | refused | refused |
+
+- **Read-only access** refuses every tool that writes, and every tool the manifest does not know.
+- `deny` wins over `ask_always`, which wins over the rest, wherever they are in the list.
+- **The card** shows the full arguments. Characters that hide or reorder text appear as `[U+202E]`.
+- **One approval, one execution.** Nothing is remembered. An identical pending request does not open a second card.
+- After 45 s the agent is told to end its turn; the card stays, up to the bot's approval deadline, and the result arrives as
+  a new message. Stopping the turn withdraws the request. Access and connection are checked again on approval.
+- **Agents never receive a connector server or its credentials** (ADR-0009): they get the `hub`, with a token per conversation.
+- **Zabot does not serve its own data over ACP.** `fs/read_text_file` and `fs/write_text_file` refuse the data directory
+  (connector secrets and access, approval settings, other agents), except the agent's own folder and account.
+- **Known limit:** the chat's agents run as the user and without a sandbox. One that has a shell can read
+  `connectors/secrets.json` and call the app by itself. The gate stops the tools Zabot offers, not that path; closing it is
+  part of SM-1 in [`docs/plan/social-media.md`](../plan/social-media.md).
 
 Managed policy example:
 

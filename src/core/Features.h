@@ -60,6 +60,9 @@ public:
     Q_INVOKABLE void addCustom(const QVariantMap &spec);
     Q_INVOKABLE QVariantList mcpServersFor(const QString &botId);
     QString nameOf(const QString &id) const;
+    // For the connector gate (ADR-0021): the manifest rules and the access the owner chose.
+    QJsonObject manifest(const QString &id) const;
+    QString accessOf(const QString &id) const;
 
 signals:
     void revisionChanged();
@@ -76,7 +79,6 @@ signals:
 private:
     void load();
     QVariantMap buildInfo(const QJsonObject &manifest) const;
-    QJsonObject manifest(const QString &id) const;
     void saveState();
     void saveCustom();
 

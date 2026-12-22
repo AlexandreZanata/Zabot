@@ -2,8 +2,8 @@
 id: hub-tools
 title: Hub tools (MCP) exposed to agents
 status: current
-updated: 2026-12-18
-related: [ADR-0005, ADR-0009, arch-native-agents, arch-orchestrator]
+updated: 2026-12-21
+related: [ADR-0005, ADR-0009, ADR-0021, arch-native-agents, arch-orchestrator]
 schema: docs/protocol/schemas/hub-tools.schema.json
 ---
 
@@ -26,7 +26,7 @@ The `hub` is the **only** MCP server a native agent receives (ADR-0009). It arri
 | `attach_file` | Attaches a file to the reply (blob + `ev_blobs`) | all | exists |
 | `list_teammates` | Lists available teammates | `chat`, `channel` | exists |
 | `message_agent` | Request to another agent; the reply arrives as a new message | `chat`, `channel`, task | exists; F1 adds optional `kind`, `refs`, `priority` |
-| `find_tools` / `call_tool` | Discovery and calls on the connectors (MCP gateway) | all | exists; F1 adds a pinned hash and policy |
+| `find_tools` / `call_tool` | Discovery and calls on the connectors (MCP gateway). `call_tool` passes the connector gate and may wait for the owner ([security, 3.1](../architecture/security.md#31-connector-gate-adr-0021)) | `chat`, `connectors` | exists; F1 adds a pinned hash and policy |
 | `whatsapp_read` / `whatsapp_act` | Reading and actions on WhatsApp through the sidecar | `chat`, `channel` | exists |
 | `browser_navigate`, `browser_snapshot`, `browser_act`, `browser_evaluate` | Internal browser (served by the provider UI) | `chat` | exists |
 | `room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`, `file_fetch` | Room tools | `room` | exists |
@@ -52,6 +52,7 @@ The principal's token (`id_principals.permissions_json`) defines the set of tool
 | `review` | `task_result`, `board_*`, `artifact_*`, `message_agent`, `handoff` (read-only in the worktree) |
 | `room` | Room tools + `handoff`, `board_*` |
 | `channel` | `whatsapp_*`, `message_agent`, `list_teammates` (as today) |
+| `connectors` | `find_tools`, `call_tool`. For chat agents without MCP-over-ACP, over HTTP or the stdio bridge |
 | `chat` | The chat's current set + `task_create` if the bot has the orchestrator role |
 
 ## 3. Latency rules (INV-10)

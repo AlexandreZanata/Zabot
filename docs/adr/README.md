@@ -24,5 +24,6 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0018](0018-effort-aware-auto-routing.md) | Effort-aware scoring and escalation in the Auto model router | accepted | 2026-12-21 |
 | [0019](0019-benchmark-harmonization-and-effort-discovery.md) | Cross-benchmark scale harmonization, source trust weights, and automatic effort discovery | accepted | 2026-12-21 |
 | [0020](0020-full-enterprise-hardening-scm-and-ui-extensions.md) | Full enterprise hardening, telemetry v4 effort decay, signed catalogs, SCM, SSH daemon tunnel, and UI extension readiness | accepted | 2026-12-21 |
+| [0021](0021-social-media-publishing.md) | Social media module where agents draft and only the core publishes, after owner approval | accepted | 2026-12-21 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.
