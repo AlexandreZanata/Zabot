@@ -198,7 +198,7 @@ def render_markdown(report):
         "",
         "## Scenario Results",
         "",
-        "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Orch | Kept/Disc | Warm% | Tokens | Time (s) | Verify | Anomalies |",
+        "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Orch | Kept/Disc | Warm% | First ms | Dispatch µs | Tokens | Time (s) | Verify | Anomalies |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in report["scenarios"]:
@@ -207,11 +207,16 @@ def render_markdown(report):
         anom = ", ".join(sorted(r["anomalies"].keys())) or "none"
         vmark = "OK" if ind.get("verified_goal_met") else ("WARN" if ind.get("protected_intact") else "FAIL")
         warm_s = f"{perf.get('warm_rate_pct', 0):.0f}%"
+        first = perf.get("avg_first_event_ms")
+        disp = perf.get("avg_dispatch_us")
+        first_s = f"{first:.0f}" if first is not None else "—"
+        disp_s = f"{disp:.0f}" if disp is not None else "—"
         tok_s = str(perf.get("total_tokens", 0))
         lines.append(
             f"| `{r['id']}` | `{r.get('baseline')}` | `{r.get('target')}` | `{r.get('best_metric')}` | "
             f"`{ind.get('metric')}` | `{r.get('status')}` (`{r.get('rc')}`) | `{r.get('waves')}` | "
-            f"`{r.get('orch_turns', 0)}` | `{r.get('kept')}/{r.get('discarded')}` | `{warm_s}` | `{tok_s}` | "
+            f"`{r.get('orch_turns', 0)}` | `{r.get('kept')}/{r.get('discarded')}` | `{warm_s}` | "
+            f"{first_s} | {disp_s} | `{tok_s}` | "
             f"`{r.get('wall_s')}` | `{vmark}` | {anom} |"
         )
 
@@ -677,6 +682,10 @@ def cmd_self_test(_args):
     }
     md = render_markdown(report)
     assert "1000/1000" in md and "steps" in md, md
+    perf_report = dict(report, scenarios=[dict(results[0], perf={
+        "warm_rate_pct": 80.0, "avg_first_event_ms": 123.4, "avg_dispatch_us": 56.7, "total_tokens": 100})])
+    perf_md = render_markdown(perf_report)
+    assert "First ms" in perf_md and "Dispatch µs" in perf_md and "| 123 | 57 |" in perf_md, perf_md
 
     # Report files must still be written if the output directory disappeared during a long live run.
     with tempfile.TemporaryDirectory(prefix="zabot-self-test-") as td:
