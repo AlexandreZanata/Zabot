@@ -76,7 +76,7 @@ int researchUsage(int code)
          "  zabotctl research status [<run_id>] [--json]\n"
          "  zabotctl research archive <run_id> [--json]\n"
          "  zabotctl research stop <run_id> [--reason TEXTO]\n"
-         "  zabotctl research prove (--baseline V1,V2,... | --baseline-file F) (--candidate V1,V2,... | --candidate-file F)\n"
+         "  zabotctl research prove (--baseline V1,V2,... | --baseline-file F) (--candidate V1,V2,... | --candidate-file F) [--paired]\n"
          "      [--direction minimize|maximize] [--baseline-counterproof P/T] [--candidate-counterproof P/T]\n"
          "      [--alpha A] [--permutations N] [--json]\n";
     return code;
@@ -473,6 +473,7 @@ int cmdStop(QStringList args)
 int cmdProve(QStringList args)
 {
     const bool json = takeFlag(args, QStringLiteral("--json"));
+    const bool paired = takeFlag(args, QStringLiteral("--paired"));
     const QString baseCsv = optionValue(args, QStringLiteral("--baseline"));
     const QString baseFile = optionValue(args, QStringLiteral("--baseline-file"));
     const QString candCsv = optionValue(args, QStringLiteral("--candidate"));
@@ -515,7 +516,7 @@ int cmdProve(QStringList args)
     const int perms = permOpt.isEmpty() ? 10000 : permOpt.toInt();
 
     const research::ProofReport report = research::ProofEngine::compareSeries(
-        baseVals, candVals, dir, baseCp, candCp, alpha, perms);
+        baseVals, candVals, dir, baseCp, candCp, alpha, perms, 20261231ULL, paired);
     if (json) {
         out() << QJsonDocument(report.toJson()).toJson(QJsonDocument::Indented);
         return 0;

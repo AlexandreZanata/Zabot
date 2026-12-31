@@ -41,6 +41,10 @@ private slots:
         QCOMPARE(picked.at(0).id, QStringLiteral("funsearch"));
         QCOMPARE(picked.at(1).id, QStringLiteral("alphatensor"));
 
+        QCOMPARE(PaperCatalog::unknownPaperIds(all, { QStringLiteral("funsearch"), QStringLiteral(" typo-paper ") }),
+                 QStringList{ QStringLiteral("typo-paper") });
+        QVERIFY(PaperCatalog::unknownPaperIds(all, { QStringLiteral("funsearch") }).isEmpty());
+
         const QString rendered = PaperCatalog::renderPromptSection(picked, QStringLiteral("math"));
         QVERIFY(rendered.contains(QStringLiteral("FunSearch")));
         QVERIFY(rendered.contains(QStringLiteral("AlphaTensor")));
@@ -180,6 +184,22 @@ private slots:
             { 10.1, 10.8, 9.2, 9.9, 11.1 },
             Direction::Minimize, 1.0, 1.0, 0.05, 2000, 7ULL);
         QCOMPARE(flat.verdict, QStringLiteral("no_significant_change"));
+    }
+
+    void proofEngineRequiresExplicitPairedMode()
+    {
+        // Equal n but independent groups: default must be unpaired pooled permutation, not paired sign-flip.
+        const QList<double> base{ 100.0, 200.0, 300.0, 400.0, 500.0 };
+        const QList<double> cand{ 90.0, 190.0, 290.0, 390.0, 490.0 };
+        const ProofReport unpaired = ProofEngine::compareSeries(
+            base, cand, Direction::Minimize, 1.0, 1.0, 0.05, 4000, 7ULL);
+        const ProofReport paired = ProofEngine::compareSeries(
+            base, cand, Direction::Minimize, 1.0, 1.0, 0.05, 4000, 7ULL, true);
+        QVERIFY2(unpaired.pValuePermutation > paired.pValuePermutation,
+                 qPrintable(QStringLiteral("unpaired p=%1 paired p=%2")
+                                    .arg(unpaired.pValuePermutation).arg(paired.pValuePermutation)));
+        QVERIFY(unpaired.verdict != QStringLiteral("proven_improvement"));
+        QCOMPARE(paired.verdict, QStringLiteral("proven_improvement"));
     }
 
     void hubServerLongSocketPathFallback()

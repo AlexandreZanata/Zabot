@@ -104,7 +104,8 @@ ProofReport ProofEngine::compareSeries(const QList<double> &baseline,
                                        double counterproofPassCandidate,
                                        double alpha,
                                        int permutations,
-                                       quint64 seed)
+                                       quint64 seed,
+                                       bool paired)
 {
     ProofReport r;
     r.direction = direction;
@@ -164,11 +165,11 @@ ProofReport ProofEngine::compareSeries(const QList<double> &baseline,
     for (int i = 0; i < candidate.size(); ++i) cVec[size_t(i)] = candidate.at(i);
 
     int extreme = 0;
-    const bool paired = (bVec.size() == cVec.size());
+    const bool usePaired = paired && (bVec.size() == cVec.size());
     std::vector<double> bootMeans;
     bootMeans.reserve(size_t(nPerm));
 
-    if (paired) {
+    if (usePaired) {
         const size_t n = bVec.size();
         std::vector<double> diffs(n);
         for (size_t i = 0; i < n; ++i)

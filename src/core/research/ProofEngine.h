@@ -47,7 +47,7 @@ public:
     static SeriesStats summarize(const QList<double> &values);
 
     // Compares `baseline` and `candidate` using:
-    //   - exact/Monte-Carlo permutation test (paired sign-flip when sizes match, pooled shuffle otherwise)
+    //   - permutation test (unpaired pooled shuffle by default; paired sign-flip only when paired=true and sizes match)
     //   - bootstrap 95% CI on mean directional improvement
     //   - Cliff's delta and Cohen's d
     //   - counterproof gate (if candidate pass rate < 1.0 or drops below baseline, verdict = "counterproof_falsified")
@@ -58,7 +58,8 @@ public:
                                      double counterproofPassCandidate = 1.0,
                                      double alpha = 0.05,
                                      int permutations = 10000,
-                                     quint64 seed = 20261231ULL);
+                                     quint64 seed = 20261231ULL,
+                                     bool paired = false);
 };
 
 } // namespace zabot::research
