@@ -209,6 +209,16 @@ private slots:
             QVERIFY2(!code.isEmpty(), qPrintable(name));
             QCOMPARE(code.value("required").toArray(), doc.value("required").toArray());
             QCOMPARE(code.value("properties").toObject().keys(), doc.value("properties").toObject().keys());
+            if (doc.contains(QStringLiteral("oneOf")))
+                QCOMPARE(code.value(QStringLiteral("oneOf")), doc.value(QStringLiteral("oneOf")));
+            const QJsonObject docProps = doc.value(QStringLiteral("properties")).toObject();
+            const QJsonObject codeProps = code.value(QStringLiteral("properties")).toObject();
+            for (auto it = docProps.begin(); it != docProps.end(); ++it) {
+                const QJsonObject dp = it.value().toObject();
+                if (dp.contains(QStringLiteral("pattern")))
+                    QCOMPARE(codeProps.value(it.key()).toObject().value(QStringLiteral("pattern")),
+                             dp.value(QStringLiteral("pattern")));
+            }
             QStringList codeScopes, docScopes;
             for (const QJsonValue &s : runtime.value(name).value("x-scopes").toArray())
                 codeScopes << s.toString();

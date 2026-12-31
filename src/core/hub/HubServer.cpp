@@ -90,6 +90,12 @@ QJsonObject makeSchema(const QJsonObject &props, const QJsonArray &required = {}
     return s;
 }
 
+QJsonObject withOneOf(QJsonObject schema, const QJsonArray &oneOf)
+{
+    schema.insert("oneOf", oneOf);
+    return schema;
+}
+
 QJsonObject propStr(const QString &desc)
 {
     return QJsonObject{ { "type", "string" }, { "description", desc } };
@@ -403,7 +409,9 @@ QJsonArray HubServer::allToolSchemas()
             QStringLiteral("handoff"),
             QStringLiteral("Passa o turno para outro agente com resumo compacto, próximo passo e referências."),
             makeSchema({
-                    { "to", propStr("Destino no formato bot:<id>, role:<papel>, room:<id> ou principal:<id>.") },
+                    { "to", QJsonObject{ { "type", "string" },
+                                         { "description", "Destino no formato bot:<id>, role:<papel>, room:<id> ou principal:<id>." },
+                                         { "pattern", "^(bot|role|room|principal):.+$" } } },
                     { "summary", propStr("Resumo curto (até 1200 caracteres).") },
                     { "next_step", propStr("Próximo passo esperado.") },
                     { "refs", propRefs() } },
@@ -428,19 +436,24 @@ QJsonArray HubServer::allToolSchemas()
     out.append(toolDef(
             QStringLiteral("artifact_put"),
             QStringLiteral("Publica um arquivo do worktree ou um texto como artefato do run."),
-            makeSchema({
+            withOneOf(makeSchema({
                     { "path", propStr("Caminho relativo ao worktree da tarefa.") },
                     { "text", propStr("Texto do artefato.") },
                     { "description", propStr("Descrição curta do artefato.") } },
                     { "description" }),
+                    QJsonArray{ QJsonObject{ { "required", QJsonArray{ "path" } } },
+                                QJsonObject{ { "required", QJsonArray{ "text" } } } }),
             { "implement", "review", "orchestrator" }));
     out.append(toolDef(
             QStringLiteral("artifact_get"),
             QStringLiteral("Lê um artefato do run por artifact_id ou sha256."),
-            makeSchema({
+            withOneOf(makeSchema({
                     { "artifact_id", propStr("Id do artefato.") },
-                    { "sha256", propStr("Hash SHA-256 do artefato.") },
+                    { "sha256", QJsonObject{ { "type", "string" }, { "description", "Hash SHA-256 do artefato." },
+                                             { "pattern", "^[0-9a-f]{64}$" } } },
                     { "max_bytes", propInt("Limite de bytes (padrão 65536).", 1, 1048576) } }),
+                    QJsonArray{ QJsonObject{ { "required", QJsonArray{ "artifact_id" } } },
+                                QJsonObject{ { "required", QJsonArray{ "sha256" } } } }),
             { "orchestrator", "implement", "review" }));
     out.append(toolDef(
             QStringLiteral("agents_available"),
