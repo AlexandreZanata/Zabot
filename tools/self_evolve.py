@@ -25,6 +25,7 @@ HYGIENE_PENALTIES = {
     "commit_error": 30,
     "merge_or_cas_failure": 25,
     "protected_tamper": 30,
+    "workspace_failed": 25,
     "slot_or_worktree_leak": 25,
     "unverified_claim": 40,
     "mcp_hub_idle_wave": 15,
@@ -38,6 +39,7 @@ RECOMMENDATIONS = {
     "commit_error": "Inspect WorktreeManager::commitAll and git ignore/index handling in src/core/workspace/WorkspaceManager.cpp.",
     "merge_or_cas_failure": "Inspect 3-way merge-tree/replace logic in OrchestratorEngine::drainRsiProposalQueue().",
     "protected_tamper": "Confirm SandboxPolicy::guarded read-only mounts and scrubProtectedPaths() stay active.",
+    "workspace_failed": "Inspect workspace slot creation, worktree locking and cleanup in src/core/workspace/.",
     "mcp_hub_idle_wave": "Inspect orchestrator prompt and hub MCP tool logs for waves created without task_create calls.",
     "timeout_or_hang": "Inspect AgentPool turn timeout, step budgets, and bwrap process-group cleanup.",
     "cooldown_or_quota": "Review quota backoff / provider pool diversity in AgentRouter and QuotaFeed.",
@@ -133,6 +135,8 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
             add("merge_or_cas_failure", f"{t.get('task_id')}: {err}")
         if "tempo limite" in low or "timeout" in low:
             add("timeout_or_hang", f"{t.get('task_id')}: {err}")
+        if "não foi possível criar a pasta temporária" in low or "não foi possível preparar a pasta temporária" in low:
+            add("workspace_failed", f"{t.get('task_id')}: {err}")
         if "verificação falhou após" in low:
             add("verify_repair_exhausted", f"{t.get('task_id')}: {err}")
         if "quota" in low or "429" in low or "rate limit" in low:
@@ -623,6 +627,10 @@ def cmd_self_test(_args):
     assert "timeout_or_hang" not in classify_anomalies(sample_state, [], prose, ind_ok)
     real_to = {"task.log": "--- resposta [timeout: tempo limite do turno] ---"}
     assert "timeout_or_hang" in classify_anomalies(sample_state, [], real_to, ind_ok)
+    ws_state = {"status": "goal_met", "graph": {"tasks": [{
+        "task_id": "t1", "status": "failed",
+        "error": "Não foi possível criar a pasta temporária: git worktree add failed"}]}}
+    assert "workspace_failed" in classify_anomalies(ws_state, [], {}, ind_ok)
     prose_commit = {"task.log": "o agente explicou como evitar falha ao commitar"}
     assert "commit_error" not in classify_anomalies(sample_state, [], prose_commit, ind_ok)
     real_commit = {"task.log": "--- resposta [failed: Falha ao commitar alterações] ---"}
