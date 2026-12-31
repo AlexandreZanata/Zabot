@@ -966,12 +966,12 @@ void OrchestratorEngine::onOrchestratorTurn(const pool::TurnResult &r)
         const QString alt = m_router.select({ m_cfg.orchestratorRole, m_state.orchestratorTurns, {}, {}, {}, {},
                                               router::Strategy::Failover });
         if (!alt.isEmpty() && (m_cfg.maxOrchestratorTurns == 0 || m_state.orchestratorTurns < m_cfg.maxOrchestratorTurns)) {
-            startOrchestratorTurn(wakeupOrchestratorPrompt());
+            startOrchestratorTurn(m_lastPrompt);
             return;
         }
         const qint64 availMs = m_router.earliestAvailabilityMs(m_cfg.orchestratorRole);
         if (m_cfg.rsi.enabled && availMs > nowMs()) {
-            m_pendingOrchPrompt = wakeupOrchestratorPrompt();
+            m_pendingOrchPrompt = m_lastPrompt;
             scheduleCooldownRetry(m_cfg.orchestratorRole, availMs, QString());
             return;
         }

@@ -175,6 +175,22 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} após timeout.")
         return
 
+    if sc == "quota_failover":
+        if ARGS.label == "orch":
+            raise RuntimeError("429 quota limit reached")
+        if "## Meta" not in prompt_text or "Minimize score" not in prompt_text:
+            chunk(sid, "Contexto inicial ausente no failover.")
+            return
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": "Hipótese após failover de quota",
+            "prompt": "SCORE_TARGET=40",
+            "role": "implement",
+            "idempotency_key": f"rsi-quota-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, "Onda após failover concluída.")
+        return
+
     if sc == "head1_repair":
         ok, _, st = call_hub_tool(sid, "task_create", {
             "title": "Passo com reparo HEAD~1",
