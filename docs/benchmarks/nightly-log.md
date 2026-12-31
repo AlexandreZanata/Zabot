@@ -367,6 +367,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** report write to deleted `--out` raised `FileNotFoundError` → `self-test` passes and Cycle 30 report written; live battery verified `3/3`, `fitness=1000`.
 - **Commit:** `fb03786` (`fix(self-evolve): recreate report directory before writing`); GitHub Actions run `52975910835` green.
 - **Validation:** `ctest -R self_evolve_unit` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 21/21 passed before this Python-only change, `git diff ui/qml/` empty.
+
+## Cycle 31 — 2026-12-31 09:48-04
+
+- **Scenarios:** `steps`, `lru` (`--auto-profile performance`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 5 orchestrator turns, 80% warm, `170415` tokens, `113.71 s`, verify `OK`.
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `40321` tokens, `64.99 s`, verify `OK`.
+- **Defect found (inspection of resumed persisted tasks):** `TaskRecord::fromJson()` kept any persisted `workspace` string; runs saved before Cycle 25's validation with an invalid value would still reach `startTask()` as a non-worktree, writable integration-checkout task (INV-07).
+- **Fix:** `TaskRecord::fromJson()` normalizes unknown workspace values to `new`; added `taskRecordFromJsonNormalizesUnknownWorkspace` in `orchestrator_unit` (failed before: `workspace="bogus"` preserved; passes after, valid `readonly` preserved).
+- **Numbers before → after:** deterministic unit fails before → passes after; live battery verified `2/2` (`steps 15`, `lru 0`, `fitness=1000`).
+- **Commit:** `a03fa72` (`fix(orchestrator): normalize resumed task workspace mode`); GitHub Actions run `52977567011` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
