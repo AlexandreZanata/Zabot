@@ -252,6 +252,7 @@ qint64 discardIdleSlot(const QString &path, const QString &holdingDir, QString *
         // Everything is in git objects now; a clean state lets `git worktree remove` work without --force.
         git(path, { QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--hard") });
         git(path, { QStringLiteral("clean"), QStringLiteral("-ffdq") });
+        const std::shared_ptr<SlotLock> repoLock = lockExclusive(repoWorktreesLock(QFileInfo(path).absolutePath()));
         Removal r = removeWorktree(path, holdingDir);
         if (!r.ok && r.reason.startsWith(QStringLiteral("em uso por "))) {
             waitUntilUnused(path);
