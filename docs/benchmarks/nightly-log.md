@@ -415,6 +415,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** oversized text silently accepted/truncated before → rejected after with unchanged v2 entry; live battery verified `2/2`, `fitness=1000` (under host load, `rsi_e2e` parallel-pool test flaked once and passed isolated; repeated full `ctest -j4` 24/24 green).
 - **Commit:** `c90b820` (`fix(orchestrator): reject oversized board writes`); GitHub Actions run `52986441519` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 35 — 2026-12-31 11:00-04
+
+- **Scenarios:** `knapsack`, `routes` (`--auto-profile performance`).
+- **Fitness:** `980/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both, `timeout_or_hang` on `routes`)
+  - `knapsack`: baseline `11684` → best `14923` (independent `14923.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `70795` tokens, `80.82 s`, verify `OK`.
+  - `routes`: baseline `434258` → best `43317` (independent `43204.0`), `goal_met` (`rc=0`), 2 waves, 2 orchestrator turns, `278824` tokens, `643.13 s`, verify `OK`; timeout salvage signal remains.
+- **Defect found (inspection of task priority handling):** `TaskGraph::addTask()` trusted any `priority` integer despite the schema's `-10..10` bounds; oversized values skewed ready-task ordering and persisted out-of-contract data.
+- **Fix:** clamp `task.priority` to `[-10, 10]` in `TaskGraph::addTask()`; added `taskGraphClampsPriority` in `orchestrator_unit` (fails before: `99` preserved; passes after: `10`/`-10`).
+- **Numbers before → after:** unit fails before → passes after; live battery verified `2/2`, `fitness=980` (timeout signal from real worker).
+- **Commit:** `710cebc` (`fix(orchestrator): clamp task priority to documented range`); GitHub Actions run `52989529025` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
