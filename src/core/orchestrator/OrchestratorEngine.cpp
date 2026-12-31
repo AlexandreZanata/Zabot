@@ -19,6 +19,7 @@
 #include <QLibraryInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QThread>
 #include <QUuid>
 
 #include <algorithm>
@@ -3494,6 +3495,9 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
         QStringList left;
         QString why;
         if (QFileInfo::exists(integration)) {
+            // Agent processes were just killed; give sandbox children a moment to leave their cwd/fds.
+            for (int i = 0; i < 50 && !workspace::processUsing(integration).isEmpty(); ++i)
+                QThread::msleep(100);
             const workspace::Removal r = workspace::removeWorktree(integration, holding);
             if (!r.ok)
                 left << QStringLiteral("%1 (%2)").arg(integration, r.reason);
