@@ -3241,6 +3241,10 @@ void OrchestratorEngine::toolHandoff(const hub::Principal &p, const QJsonObject 
         }
     }
     const QString summary = args.value("summary").toString().trimmed();
+    if (to.isEmpty() || summary.isEmpty()) {
+        reply(false, QStringLiteral("Informe destino e resumo do handoff."), {});
+        return;
+    }
     const QString nextStep = args.value("next_step").toString().trimmed();
     QList<bus::Ref> refs;
     for (const QJsonValue &rv : args.value("refs").toArray())
@@ -3384,6 +3388,10 @@ void OrchestratorEngine::toolMessageAgent(const hub::Principal &p, const QJsonOb
     }
     env.kind = args.value("kind").toString(QStringLiteral("ask"));
     env.body = args.value("message").toString();
+    if (env.to.isEmpty() || env.body.trimmed().isEmpty()) {
+        reply(false, QStringLiteral("Informe agente e mensagem."), {});
+        return;
+    }
     env.priority = args.value("priority").toInt(0);
     for (const QJsonValue &rv : args.value("refs").toArray())
         env.refs.append(bus::Ref::fromJson(rv.toObject()));

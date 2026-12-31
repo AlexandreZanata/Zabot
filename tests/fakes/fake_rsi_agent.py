@@ -175,6 +175,26 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} após orçamento de passos.")
         return
 
+    if sc == "invalid_tool_args":
+        for name, arguments in (
+            ("handoff", {"to": "", "summary": "x"}),
+            ("message_agent", {"agent": "", "message": "x"}),
+            ("message_agent", {"agent": "role:implement", "message": "   "}),
+        ):
+            ok, _, _ = call_hub_tool(sid, name, arguments)
+            if ok:
+                chunk(sid, f"FALHA: {name} aceitou argumentos inválidos.")
+                return
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": f"Onda {wave} após validação de argumentos",
+            "prompt": "SCORE_TARGET=40",
+            "role": "implement",
+            "idempotency_key": f"rsi-invalid-args-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, f"Onda {wave} com argumentos inválidos rejeitados.")
+        return
+
     if sc == "timeout_salvage":
         ok, _, st = call_hub_tool(sid, "task_create", {
             "title": f"Timeout com trabalho salvo na onda {wave}",

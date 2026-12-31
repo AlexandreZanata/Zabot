@@ -499,6 +499,21 @@ def test_worker_tool_budget_caps_microbenchmark_loop(zabotctl):
         assert elapsed < 20, f"worker step budget took {elapsed:.1f}s"
 
 
+def test_invalid_tool_args_rejected(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "invalid_tool_args", max_waves=1)
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "invalidargs-1"])
+        assert_eq(r.returncode, 0, f"invalid_tool_args rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "invalidargs-1")
+        assert_eq(st["status"], "goal_met", "invalid_tool_args status")
+        assert_eq(st["best_metric"], 40, "invalid_tool_args best_metric")
+
+
 def test_timeout_salvage(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -537,6 +552,7 @@ def main():
         lambda: test_measurement_budget(z),
         lambda: test_goal_met_cancels_slot_commands(z),
         lambda: test_worker_tool_budget_caps_microbenchmark_loop(z),
+        lambda: test_invalid_tool_args_rejected(z),
         lambda: test_timeout_salvage(z),
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
@@ -544,7 +560,7 @@ def main():
         lambda: test_soft_timeout_caps_worker_turn(z),
     ):
         fn()
-    print("rsi_e2e: OK (16/16 scenarios)")
+    print("rsi_e2e: OK (17/17 scenarios)")
 
 
 if __name__ == "__main__":
