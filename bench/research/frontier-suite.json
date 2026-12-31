@@ -15,7 +15,7 @@
       "verify_cmd": "python3 -m unittest discover -s tests -q",
       "counterproof_cmd": "python3 bench/counterproof.py",
       "protected": ["bench/", "tests/"],
-      "max_waves": 6,
+      "max_waves": 8,
       "max_concurrent": 2,
       "islands": 3,
       "waves_per_epoch": 2,

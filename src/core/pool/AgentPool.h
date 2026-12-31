@@ -97,6 +97,7 @@ public:
 
     void cancelTurn(const QString &key);
     void renewSession(const QString &key);
+    void clearIdleCallbacks();
     void evict(const QString &key);
     void evictPrefix(const QString &prefix);
     void shutdownAll();

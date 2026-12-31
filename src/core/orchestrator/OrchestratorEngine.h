@@ -59,6 +59,11 @@ public:
         QHash<QString, QString> resumeSessions;    // profile -> ACP session of an earlier run of this conversation
         std::optional<double> precomputedBaselineMetric; // skip redundant baseline re-measurement when matching targetRev
         QString precomputedBaselineRev;
+        // Optional cross-epoch warm worker sharing (F2, ADR-0027/ADR-0028).
+        // Caller retains ownership and must outlive the engine.
+        pool::AgentPool *sharedPool = nullptr;
+        QHash<int, workspace::Slot> *sharedIdleSlots = nullptr;
+        QString sharedHubSocketPath;
     };
 
     // Tools that the owner of the engine adds to the hub. Returns false when it does not know the name.
@@ -243,7 +248,8 @@ private:
 
     TaskGraph m_graph;
     router::AgentRouter m_router;
-    pool::AgentPool m_pool;
+    pool::AgentPool m_ownedPool;
+    pool::AgentPool &m_pool;
     bus::AgentBus m_bus;
     hub::HubServer m_hub;
 

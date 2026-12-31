@@ -523,6 +523,25 @@ void AgentPool::renewSession(const QString &key)
     e->turnsInSession = 0;
 }
 
+void AgentPool::clearIdleCallbacks()
+{
+    for (Entry *e : m_entries) {
+        if (!e || e->busy())
+            continue;
+        e->cfg.mayWrite = {};
+        e->cfg.mcpServerFactory = {};
+        e->cfg.onToolCall = {};
+        e->cfg.onChunk = {};
+        e->cfg.onThought = {};
+        e->cfg.onToolActivity = {};
+        e->cfg.onPlanUpdated = {};
+        if (e->client) {
+            e->client->setPolicyCheck({});
+            e->client->setMcpServerFactory({});
+        }
+    }
+}
+
 bool AgentPool::maybeRetryColdInit(Entry *e, const QString &reason)
 {
     if (!e || !e->busy() || e->cancelRequested || e->timedOut || e->sawOutput)

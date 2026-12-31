@@ -64,6 +64,8 @@ def main():
         env = dict(os.environ)
         env["ZABOT_DATA_DIR"] = data
         env["PATH"] = bin_dir + ":" + env.get("PATH", "/usr/bin:/bin")
+        trace_path = os.path.join(td, "trace.jsonl")
+        env["FAKE_RESEARCH_TRACE"] = trace_path
 
         # 1. Paper catalog CLI check.
         rp = run_cli(args.zabotctl, env, ["research", "papers", "--json"])
@@ -133,6 +135,35 @@ def main():
         proven_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
         assert "SCORE = 15" in proven_solver and "CHEAT = False" in proven_solver, proven_solver
 
+        # Verify persistent cross-epoch warm AgentPool reuse and clean slot teardown (F2, ADR-0027/ADR-0028).
+        ep2_state_path = os.path.join(data, "research", run_id, "epochs", "epoch-2", "run.json")
+        with open(ep2_state_path, "r", encoding="utf-8") as ef:
+            ep2_state = json.load(ef)
+        ep2_tasks = ep2_state.get("graph", {}).get("tasks", [])
+        assert ep2_tasks, f"expected epoch-2 tasks in {ep2_state_path}"
+        assert any(t.get("warm") or t.get("usage", {}).get("warm") for t in ep2_tasks), (
+            f"expected at least one warm worker task in epoch-2: {ep2_tasks}"
+        )
+
+        with open(trace_path, "r", encoding="utf-8") as tf:
+            traces = [json.loads(line) for line in tf if line.strip()]
+        worker_sessions = [r for r in traces if r.get("event") == "session/new" and "zabot-slot-" in r.get("cwd", "")]
+        assert len(worker_sessions) >= 2, f"expected >=2 worker session/new across epochs: {worker_sessions}"
+        by_pid = {}
+        for ws in worker_sessions:
+            by_pid.setdefault(ws["pid"], []).append(ws["sid"])
+        reused = {pid: sids for pid, sids in by_pid.items() if len(set(sids)) >= 2}
+        assert reused, f"expected warm worker PID reused across epochs with distinct sids: {worker_sessions}"
+
+        leftover_slots = []
+        ws_root = os.path.join(data, "research", run_id, "workspaces")
+        if os.path.isdir(ws_root):
+            for dirpath, dirnames, _ in os.walk(ws_root):
+                for d in dirnames:
+                    if d.startswith("zabot-slot-"):
+                        leftover_slots.append(os.path.join(dirpath, d))
+        assert not leftover_slots, f"expected zero leftover zabot-slot-* folders: {leftover_slots}"
+
         # 4. Non-improving epochs must not pay for redundant Stage-3 counterproof.
         td2 = os.path.join(td, "skip")
         os.makedirs(td2, exist_ok=True)
@@ -140,6 +171,7 @@ def main():
         data2 = os.path.join(td2, "data")
         os.makedirs(data2, exist_ok=True)
         env2 = dict(env, ZABOT_DATA_DIR=data2)
+        env2.pop("FAKE_RESEARCH_TRACE", None)
         run_id2 = "e2e-skip-cp"
         rs2 = run_cli(args.zabotctl, env2, [
             "research", "start",

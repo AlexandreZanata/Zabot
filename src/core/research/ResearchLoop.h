@@ -3,6 +3,8 @@
 #include "../goals/ProcessTask.h"
 #include "../orchestrator/OrchestratorConfig.h"
 #include "../orchestrator/OrchestratorEngine.h"
+#include "../pool/AgentPool.h"
+#include "../workspace/Slots.h"
 #include "PaperCatalog.h"
 #include "ProgramArchive.h"
 
@@ -120,6 +122,8 @@ private:
     std::unique_ptr<QLockFile> m_lock;
     QFileSystemWatcher m_watcher;
     QTimer m_deadlineTimer;
+    pool::AgentPool m_sharedPool;
+    QHash<int, workspace::Slot> m_sharedIdleSlots;
     QPointer<orchestrator::OrchestratorEngine> m_activeEngine;
     QPointer<goals::ProcessTask> m_activeCounterproof;
     bool m_finished = false;

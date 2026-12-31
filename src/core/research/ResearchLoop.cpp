@@ -5,6 +5,7 @@
 #include "../orchestrator/OrchestratorStore.h"
 #include "../util/Async.h"
 #include "../util/Command.h"
+#include "../workspace/Slots.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -211,8 +212,15 @@ ResearchLoop::~ResearchLoop()
 {
     if (m_activeCounterproof)
         m_activeCounterproof->cancel();
-    if (m_activeEngine)
-        m_activeEngine->requestStop(QStringLiteral("loop encerrado"));
+    if (m_activeEngine) {
+        m_activeEngine->disconnect(this);
+        delete m_activeEngine.data();
+        m_activeEngine = nullptr;
+    }
+    m_sharedPool.shutdownAll();
+    for (auto it = m_sharedIdleSlots.cbegin(); it != m_sharedIdleSlots.cend(); ++it)
+        workspace::releaseSlot(it.value(), QString());
+    m_sharedIdleSlots.clear();
     if (m_lock)
         m_lock->unlock();
 }
@@ -508,6 +516,33 @@ void ResearchLoop::startNextEpoch()
         eCfg.rsi.softTimeoutS = qMin(eCfg.turnTimeoutS, qMax(eCfg.rsi.softTimeoutS, 180));
     applyCooldownFilter(eCfg);
 
+    // Diversify evolutionary islands across verified models/providers when multiple profiles are configured.
+    if (m_cfg.numIslands > 1 && eCfg.profiles.size() > 1) {
+        const int shift = island % int(eCfg.profiles.size());
+        if (shift > 0)
+            std::rotate(eCfg.profiles.begin(), eCfg.profiles.begin() + shift, eCfg.profiles.end());
+        QStringList primaryOrder;
+        for (const router::ProfileEntry &pe : std::as_const(eCfg.profiles))
+            primaryOrder.append(pe.profile.id);
+        for (auto it = eCfg.roleOrder.begin(); it != eCfg.roleOrder.end(); ++it) {
+            if (it.value().size() > 1) {
+                const int rShift = island % int(it.value().size());
+                if (rShift > 0)
+                    std::rotate(it.value().begin(), it.value().begin() + rShift, it.value().end());
+            }
+        }
+        static const QStringList kWorkerRoles{
+            QStringLiteral("implement"), QStringLiteral("algorithm"), QStringLiteral("heavy"),
+            QStringLiteral("research"), QStringLiteral("repair"),
+        };
+        for (const QString &role : kWorkerRoles) {
+            if (!eCfg.roleOrder.contains(role))
+                eCfg.roleOrder.insert(role, primaryOrder);
+            eCfg.roleStrategy.insert(role, router::Strategy::Rotate);
+        }
+    }
+    const QString islandPrimaryProfile = eCfg.profiles.isEmpty() ? QString() : eCfg.profiles.first().profile.id;
+
     const QString epochId = QStringLiteral("epoch-%1").arg(epoch);
     orchestrator::OrchestratorEngine::Options eOpts;
     eOpts.runId = epochId;
@@ -516,6 +551,9 @@ void ResearchLoop::startNextEpoch()
     eOpts.slotsFolder = m_runDir + QStringLiteral("/workspaces");
     eOpts.refPrefix = QStringLiteral("refs/zabot/research/%1/e%2").arg(m_state.runId).arg(epoch);
     eOpts.goalOverride = m_cfg.base.goal;
+    eOpts.sharedPool = &m_sharedPool;
+    eOpts.sharedIdleSlots = &m_sharedIdleSlots;
+    eOpts.sharedHubSocketPath = m_runDir + QStringLiteral("/hub.sock");
     const IslandStats islStats = m_archive.islandStats(island);
     if (islStats.bestMetric && !islStats.bestRev.isEmpty() && islStats.bestRev == baseRev) {
         eOpts.precomputedBaselineMetric = islStats.bestMetric;
@@ -534,12 +572,15 @@ void ResearchLoop::startNextEpoch()
         { QStringLiteral("island"), island },
         { QStringLiteral("tactic"), tacticLabel },
         { QStringLiteral("base_rev"), baseRev },
+        { QStringLiteral("island_primary_profile"), islandPrimaryProfile },
+        { QStringLiteral("shared_warm_count"), m_sharedPool.warmCount() },
     });
-    say(QStringLiteral("[research] epoca %1 (ilha %2/%3, tatica %4, base %5)")
+    say(QStringLiteral("[research] epoca %1 (ilha %2/%3, perfil %4, tatica %5, base %6, warm %7)")
             .arg(epoch)
             .arg(island + 1)
             .arg(m_cfg.numIslands)
-            .arg(tacticLabel, baseRev.left(12)));
+            .arg(islandPrimaryProfile, tacticLabel, baseRev.left(12))
+            .arg(m_sharedPool.warmCount()));
 
     auto *engine = new orchestrator::OrchestratorEngine(eCfg, eOpts, this);
     m_activeEngine = engine;
@@ -949,6 +990,8 @@ void ResearchLoop::finish(const QString &status, const QString &reason, int exit
         return;
     m_finished = true;
     m_deadlineTimer.stop();
+    m_sharedPool.shutdownAll();
+    auto slotsToRelease = std::exchange(m_sharedIdleSlots, {});
     m_state.status = status;
     m_state.stopReason = reason;
     saveAll();
@@ -960,10 +1003,33 @@ void ResearchLoop::finish(const QString &status, const QString &reason, int exit
         { QStringLiteral("best_proven_metric"), m_state.bestProvenMetric ? QJsonValue(*m_state.bestProvenMetric) : QJsonValue() },
         { QStringLiteral("best_proven_rev"), m_state.bestProvenRev },
     });
-    if (m_lock)
-        m_lock->unlock();
-    say(QStringLiteral("Pesquisa %1 encerrada (%2): %3").arg(m_state.runId, status, reason));
-    emit finished(exitCode);
+    const QString repoRoot = m_state.repoRoot;
+    const QString slotsRoot = m_runDir + QStringLiteral("/workspaces");
+    const QString holding = m_runDir + QStringLiteral("/kept");
+    if (slotsToRelease.isEmpty() && repoRoot.isEmpty()) {
+        if (m_lock)
+            m_lock->unlock();
+        say(QStringLiteral("Pesquisa %1 encerrada (%2): %3").arg(m_state.runId, status, reason));
+        emit finished(exitCode);
+        return;
+    }
+    util::runInWorker(this, [slotsToRelease = std::move(slotsToRelease), repoRoot, slotsRoot, holding]() mutable {
+        for (auto it = slotsToRelease.cbegin(); it != slotsToRelease.cend(); ++it)
+            workspace::releaseSlot(it.value(), QString());
+        slotsToRelease.clear();
+        if (!repoRoot.isEmpty()) {
+            const QString folder = workspace::slotFolder(slotsRoot, repoRoot);
+            QString why;
+            for (const QFileInfo &s : QDir(folder).entryInfoList({ QStringLiteral("zabot-slot-*") }, QDir::Dirs | QDir::NoDotAndDotDot))
+                workspace::discardIdleSlot(s.absoluteFilePath(), holding, &why);
+        }
+        return 0;
+    }, [this, status, reason, exitCode](int) {
+        if (m_lock)
+            m_lock->unlock();
+        say(QStringLiteral("Pesquisa %1 encerrada (%2): %3").arg(m_state.runId, status, reason));
+        emit finished(exitCode);
+    });
 }
 
 } // namespace zabot::research

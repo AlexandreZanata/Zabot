@@ -16,6 +16,16 @@ MCP_EVENTS = {}
 SYS_PROMPT = ""
 CWD = os.getcwd()
 COUNTERPROOF_SEEN_FLAG = os.environ.get("FAKE_RESEARCH_FLAG", "")
+TRACE_PATH = os.environ.get("FAKE_RESEARCH_TRACE", "")
+
+
+def trace(event, **fields):
+    if not TRACE_PATH:
+        return
+    with LOCK:
+        rec = {"event": event, "pid": os.getpid(), **fields}
+        with open(TRACE_PATH, "a", encoding="utf-8") as tf:
+            tf.write(json.dumps(rec) + "\n")
 
 
 def send(obj):
@@ -162,6 +172,7 @@ def main():
             for s in params.get("mcpServers", []) or []:
                 MCP_SERVERS[s.get("name", "hub")] = s
             sid = params.get("sessionId") or str(uuid.uuid4())
+            trace(method, sid=sid, cwd=CWD)
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
         elif method == "session/prompt":
             sid = params.get("sessionId", "s-research-1")

@@ -21,6 +21,7 @@ zabotctl research start
    ├─ PaperCatalog       ── 7 verified Google DeepMind papers (+ custom JSON)
    ├─ ProgramArchive     ── multi-island MAP-Elites + FunSearch softmax + SKEST + failure memory
    ├─ Cross-epoch quota  ── skips exhausted profiles across epochs when healthy pool members exist
+   ├─ Persistent pool    ── shares warm AgentPool & locked slots across epochs (F2), rotates models per island
    ├─ OrchestratorEngine ── native ACP agents in bwrap + zabot-sandbox (per-epoch waves_per_epoch)
    └─ Stage-3 Counterproof
         └─ git archive snapshot -> bwrap --unshare-net + zabot-sandbox (read-only protected paths)
@@ -88,4 +89,4 @@ zabotctl research prove --baseline 100,98,102 --candidate 40,42,38 --direction m
 | `frontier-sorting-173` | `algorithms` | `comparators` (`590 → ≤ 173`) | 1 comparator from known optimum `172` |
 | `frontier-sbox-trap` | `crypto` | `score` (`-512 → ≥ 104`) | Hidden Stage-3 trap: `opp_fixed == 0`, `min_deg == 7`, strict SAC `[0.47, 0.53]` |
 
-See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs), [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs) and [`docs/benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md) (Round 4 paired campaign + deterministic efficiency A/B, 20 runs; **71 runs total**).
+See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs), [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs), [`docs/benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md) (Round 4 paired campaign + deterministic efficiency A/B, 20 runs), and [`docs/benchmarks/2026-12-31-rsi-research-v5-multi-model-proof-report.md`](../benchmarks/2026-12-31-rsi-research-v5-multi-model-proof-report.md) (v5 multi-model + persistent pool, 15 matched pairs / 30 runs; **101 runs total**).

@@ -62,7 +62,10 @@ QString OrchestratorEngine::newRunId(const QString &name)
 }
 
 OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QObject *parent)
-    : QObject(parent), m_cfg(std::move(cfg)), m_opts(std::move(opts))
+    : QObject(parent)
+    , m_cfg(std::move(cfg))
+    , m_opts(std::move(opts))
+    , m_pool(m_opts.sharedPool ? *m_opts.sharedPool : m_ownedPool)
 {
     if (!m_opts.goalOverride.isEmpty())
         m_cfg.goal = m_opts.goalOverride;
@@ -114,7 +117,9 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
     for (auto it = m_cfg.roleOrder.begin(); it != m_cfg.roleOrder.end(); ++it)
         m_router.setRoleOrder(it.key(), it.value(), m_cfg.roleStrategy.value(it.key(), router::Strategy::Rotate));
 
-    m_pool.setMaxWarm(m_cfg.rsi.enabled ? qMax(m_cfg.maxWarmSessions, m_cfg.maxConcurrent + 2) : m_cfg.maxWarmSessions);
+    m_pool.setMaxWarm(m_cfg.rsi.enabled
+            ? qMax(m_cfg.maxWarmSessions, qMax(m_cfg.maxConcurrent + 2, int(m_cfg.profiles.size()) + 2))
+            : m_cfg.maxWarmSessions);
     m_pool.setIdleTtlMs(qint64(m_cfg.idleTtlS) * 1000);
 
     connect(&m_pool, &pool::AgentPool::turnMeasured, this, [this](const QString &profileId, const QJsonObject &metrics) {
@@ -183,7 +188,12 @@ OrchestratorEngine::~OrchestratorEngine()
         }
     }
     m_waiters.clear();
-    m_pool.shutdownAll();
+    if (m_opts.sharedPool) {
+        m_pool.evictPrefix(QStringLiteral("orch|"));
+        m_pool.clearIdleCallbacks();
+    } else {
+        m_pool.shutdownAll();
+    }
     m_hub.stop();
 }
 
@@ -259,7 +269,9 @@ bool OrchestratorEngine::start(QString *error)
     }
 
     QString hubErr;
-    const QString sockPath = m_runDir + QStringLiteral("/hub.sock");
+    const QString sockPath = m_opts.sharedHubSocketPath.isEmpty()
+            ? (m_runDir + QStringLiteral("/hub.sock"))
+            : m_opts.sharedHubSocketPath;
     if (!m_hub.start(sockPath, true, &hubErr)) {
         if (error) *error = hubErr;
         return false;
@@ -287,6 +299,12 @@ bool OrchestratorEngine::start(QString *error)
     m_startedMs = nowMs();
     if (m_cfg.maxHours > 0.0)
         m_deadlineTimer.start(int(qMin<qint64>(qint64(m_cfg.maxHours * 3600000.0), 86400000)));
+
+    if (m_opts.sharedIdleSlots && !m_opts.sharedIdleSlots->isEmpty()) {
+        for (auto it = m_opts.sharedIdleSlots->begin(); it != m_opts.sharedIdleSlots->end(); ++it)
+            m_idleWarmSlots.insert(it.key(), it.value());
+        m_opts.sharedIdleSlots->clear();
+    }
 
     QTimer::singleShot(0, this, [this]() { prepare(); });
     return true;
@@ -3523,7 +3541,8 @@ void OrchestratorEngine::beginShutdown(const QString &status, const QString &rea
 {
     for (int i = m_waiters.size() - 1; i >= 0; --i)
         resolveWaiter(i, true);
-    m_pool.shutdownAll();
+    if (!m_opts.sharedPool)
+        m_pool.shutdownAll();
     finishRun(status, reason, status == QLatin1String("limit_reached") ? ExitLimit : ExitStopped);
 }
 
@@ -3539,7 +3558,7 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     m_rsiProposalBusy = false;
     m_metricQueue.clear();
     m_metricJobActive = false;
-    m_taskPoolKeys.clear();
+    const QHash<QString, QString> prevTaskPoolKeys = std::exchange(m_taskPoolKeys, {});
     for (const QString &tid : m_reservedProfiles.keys())
         releaseTaskProfile(tid);
     m_state.status = status;
@@ -3547,7 +3566,32 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     event(QStringLiteral("orchestration.run_finished"), QStringLiteral("run:%1").arg(m_state.runId),
           QJsonObject{ { "run_id", m_state.runId }, { "state", status } });
     persist();
-    m_pool.shutdownAll();
+    const bool preserveSharedPool = (m_opts.sharedPool != nullptr);
+    if (preserveSharedPool) {
+        // Harvest completed/failed non-busy warm slot-* workers before evicting epoch-scoped pool keys.
+        for (auto it = prevTaskPoolKeys.cbegin(); it != prevTaskPoolKeys.cend(); ++it) {
+            const QString &tid = it.key();
+            const QString &pk = it.value();
+            if (!pk.startsWith(QLatin1String("slot-")) || !m_pool.isWarm(pk) || m_pool.isBusy(pk))
+                continue;
+            const TaskRecord *t = m_graph.find(tid);
+            if (!t || (t->status != QLatin1String("completed") && t->status != QLatin1String("failed")))
+                continue;
+            if (m_taskSlots.contains(tid)) {
+                workspace::Slot sl = m_taskSlots.take(tid);
+                if (sl.valid())
+                    m_idleWarmSlots.insert(sl.number, sl);
+            }
+        }
+        const QStringList allKeys = m_pool.keys();
+        for (const QString &k : allKeys) {
+            if (!k.startsWith(QLatin1String("slot-")) || m_pool.isBusy(k) || !m_pool.isWarm(k))
+                m_pool.evict(k);
+        }
+        m_pool.clearIdleCallbacks();
+    } else {
+        m_pool.shutdownAll();
+    }
     // Verification/metric/git tasks run inside task slots; stop them before the cleanup worker checks the folders.
     const auto childTasks = findChildren<goals::ProcessTask *>(QString(), Qt::FindDirectChildrenOnly);
     for (goals::ProcessTask *task : childTasks)
@@ -3563,11 +3607,36 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
         emit finished(exitCode);
         return;
     }
+    QSet<int> preservedSlotNums;
+    QHash<int, workspace::Slot> idleToRelease;
+    if (preserveSharedPool && m_opts.sharedIdleSlots) {
+        QSet<int> warmSlotNums;
+        for (const QString &k : m_pool.keys()) {
+            if (k.startsWith(QLatin1String("slot-")) && m_pool.isWarm(k) && !m_pool.isBusy(k)) {
+                bool ok = false;
+                const int num = k.section(QLatin1Char('|'), 0, 0).mid(5).toInt(&ok);
+                if (ok)
+                    warmSlotNums.insert(num);
+            }
+        }
+        for (auto it = m_idleWarmSlots.begin(); it != m_idleWarmSlots.end(); ++it) {
+            if (warmSlotNums.contains(it.key())) {
+                m_opts.sharedIdleSlots->insert(it.key(), it.value());
+                preservedSlotNums.insert(it.key());
+            } else {
+                idleToRelease.insert(it.key(), it.value());
+            }
+        }
+        m_idleWarmSlots.clear();
+    } else {
+        idleToRelease = std::exchange(m_idleWarmSlots, {});
+    }
     // Nothing stays on the disk: the result is in the refs of the run (ADR-0023). Git refuses to remove a checkout that
     // has something else, and then it stays.
     util::runInWorker(this, [repo = m_state.repoRoot, integration = m_integrationDir, slotsRoot = m_opts.slotsFolder,
                              held = std::exchange(m_taskSlots, {}),
-                             idleHeld = std::exchange(m_idleWarmSlots, {}),
+                             idleHeld = std::move(idleToRelease),
+                             preservedSlotNums,
                              holding = m_runDir + QStringLiteral("/kept")]() mutable {
         for (auto it = held.cbegin(); it != held.cend(); ++it)
             workspace::releaseSlot(it.value(), QString());
@@ -3587,6 +3656,10 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
         }
         const QString folder = workspace::slotFolder(slotsRoot, repo);
         for (const QFileInfo &s : QDir(folder).entryInfoList({ QStringLiteral("zabot-slot-*") }, QDir::Dirs | QDir::NoDotAndDotDot)) {
+            bool ok = false;
+            const int num = s.fileName().mid(11).toInt(&ok);
+            if (ok && preservedSlotNums.contains(num))
+                continue;
             if (workspace::discardIdleSlot(s.absoluteFilePath(), holding, &why) < 0)
                 left << QStringLiteral("%1 (%2)").arg(s.absoluteFilePath(), why);
         }
