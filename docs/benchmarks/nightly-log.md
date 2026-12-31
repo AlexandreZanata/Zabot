@@ -439,6 +439,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** columns absent before → present with values after (`self_evolve: OK`); live battery verified `2/2`, `fitness=1000`.
 - **Commit:** `11bc101` (`feat(self-evolve): show latency columns in markdown report`); GitHub Actions run `52990524905` green.
 - **Validation:** `ctest -R self_evolve_unit` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this Python-only change, `git diff ui/qml/` empty.
+
+## Cycle 37 — 2026-12-31 11:27-04
+
+- **Scenarios:** `compression-random` (`--auto-profile performance`).
+- **Fitness:** `980/1000` (`1/1` independently verified `goal_met`; `cooldown_or_quota`, `timeout_or_hang`)
+  - `compression-random`: baseline `1` → best `4.4968` (independent `4.3339` vs target `4.0`), `goal_met` (`rc=0`), 2 waves, 2 orchestrator turns, `341040` tokens, `614.48 s`, verify `OK`; one worker timeout was salvaged/measured.
+- **Defect found (output contract inspection):** `x-outputs.task_create` listed only `task_id/status/agent/account/warm`, omitting the `deduplicated` field that `toolTaskCreate()` always returns.
+- **Fix:** added `deduplicated` to `x-outputs.task_create` and an assertion in `test_task_wait_timeout_contract`.
+- **Numbers before → after:** contract assertion failed before → passes after; live `compression-random` verified (`4.3339` independent), fitness `980` from real timeout signal.
+- **Commit:** `ad6c306` (`docs(hub): document task_create deduplicated output`); GitHub Actions run `52992628725` green.
+- **Validation:** `ctest -R orchestrator_e2e` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this docs-only change, `git diff ui/qml/` empty.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
