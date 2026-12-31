@@ -308,3 +308,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** invalid `workspace="bogus"` task was accepted (old behavior) → rejected after fix (`addTask` error, deterministic test passes); live battery verified `2/2` (`knapsack 14923`, `routes 44246`), fitness `980` from real worker timeouts.
 - **Commit:** `1156ca5` (`fix(orchestrator): reject invalid task workspace mode`); GitHub Actions run `52961051018` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 26 — 2026-12-31 08:03-04
+
+- **Scenarios:** `refactor-hard`, `steps` (`--auto-profile value`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `refactor-hard`: baseline `74` → best `20` (independent `20.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `59158` tokens, `66.81 s`, verify `OK`.
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 6 waves, 7 orchestrator turns, 83.3% warm reuse, `307873` tokens, `130.53 s`, verify `OK`.
+- **Defect found (contract parity test extended to every tool):** `docs/protocol/schemas/hub-tools.schema.json` advertised `task_create.bot_id/effort/mode` fields that neither the runtime schema nor `toolTaskCreate()` reads, and `x-tools` scopes drifted from runtime for `handoff` (missing orchestrator), `artifact_put` (missing orchestrator) and `message_agent` (missing review).
+- **Fix:** removed the three ignored `task_create` fields from the published schema, aligned the scopes, and extended `tst_connector_gate` `hubSchemaMatchesDocs` to compare required/properties keys and scopes across every documented tool (failed before: `task_create` 14 docs vs 11 runtime properties).
+- **Numbers before → after:** parity test failed before → passes after; live battery verified `2/2` (`refactor-hard 20`, `steps 15`, `fitness=1000`).
+- **Commit:** `45ae8f8` (`fix(hub): align docs schema with runtime contracts`); GitHub Actions run `52961905808` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
