@@ -175,6 +175,17 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} após timeout.")
         return
 
+    if sc == "worker_quota_failover":
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": f"Fallback de quota do worker onda {wave}",
+            "prompt": "SCORE_TARGET=40",
+            "role": "implement",
+            "idempotency_key": f"rsi-worker-quota-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, f"Onda {wave} após fallback do worker.")
+        return
+
     if sc == "quota_failover":
         if ARGS.label == "orch":
             raise RuntimeError("429 quota limit reached")
@@ -207,6 +218,8 @@ def handle_orchestrator(sid, prompt_text):
 
 def handle_worker(cwd, sid, prompt_text, cancel_event=None):
     import time
+    if ARGS.scenario == "worker_quota_failover" and ARGS.label == "w1":
+        raise RuntimeError("429 quota limit reached")
     body = prompt_text.split("\n---\n")[-1]
     if "DELAY_MS=" in body:
         dm = re.search(r"DELAY_MS=(\d+)", body)

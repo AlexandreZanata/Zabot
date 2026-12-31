@@ -324,6 +324,37 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
 
 
+def test_worker_quota_failover_uses_new_profile_pool_key(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "worker_quota_failover", max_waves=1)
+        cfg["agents"]["worker2"] = {
+            "agent": "opencode",
+            "command": sys.executable,
+            "args": ["-u", FAKE_AGENT, "--role", "worker", "--scenario", "worker_quota_failover", "--label", "w2"],
+            "max_concurrent": 1,
+        }
+        cfg["roles"]["implement"] = {"agents": ["worker1", "worker2"], "assign": "failover"}
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "wquota-1"])
+        assert_eq(r.returncode, 0, f"worker_quota_failover rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "wquota-1")
+        assert_eq(st["status"], "goal_met", "worker_quota_failover status")
+        assert_eq(st["best_metric"], 40, "worker_quota_failover best_metric")
+        sessions = []
+        with open(os.path.join(data, "runs", "wquota-1", "journal.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                ev = json.loads(line)
+                if ev.get("type") == "execution.session_opened":
+                    sessions.append(ev.get("payload", {}))
+        w2 = [s for s in sessions if s.get("agent_id") == "worker2"]
+        assert w2, sessions
+        assert all(s["session_id"].endswith("|worker2") for s in w2), w2
+
+
 def test_orchestrator_quota_failover_keeps_prompt(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -405,9 +436,10 @@ def main():
         lambda: test_measurement_budget(z),
         lambda: test_timeout_salvage(z),
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
+        lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
     ):
         fn()
-    print("rsi_e2e: OK (11/11 scenarios)")
+    print("rsi_e2e: OK (12/12 scenarios)")
 
 
 if __name__ == "__main__":

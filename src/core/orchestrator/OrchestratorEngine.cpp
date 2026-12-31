@@ -1780,7 +1780,12 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     QString poolKey = taskPoolKey;
     bool freshOnWarmSlot = false;
     const QString prevKey = m_taskPoolKeys.value(taskId);
-    if (!prevKey.isEmpty() && !m_pool.isBusy(prevKey)) {
+    const bool prevMatchesProfile = !prevKey.isEmpty()
+            && (prevKey.startsWith(QLatin1String("slot-"))
+                ? prevKey.section(QLatin1Char('|'), 1, 1) == t->assignedProfile
+                : (prevKey == QStringLiteral("%1|%2").arg(taskId, t->assignedProfile)
+                   || prevKey.startsWith(QStringLiteral("%1|%2|").arg(taskId, t->assignedProfile))));
+    if (prevMatchesProfile && !m_pool.isBusy(prevKey)) {
         // Keep repair / follow-up turns attached to the same task session.
         poolKey = prevKey;
     } else if (m_cfg.rsi.enabled && m_cfg.rsi.warmSlots && !m_opts.conversation
