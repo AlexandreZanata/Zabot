@@ -50,3 +50,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** `workspace_unit` failed 1/10 isolated runs → 5/5 repeated runs and full `ctest -j4` 21/21 pass; deterministic regression fails before / passes after; `-Werror` build clean; `.deb` built; `check_docs` OK; `ui/qml` diff empty.
 - **Live battery after fix (`primes`, `pairs`, `--auto-profile value`):** fitness `610/1000`; `primes` `goal_met` (`rc=0`, baseline `895.339` → best `0.934`, independent `0.887`, 1 wave, `62.42 s`, verify OK); `pairs` engine `goal_met` (`rc=0`, baseline `181.262` → best `1.354`) but independent metric `1.548` missed target `1.5` → anomaly `unverified_claim` (`98.56 s`, verify OK). Next cycle target: confirm near-target metric claims with fresh samples (or calibrate `pairs` target/confirmation).
 - **Commit:** `4e7eff7` (`fix(workspace): rebuild snapshot index from HEAD to avoid stale stat cache`); GitHub Actions run `52893897107` green.
+
+## Cycle 4 — 2026-12-30 23:54-04
+
+- **Scenarios:** `bugs`, `security` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `bugs`: baseline `8` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `45.30 s`, verify `OK`.
+  - `security`: baseline `4` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `41.82 s`, verify `OK`.
+- **Defect found (Cycle 3 live `pairs`):** engine reported `goal_met` on one lucky timing sample (`1.354`), but an independent fresh sample measured `1.548` above the `1.5` target (`unverified_claim`, fitness `610`). The RSI suite had `samples: 1`, `confirm_samples: 0` for noisy `pairs` (and `primes-hard`), even though `pairs@hard` calibration already warned that the target needs confirmation.
+- **Fix:** configured `pairs` with `samples: 3` (engine + independent median over fresh inputs) and `confirm_samples: 5`, and `primes-hard` with `confirm_samples: 3`; added a `self_evolve.py self-test` guard requiring those confirmation settings (failed before, passes after).
+- **Numbers before → after:** Cycle 3 `pairs` reported best `1.354` / independent `1.548` → `unverified_claim` (fitness `610`); Cycle 4 re-run `pairs` reported best `0.942` / independent `0.922`, `goal_met` verified (`rc=0`, `176.45 s`, verify `OK`, fitness `1000/1000`).
+- **Commit:** `35b0485` (`test(rsi): confirm noisy pairs and primes-hard target claims`); GitHub Actions run `52896848301` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
