@@ -535,6 +535,17 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
     return result
 
 
+def write_reports(out_dir, report):
+    os.makedirs(out_dir, exist_ok=True)
+    json_path = os.path.join(out_dir, "evolution-report.json")
+    md_path = os.path.join(out_dir, "evolution-report.md")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(render_markdown(report))
+    return json_path, md_path
+
+
 def cmd_run(args):
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     with open(args.suite, encoding="utf-8") as f:
@@ -571,12 +582,7 @@ def cmd_run(args):
         "anomaly_summary": summarize_anomalies(results),
         "scenarios": results,
     }
-    json_path = os.path.join(args.out, "evolution-report.json")
-    md_path = os.path.join(args.out, "evolution-report.md")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write(render_markdown(report))
+    json_path, md_path = write_reports(args.out, report)
     print(f"fitness={report['fitness']['score']}")
     print(f"report_json={json_path}")
     print(f"report_md={md_path}")
@@ -671,6 +677,14 @@ def cmd_self_test(_args):
     }
     md = render_markdown(report)
     assert "1000/1000" in md and "steps" in md, md
+
+    # Report files must still be written if the output directory disappeared during a long live run.
+    with tempfile.TemporaryDirectory(prefix="zabot-self-test-") as td:
+        out_dir = os.path.join(td, "removed", "out")
+        jp, mp = write_reports(out_dir, report)
+        assert os.path.isfile(jp) and os.path.isfile(mp), (jp, mp)
+        with open(jp, encoding="utf-8") as fh:
+            assert json.load(fh)["fitness"]["score"] == 1000
 
     # Noisy timing scenarios must confirm near-target claims on fresh samples before claiming goal_met.
     suite_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench", "rsi", "suite.json")
