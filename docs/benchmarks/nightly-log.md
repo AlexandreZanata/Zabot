@@ -294,5 +294,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Defect/improvement found (inspection of RSI worker budget after Cycle 2 prompt-only fix):** the measurement budget was only textual in worker prompts; a worker that ignored it could spend unlimited tool calls until `turn_timeout_s` (the known hard-scenario pattern). `OrchestratorEngine::runTaskAgent()` passed `limits.max_tool_calls` (default `0` = unlimited) to RSI writing workers.
 - **Fix:** added `rsi.worker_max_tool_calls` (default `20`, `0` disables), combined with `limits.max_tool_calls` via `qMin` when set, for RSI writing tasks in `runTaskAgent()`; exhaustion uses the existing step-budget timeout + dirty-worktree salvage path (`step_budget_exceeded=true`). Added `worker_tool_budget` scenario in `tests/fakes/fake_rsi_agent.py` and `test_worker_tool_budget_caps_microbenchmark_loop` in `rsi_e2e` (worker writes `SCORE=40` then loops emitting `tool_call` updates; budget `3` stops it and salvages).
 - **Numbers before → after:** with `rsi.worker_max_tool_calls=3` and `turn_timeout_s=60`, worker loop stops at the step budget and is salvaged (`best=40`, `orchestration.rsi_timeout_salvaged` with `step_budget_exceeded=true`, `<20 s`); regression passes in the full `rsi_e2e` 15/15 suite.
-- **Commit:** `ec9a927` (`perf(rsi): cap RSI worker tool calls`); GitHub Actions run watched green.
+- **Commit:** `ec9a927` (`perf(rsi): cap RSI worker tool calls`); GitHub Actions run `52958762949` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `self_evolve.py self-test` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 25 — 2026-12-31 07:45-04
+
+- **Scenarios:** `knapsack`, `routes` (`--auto-profile value`).
+- **Fitness:** `980/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both, `timeout_or_hang` on `routes`)
+  - `knapsack`: baseline `11684` → best `14923` (independent `14923.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `39416` tokens, `59.42 s`, verify `OK`.
+  - `routes`: baseline `434258` → best `44246` (independent `44246.0`), `goal_met` (`rc=0`), 2 waves, 3 orchestrator turns, `531497` tokens, `593.04 s`, verify `OK`; tasks `t1`/`t2` hit the 240 s turn timeout (`tools=9/10`) and were salvaged and measured (`355766` kept, `582937` discarded), `t3` reached `44246` in `173.6 s`.
+- **Defect found (inspection of task workspace handling):** `TaskGraph::addTask()` accepted any `workspaceMode` string. A malformed `task_create` call with a value other than `new`/`inherit`/`readonly` was treated as a non-worktree writer in the shared integration checkout (`needsWorktree` false, `readOnly` false), weakening INV-07 isolation.
+- **Fix:** `TaskGraph::addTask()` now rejects any workspace mode outside `new`, `inherit`, `readonly` with a clear error; added a rejection assertion to `taskGraphIdempotencyCycleAndDepth`.
+- **Numbers before → after:** invalid `workspace="bogus"` task was accepted (old behavior) → rejected after fix (`addTask` error, deterministic test passes); live battery verified `2/2` (`knapsack 14923`, `routes 44246`), fitness `980` from real worker timeouts.
+- **Commit:** `1156ca5` (`fix(orchestrator): reject invalid task workspace mode`); GitHub Actions run `52961051018` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
