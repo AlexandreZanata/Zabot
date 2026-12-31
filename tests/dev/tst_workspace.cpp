@@ -7,6 +7,7 @@
 #include <QProcess>
 
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace zabot::workspace;
@@ -23,6 +24,7 @@ private slots:
     void deliveryLeavesTheOwnersOldChangesOut();
     void slotsAreReusedAndNothingIsLost();
     void parallelSlotCreationIsSerialized();
+    void releasedSlotDoesNotNeedRescue();
     void interruptedRemovalEnds();
     void slotNeedsFreeSpace();
     void removalChecks_data();
@@ -191,6 +193,36 @@ void TstWorkspace::slotsAreReusedAndNothingIsLost()
 }
 
 // Zabot stops in the middle of the removal of a slot, or right after it: the next try gets to the end.
+void TstWorkspace::releasedSlotDoesNotNeedRescue()
+{
+    TestRepo r;
+    const QString root = r.dir.filePath("slots");
+    const SlotRequest rq{ root, r.path, r.git({ "rev-parse", "HEAD" }), "one", 1, 0 };
+    for (int i = 0; i < 20; ++i) {
+        SlotAnswer a = takeSlot(rq);
+        QVERIFY2(a.slot.valid(), qPrintable(a.error));
+        const QString path = a.slot.path;
+        r.write("done.txt", QByteArray("done-") + QByteArray::number(i) + "\n", path);
+        const Snapshot saved = snapshotFolder(path, QStringLiteral("refs/zabot/test/released-%1").arg(i), "task");
+        QVERIFY2(saved.ok, qPrintable(saved.error));
+        SlotAnswer b;
+        std::thread taker([&]() {
+            for (int attempt = 0; attempt < 2000 && !b.slot.valid(); ++attempt) {
+                SlotAnswer got = takeSlot(rq);
+                if (got.slot.valid())
+                    b = std::move(got);
+                else
+                    std::this_thread::yield();
+            }
+        });
+        releaseSlot(std::exchange(a.slot, {}), saved.commit);
+        taker.join();
+        QVERIFY(b.slot.valid());
+        QVERIFY2(b.rescuedRef.isEmpty(), qPrintable(b.rescuedRef));
+        releaseSlot(std::exchange(b.slot, {}), QString());
+    }
+}
+
 void TstWorkspace::parallelSlotCreationIsSerialized()
 {
     TestRepo r;

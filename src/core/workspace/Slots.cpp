@@ -217,8 +217,8 @@ void releaseSlot(Slot slot, const QString &savedRev)
         meta.insert(QStringLiteral("saved_rev"), savedRev);
     meta.insert(QStringLiteral("owner"), QString());
     meta.insert(QStringLiteral("released_at_ms"), QDateTime::currentMSecsSinceEpoch());
+    writeMeta(slot.path, meta); // publish saved_rev/owner before the lock becomes available
     slot.lock.reset();
-    writeMeta(slot.path, meta); // waiters watch this folder
 }
 
 qint64 discardIdleSlot(const QString &path, const QString &holdingDir, QString *error)
