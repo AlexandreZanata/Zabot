@@ -470,7 +470,7 @@ void TstSession::deliversFromACopyAndDeletesIt()
     const QString commit = a.r.value("commit").toString();
     const auto forgotten = [&]() { // again until the workspace, removed in the background, no longer points to the commit
         b.repo.git({ "worktree", "prune", "--expire=now" });
-        for (const QString &ref : b.repo.git({ "for-each-ref", "--format=%(refname)", "refs/zabot" }).split('\n', Qt::SkipEmptyParts))
+        for (const QString &ref : b.repo.git({ "for-each-ref", "--format=%(refname)", "refs/zabot", "refs/remotes/origin/zabot" }).split('\n', Qt::SkipEmptyParts))
             b.repo.git({ "update-ref", "-d", ref });
         b.repo.git({ "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all" });
         b.repo.git({ "repack", "-a", "-d", "-q" });

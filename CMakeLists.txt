@@ -9,6 +9,7 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_OPTIMIZE_DEPENDENCIES ON)
 
 option(ZABOT_BUILD_APP "Build the QML app (needs WebEngine, PDF, WebChannel and Positioning)" ON)
 option(ZABOT_BUILD_TESTS "Build the tests and register them with CTest" ON)
@@ -342,7 +343,11 @@ if(ZABOT_BUILD_TESTS)
     add_dependencies(tst_session zabotctl)
     foreach(part RANGE 1 3)
         add_test(NAME dev_sessions_${part} COMMAND tst_session --part ${part}/3)
-        set_tests_properties(dev_sessions_${part} PROPERTIES TIMEOUT 400 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        set(dev_sessions_cost 25)
+        if(part EQUAL 3)
+            set(dev_sessions_cost 10)
+        endif()
+        set_tests_properties(dev_sessions_${part} PROPERTIES TIMEOUT 400 COST ${dev_sessions_cost} ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endforeach()
 
     find_package(Python3 COMPONENTS Interpreter)
@@ -350,8 +355,9 @@ if(ZABOT_BUILD_TESTS)
     # The chat view model with a fake agent and a fake app. Needs the Qt modules of the UI, but not WebEngine.
     find_package(Qt6 6.5 QUIET OPTIONAL_COMPONENTS Gui Qml Quick QuickControls2 Svg Sql Network)
     if(Python3_FOUND AND TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND TARGET Qt6::Svg AND TARGET Qt6::Sql)
-        qt_add_executable(tst_connector_chat
-            tests/connectors/tst_connector_chat.cpp
+        find_package(OpenSSL REQUIRED)
+        # Compile the monolith compatibility sources in parallel with zabotctl (no dependency on zabotctl).
+        qt_add_library(zabot_chat_compat STATIC
             src/core/AppItems.h
             src/core/AppItems.cpp
             src/core/Bots.h
@@ -365,14 +371,15 @@ if(ZABOT_BUILD_TESTS)
             src/core/MarkdownSupport.h
             src/core/MarkdownSupport.cpp
         )
-        find_package(OpenSSL REQUIRED)
-        target_link_libraries(tst_connector_chat PRIVATE zabotcore zabotorch zabotgoals Qt6::Gui Qt6::Qml Qt6::Quick
-                              Qt6::QuickControls2 Qt6::Svg Qt6::Sql Qt6::Network Qt6::Test OpenSSL::Crypto util)
+        target_link_libraries(zabot_chat_compat PUBLIC zabotcore zabotorch zabotgoals Qt6::Gui Qt6::Qml Qt6::Quick
+                              Qt6::QuickControls2 Qt6::Svg Qt6::Sql Qt6::Network OpenSSL::Crypto util)
+        qt_add_executable(tst_connector_chat tests/connectors/tst_connector_chat.cpp)
+        target_link_libraries(tst_connector_chat PRIVATE zabot_chat_compat Qt6::Test)
         target_compile_definitions(tst_connector_chat PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
                                    ZABOT_PYTHON="${Python3_EXECUTABLE}")
         add_dependencies(tst_connector_chat zabotctl)
         add_test(NAME connector_chat COMMAND tst_connector_chat)
-        set_tests_properties(connector_chat PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        set_tests_properties(connector_chat PROPERTIES TIMEOUT 180 COST 40 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
         # Dev screen (ADR-0022): its view models on a real core with fake agents.
         qt_add_executable(tst_dev_view
@@ -386,7 +393,7 @@ if(ZABOT_BUILD_TESTS)
         target_compile_definitions(tst_dev_view PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
         add_dependencies(tst_dev_view zabotctl zabot-sandbox)
         add_test(NAME dev_view COMMAND tst_dev_view)
-        set_tests_properties(dev_view PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        set_tests_properties(dev_view PROPERTIES TIMEOUT 180 COST 8 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
         # The planets and logos as Qt draws them.
         qt_add_executable(tst_icons tests/ui/tst_icons.cpp src/core/ImageProviders.h src/core/ImageProviders.cpp src/core/Util.h)
@@ -403,22 +410,22 @@ if(ZABOT_BUILD_TESTS)
         add_test(NAME dev_kill
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dev/test_dev_kill.py
                          --zabotctl $<TARGET_FILE:zabotctl> --zabotd $<TARGET_FILE:zabotd>)
-        set_tests_properties(dev_kill PROPERTIES TIMEOUT 300)
+        set_tests_properties(dev_kill PROPERTIES TIMEOUT 300 COST 8)
         # The cases do not depend on each other: `ctest -j` runs the parts side by side.
         foreach(part RANGE 1 4)
             add_test(NAME goals_e2e_${part}
                      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
                              --zabotctl $<TARGET_FILE:zabotctl> --part ${part}/4)
-            set_tests_properties(goals_e2e_${part} PROPERTIES TIMEOUT 600)
+            set_tests_properties(goals_e2e_${part} PROPERTIES TIMEOUT 600 COST 20)
         endforeach()
         add_test(NAME orchestrator_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_orchestrator_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
-        set_tests_properties(orchestrator_e2e PROPERTIES TIMEOUT 300)
+        set_tests_properties(orchestrator_e2e PROPERTIES TIMEOUT 300 COST 8)
         add_test(NAME rsi_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_rsi_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
-        set_tests_properties(rsi_e2e PROPERTIES TIMEOUT 300)
+        set_tests_properties(rsi_e2e PROPERTIES TIMEOUT 300 COST 8)
         add_test(NAME enterprise_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/enterprise/test_sandbox_and_daemon_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>
@@ -431,7 +438,7 @@ if(ZABOT_BUILD_TESTS)
         set_tests_properties(autorouter_e2e PROPERTIES TIMEOUT 180)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
-        set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)
+        set_tests_properties(bench_probe PROPERTIES TIMEOUT 120 COST 8)
         add_test(NAME self_evolve_unit
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/self_evolve.py self-test)
         set_tests_properties(self_evolve_unit PROPERTIES TIMEOUT 30)
