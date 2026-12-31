@@ -152,6 +152,10 @@ TaskGraph::AddResult TaskGraph::addTask(TaskRecord task, int maxTasks)
         return { false, false, {}, QStringLiteral("title e prompt são obrigatórios.") };
     if (task.idempotencyKey.trimmed().size() < 8)
         return { false, false, {}, QStringLiteral("idempotency_key deve ter pelo menos 8 caracteres.") };
+    if (task.workspaceMode != QLatin1String("new") && task.workspaceMode != QLatin1String("inherit")
+        && task.workspaceMode != QLatin1String("readonly"))
+        return { false, false, {},
+                 QStringLiteral("workspace inválido: %1 (use new, inherit ou readonly).").arg(task.workspaceMode) };
     if (m_idempotency.contains(task.idempotencyKey)) {
         return { true, true, m_idempotency.value(task.idempotencyKey), QString() };
     }

@@ -72,6 +72,14 @@ private slots:
         tooDeep.depth = 4;
         QVERIFY(!g.addTask(tooDeep).ok);
 
+        // Invalid workspace mode rejected (only new/inherit/readonly are allowed).
+        orchestrator::TaskRecord badWs;
+        badWs.title = QStringLiteral("BadWs");
+        badWs.prompt = QStringLiteral("x");
+        badWs.idempotencyKey = QStringLiteral("key-badws-1");
+        badWs.workspaceMode = QStringLiteral("bogus");
+        QVERIFY(!g.addTask(badWs).ok);
+
         // Missing dependency rejected.
         orchestrator::TaskRecord badDep;
         badDep.title = QStringLiteral("BadDep");
