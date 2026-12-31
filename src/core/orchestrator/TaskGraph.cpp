@@ -185,6 +185,7 @@ TaskGraph::AddResult TaskGraph::addTask(TaskRecord task, int maxTasks)
     if (createsCycle(task.taskId, task.dependsOn))
         return { false, false, {}, QStringLiteral("A tarefa criaria um ciclo no grafo.") };
 
+    task.priority = qBound(-10, task.priority, 10);
     task.seq = m_nextSeq++;
     const qint64 t = nowMs();
     if (task.createdAtMs <= 0)

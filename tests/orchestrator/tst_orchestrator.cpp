@@ -124,6 +124,27 @@ private slots:
         QVERIFY(res.cancelled);
     }
 
+    void taskGraphClampsPriority()
+    {
+        orchestrator::TaskGraph g;
+        orchestrator::TaskRecord high;
+        high.title = QStringLiteral("High");
+        high.prompt = QStringLiteral("x");
+        high.idempotencyKey = QStringLiteral("key-high-1");
+        high.priority = 99;
+        const auto rh = g.addTask(high);
+        QVERIFY(rh.ok);
+        QCOMPARE(g.find(rh.taskId)->priority, 10);
+        orchestrator::TaskRecord low;
+        low.title = QStringLiteral("Low");
+        low.prompt = QStringLiteral("x");
+        low.idempotencyKey = QStringLiteral("key-low-01");
+        low.priority = -99;
+        const auto rl = g.addTask(low);
+        QVERIFY(rl.ok);
+        QCOMPARE(g.find(rl.taskId)->priority, -10);
+    }
+
     void taskRecordFromJsonNormalizesUnknownWorkspace()
     {
         const auto bad = orchestrator::TaskRecord::fromJson(QJsonObject{
