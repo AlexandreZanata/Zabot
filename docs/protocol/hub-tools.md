@@ -32,7 +32,7 @@ The `hub` is the **only** MCP server a native agent receives (ADR-0009). It arri
 | `room_handoff`, `mail_send`, `mail_reply`, `mail_inbox`, `file_share`, `file_list`, `file_fetch` | Room tools | `room` | exists |
 | `task_create` | Creates a subtask in the DAG (the router picks the agent if omitted) | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
 | `task_status` | State of one or more tasks, without waiting | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
-| `task_wait` | Event-driven wait (≤ 60 s per call, repeatable) | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
+| `task_wait` | Event-driven wait (≤ 300 s per call, repeatable) | `orchestrator`, `implement` | exists (ADR-0015, `zabotorch`) |
 | `task_result` | Summary, branch, diffstat, verification, artifacts | `orchestrator`, `implement`, `review` | exists (ADR-0015, `zabotorch`) |
 | `task_cancel` | Cancels, cascading by default | `orchestrator` | exists (ADR-0015, `zabotorch`) |
 | `handoff` | Passes the turn with a compact handoff (see `native-agents-and-rotation.md` §6) | `room`, `orchestrator`, `implement`, `review` | exists (ADR-0015, `zabotorch`) |

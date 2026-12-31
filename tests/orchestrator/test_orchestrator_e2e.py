@@ -188,12 +188,20 @@ def test_acp_facade_end_to_end():
     check("agent_message_chunk" in updates, f"missing agent_message_chunk in {updates}")
 
 
+def test_task_wait_timeout_contract():
+    schema_path = os.path.abspath(os.path.join(HERE, "..", "..", "docs", "protocol", "schemas", "hub-tools.schema.json"))
+    with open(schema_path, encoding="utf-8") as f:
+        schema = json.load(f)
+    check(schema["$defs"]["task_wait"]["properties"]["timeout_s"]["maximum"] == 300, schema["$defs"]["task_wait"])
+
+
 TESTS = [
     test_transport_acp_and_verify_fix,
     test_transport_http,
     test_transport_stdio_bridge,
     test_merge_conflict_reported,
     test_acp_facade_end_to_end,
+    test_task_wait_timeout_contract,
 ]
 
 

@@ -126,7 +126,7 @@
       "properties": {
         "task_ids": { "type": "array", "items": { "$ref": "#/$defs/TaskId" }, "minItems": 1, "maxItems": 64, "uniqueItems": true },
         "until": { "enum": ["any", "all"], "default": "any" },
-        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 60, "default": 60 }
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }
       },
       "additionalProperties": false
     },

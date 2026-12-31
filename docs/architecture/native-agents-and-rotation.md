@@ -116,7 +116,7 @@ In-memory bus in `zabotd`. Replaces today's ad hoc delivery (`ChatViewModel::del
   - at least once, with dedupe by `id`;
   - order preserved per (source, target) pair;
   - `agents.message_sent` is persisted before the ack to the sender and `agents.message_delivered` on delivery (WAL commit, no dedicated fsync).
-- **Event-driven waits:** `task_wait` wakes on the first relevant event (timeout ≤ 60 s). No polling (INV-10).
+- **Event-driven waits:** `task_wait` wakes on the first relevant event (timeout ≤ 300 s). No polling (INV-10).
 
 ## 6. Compact handoff
 
