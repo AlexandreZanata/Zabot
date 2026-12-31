@@ -199,6 +199,9 @@ def test_task_wait_timeout_contract():
     avail = schema["$defs"]["agents_available"]["properties"]["role"]["enum"]
     for role in ("implement", "review", "test", "research", "integrate", "algorithm", "heavy", "repair"):
         check(role in avail, f"agents_available role enum missing {role!r}: {avail}")
+    result_outputs = schema["x-outputs"]["task_result"]
+    check("diff" in result_outputs and "diff_ref" not in result_outputs,
+          f"task_result outputs must expose diff instead of diff_ref: {result_outputs}")
 
 
 TESTS = [

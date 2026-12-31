@@ -48,7 +48,7 @@
     "task_create": ["task_id", "status", "agent", "account", "warm"],
     "task_status": ["tasks[].task_id", "tasks[].status", "tasks[].substatus", "tasks[].agent"],
     "task_wait": ["changed[]", "tasks[].task_id", "tasks[].status", "timed_out"],
-    "task_result": ["status", "summary", "branch", "diffstat", "verify", "artifacts[]", "diff_ref"],
+    "task_result": ["task_id", "status", "summary", "branch", "diffstat", "verify", "artifacts[]", "diff", "merged_commit", "wave", "metric", "metric_outcome", "error"],
     "task_cancel": ["cancelled[]"],
     "handoff": ["handoff_id", "delivered", "warm", "queued_position"],
     "board_read": ["entries[].key", "entries[].text", "entries[].version", "entries[].author"],
