@@ -116,3 +116,16 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Live re-run (`primes-hard`, `--max-waves 1`):** `limit_reached` (`rc=4`, expected with 1 wave), baseline `778.362` → best `0.896`, independent `0.902` (target `0.78` not reached); **both parallel tasks created and ran** (`t1-8291a5=1.04` discarded, `t2-391222=0.896` kept; 240 s timeouts, salvaged and measured). No slot-creation failure; `timeout_or_hang` reflects the 240 s worker timeout, `limit_reached` the explicit 1-wave cap.
 - **Commit:** `735448a` (`fix(workspace): serialize worktree prune and add during slot creation`); GitHub Actions run `52902421269` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 10 — 2026-12-31 01:03-04
+
+- **Scenarios:** `lru`, `csv`, `aggregation` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`3/3` independently verified `goal_met`, `0` anomalies)
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `30.49 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `47.49 s`, verify `OK`.
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `37.47 s`, verify `OK`.
+- **Defect found (harness timeout cleanup from Cycle 1/9 `primes-hard` evidence):** `run_scenario()` used `subprocess.run(timeout=...)`, killing `zabotctl` on scenario timeout without letting the engine run its cleanup; the killed run left `integration` and `zabot-slot-*` behind and the harness falsely reported `slot_or_worktree_leak` (e.g. Cycle 1 fitness penalty). It could also leave orphan worktrees/processes after a timed-out scenario.
+- **Fix:** run scenarios with `Popen`; on timeout invoke `zabotctl rsi stop <run_id>` with the run's temporary `ZABOT_DATA_DIR`, wait up to 30 s for graceful exit, then `kill()` as fallback; captured tails still populate the report.
+- **Verification (`--scenario-timeout 5` on `lru`):** before hard-kill left slots/leak; after `status=stopped` (`rc=3`) in `5.07 s`, `timeout_or_hang` only, no `slot_or_worktree_leak`, no orphan processes.
+- **Commit:** `da091bf` (`fix(self-evolve): stop timed-out scenarios gracefully before kill`); GitHub Actions run `52905410440` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
