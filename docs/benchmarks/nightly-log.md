@@ -97,3 +97,13 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** detect only the engine pool response marker `--- resposta [timeout` or `Turno do orquestrador falhou (timeout)` in logs; added `self_evolve.py self-test` cases proving prose is ignored and the real marker is still flagged (failed before, passes after).
 - **Commit:** `7ea13f4` (`fix(self-evolve): detect only engine timeout markers in logs`); GitHub Actions run `52900650680` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 8 — 2026-12-31 00:30-04
+
+- **Scenarios:** `routes-hard` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`, `0` anomalies)
+  - `routes-hard`: baseline `434258` → best `44713` (independent `44713.0` vs target `44800`), `goal_met` (`rc=0`), 1 wave, 1 kept, `75054` tokens, `68.28 s`, verify `OK` (improved from Cycle 3 `192.32 s`).
+- **Defect found (inspection of harness fitness scoring):** `HYGIENE_PENALTIES` omitted `protected_tamper`, `verify_repair_exhausted` and `wave_regression`, so `compute_fitness()` charged `0` for these anomalies; a run whose agent tried to rewrite protected paths could still score `1000/1000`.
+- **Fix:** added penalties `30` / `20` / `25` for those anomaly kinds and a `self_evolve.py self-test` assertion that protected-path tampering lowers fitness (failed before, passes after).
+- **Commit:** `0fd9b7a` (`fix(self-evolve): penalize protected tamper and failed repairs in fitness`); GitHub Actions run `52901547850` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
