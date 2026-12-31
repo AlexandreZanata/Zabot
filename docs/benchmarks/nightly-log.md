@@ -129,3 +129,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Verification (`--scenario-timeout 5` on `lru`):** before hard-kill left slots/leak; after `status=stopped` (`rc=3`) in `5.07 s`, `timeout_or_hang` only, no `slot_or_worktree_leak`, no orphan processes.
 - **Commit:** `da091bf` (`fix(self-evolve): stop timed-out scenarios gracefully before kill`); GitHub Actions run `52905410440` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 11 — 2026-12-31 01:09-04
+
+- **Scenarios:** `steps`, `lru` (`--auto-profile performance`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 5 kept, 60% warm reuse, `278865` tokens, `103.71 s`, verify `OK`.
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `25.31 s` (vs Cycle 10 `30.49 s`), verify `OK`.
+- **Defect found (inspection of harness classification after Cycle 7 timeout fix):** `self_evolve.py` still flagged any log containing `falha ao commitar` as `commit_error`, so an agent merely explaining commit failures in prose could receive a false 30-point hygiene penalty.
+- **Fix:** only count the engine pool failure marker (`--- resposta [failed:` together with `falha ao commitar`); `self_evolve.py self-test` asserts prose is ignored and the real marker is detected (failed before, passes after).
+- **Commit:** `3be680f` (`fix(self-evolve): ignore prose mentions of commit errors in logs`); GitHub Actions run `52906218207` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
