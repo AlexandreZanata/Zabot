@@ -461,6 +461,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** contract assertion failed before → passes after; live `routes-hard` verified `44563.0`, `fitness=980`.
 - **Commit:** `d6a0d51` (`docs(hub): document task_status rsi outputs`); GitHub Actions run `52993353517` green.
 - **Validation:** `ctest -R orchestrator_e2e` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this docs-only change, `git diff ui/qml/` empty.
+
+## Cycle 39 — 2026-12-31 11:46-04
+
+- **Scenarios:** `primes-hard` (`--auto-profile performance`).
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`; `cooldown_or_quota` only)
+  - `primes-hard`: baseline `785.851` → best `0.814` (independent `0.839` vs calibrated target `0.84`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `100694` tokens, `136.46 s`, verify `OK`.
+- **Defect found (schema/engine input bounds):** `TaskGraph::addTask()` checked only non-empty title/prompt; values above the schema limits (`title` 120, `prompt` 32768) were accepted and persisted.
+- **Fix:** reject title > 120 characters and prompt > 32768 characters in `TaskGraph::addTask()`; added `taskGraphRejectsOversizedText` in `orchestrator_unit`.
+- **Numbers before → after:** oversized title/prompt accepted before → rejected after; live `primes-hard` reached target with independent `0.839` (target `0.84`), `fitness=1000`.
+- **Commit:** `8ba9bc3` (`fix(orchestrator): reject oversized task title and prompt`); GitHub Actions run `52994099139` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
