@@ -624,6 +624,8 @@ QString ModelCatalog::bundledCatalogPath()
 {
     const QString appDir = QFileInfo(QCoreApplication::applicationFilePath()).absolutePath();
     const QStringList probes = {
+        appDir + QStringLiteral("/../share/zabot-orq/model-catalog.json"), // installed
+        appDir + QStringLiteral("/share/zabot-orq/model-catalog.json"),    // build folder
         appDir + QStringLiteral("/../docs/benchmarks/model-catalog.json"),
         appDir + QStringLiteral("/../../docs/benchmarks/model-catalog.json"),
         QDir::currentPath() + QStringLiteral("/docs/benchmarks/model-catalog.json"),

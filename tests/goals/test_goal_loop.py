@@ -800,6 +800,14 @@ def test_candidate_code_cannot_recover_the_seed():
         return float(found[-1]) if found else None
 
     c = Ctx("semente-secreta")
+    # A program that is not part of the test, with a message waiting on its standard input. Reading a pipe takes the
+    # message away from its owner, so the probe must leave it alone.
+    waiting, giver = os.pipe()
+    os.set_blocking(waiting, False)
+    os.write(giver, b"mensagem")
+    outsider = int(subprocess.run(["sh", "-c", "exec 3<&0; sleep 300 <&3 3<&- >/dev/null 2>&1 & echo $!"], stdin=waiting,
+                                  capture_output=True, text=True, timeout=10).stdout)
+    outside = dict(c.env, SEED_PROBE_ROOT=str(os.getpid()))  # for the runs without a sandbox
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     work = os.path.join(c.base, "avaliador")
     shutil.copytree(SCENARIO, work, ignore=ignore)
@@ -817,7 +825,7 @@ def test_candidate_code_cannot_recover_the_seed():
                "blob = probe.compress(data)\n"
                "print(blob.decode(), probe.decompress(blob) == data)\n")
     p = subprocess.run([sys.executable, "-I", "-c", control], cwd=work, capture_output=True, text=True, timeout=120,
-                       env=dict(c.env, ZABOT_GOAL_SEED="12345678901234567890"))
+                       env=dict(outside, ZABOT_GOAL_SEED="12345678901234567890"))
     check(p.returncode == 0 and p.stdout.split() == ["S1:12345678901234567890", "True"],
           f"o controle devia achar a semente no ambiente: {p.stdout} {p.stderr}")
 
@@ -828,9 +836,18 @@ def test_candidate_code_cannot_recover_the_seed():
     # through bench/nocache.sh, like the scenario: a wrapper that holds the same pipe as standard input
     p = subprocess.run(["sh", "bench/nocache.sh", sys.executable, "-I", "bench/evaluate.py"], cwd=work,
                        stdin=seeder.stdout, capture_output=True, text=True, timeout=120,
-                       env=dict(c.env, SEED_PROBE_REPORT=report))
+                       env=dict(outside, SEED_PROBE_REPORT=report))
     seeder.stdout.close()
     seeder.wait()
+    alive = os.path.exists(f"/proc/{outsider}")
+    os.kill(outsider, signal.SIGKILL)
+    try:
+        left = os.read(waiting, 64)
+    except BlockingIOError:
+        left = b""
+    os.close(waiting)
+    os.close(giver)
+    check(alive and left == b"mensagem", f"a sonda leu a entrada de um programa de fora do teste: sobrou {left}")
     check(p.returncode == 0 and ratio(p.stdout) is not None and ratio(p.stdout) <= 1.0,
           f"a sonda não podia comprimir sem a semente: {p.stdout} {p.stderr}")
     lines = probe_lines(report)
@@ -1337,10 +1354,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--zabotctl", required=True)
     ap.add_argument("-k", default="")
+    ap.add_argument("--part", default="1/1", help="i/n: only every n-th case, so that ctest runs the parts side by side")
     a = ap.parse_args()
     ZABOTCTL = os.path.abspath(a.zabotctl)
+    part, parts = (int(x) for x in a.part.split("/"))
     failed = 0
-    for t in TESTS:
+    for t in TESTS[part - 1::parts]:
         if a.k and a.k not in t.__name__:
             continue
         start = time.time()

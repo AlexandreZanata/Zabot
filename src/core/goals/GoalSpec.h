@@ -19,6 +19,7 @@ struct AgentProfile {
     QString model;
     QString effort;
     QString mode;
+    QMap<QString, QString> options; // other session options of the agent, set after the model and the effort
     QString command;     // executable that speaks ACP over stdio
     QStringList args;
     QMap<QString, QString> env;

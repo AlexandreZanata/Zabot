@@ -3,6 +3,7 @@
 
 #include "AcpServer.h"
 #include "CatalogCommands.h"
+#include "DevCommands.h"
 #include "EnterpriseCommands.h"
 #include "HubBridge.h"
 #include "core/i18n/Translator.h"
@@ -18,6 +19,7 @@
 #include "core/sandbox/NetProxy.h"
 #include "core/store/ModelTelemetryStore.h"
 #include "core/store/StoreWriter.h"
+#include "core/workspace/Slots.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -67,12 +69,19 @@ int usage(int code)
          "  zabotctl goal list\n"
          "  zabotctl goal clean <run_id> [--all]   (remove worktrees e branches das faixas; --all também o run e o branch best)\n"
          "\n"
-         "  zabotctl run start <orchestrator.json> [--goal TEXTO] [--run-id ID] [--accept-unsandboxed]\n"
+         "  zabotctl run start <orchestrator.json> [--goal TEXTO] [--pool SPEC ...] [--run-id ID] [--accept-unsandboxed]\n"
          "  zabotctl run resume <run_id> [--accept-unsandboxed]\n"
          "  zabotctl run stop <run_id> [--reason TEXTO]\n"
          "  zabotctl run status [<run_id>] [--json]\n"
          "  zabotctl run list\n"
-         "  zabotctl run clean <run_id> [--all]\n"
+         "  zabotctl run clean <run_id> [--all]   (apaga as pastas do run; o que não foi salvo vai para refs/zabot/rescue; --all apaga também o resultado)\n"
+         "\n"
+         "  zabotctl rsi start [<orchestrator.json>] --project DIR --goal TEXTO --pool SPEC ...\n"
+         "      --metric-cmd CMD --metric-pattern REGEX [--direction minimize|maximize] [--target N]\n"
+         "      [--verify-cmd CMD] [--protected PATH,...] [--auto-profile PERFIL]\n"
+         "      [--min-delta N] [--samples N] [--confirm-samples N] [--max-waves N] [--max-concurrent N]\n"
+         "      [--selection best_candidate|wave_integrate] [--turn-timeout S] [--max-hours H] [--run-id ID] [--accept-unsandboxed]\n"
+         "  zabotctl rsi resume|stop|status|list|clean ...\n"
          "\n"
          "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
          "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
@@ -86,6 +95,8 @@ int usage(int code)
          "  zabotctl [--lang pt|en] scm pr|checks|comments|merge [--repo PATH] [--pr ID] [--json]\n"
          "  zabotctl [--lang pt|en] catalog list|show|sync|probe-efforts|keygen|sign|verify|check-missing ...\n"
          "  zabotctl [--lang pt|en] auto recommend|plan|calibrate|savings|set-quota|init --config <orchestrator.json> ...\n"
+         "\n"
+         "  zabotctl project|session|team|space|memory|disk ...   (modo dev; sem argumentos mostra a ajuda)\n"
          "\n"
          "Códigos de saída de goal/run: 0 concluído/meta atingida, 3 parado pelo responsável, 4 limite da spec, 2 falha de preparação.\n"
          "Dados: $ZABOT_DATA_DIR ou ~/.local/share/zabot-orq (goals/<run_id>/, runs/<run_id>/).\n";
@@ -102,6 +113,25 @@ QString optionValue(QStringList &args, const QString &name)
     args.removeAt(i + 1);
     args.removeAt(i);
     return v;
+}
+
+QStringList optionValues(QStringList &args, const QString &name)
+{
+    QStringList out;
+    while (true) {
+        const int i = args.indexOf(name);
+        if (i < 0 || i + 1 >= args.size())
+            break;
+        const QString raw = args.at(i + 1);
+        args.removeAt(i + 1);
+        args.removeAt(i);
+        for (const QString &part : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QString s = part.trimmed();
+            if (!s.isEmpty())
+                out << s;
+        }
+    }
+    return out;
 }
 
 bool takeFlag(QStringList &args, const QString &name)
@@ -506,6 +536,41 @@ int gitSync(const QString &cwd, const QStringList &args, QString *output = nullp
     return p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
 }
 
+// Removes the worktrees of a run that ended (ADR-0023): never forced; what nobody saved goes to a ref first.
+bool retireFolders(const QString &runId, const QStringList &folders)
+{
+    bool all = true;
+    for (const QString &folder : folders) {
+        if (!QFileInfo::exists(folder))
+            continue;
+        if (QFileInfo(folder).isDir() && QDir(folder).isEmpty()) {
+            QDir().rmdir(folder);
+            continue;
+        }
+        QString rescued;
+        const QString holding = zabot::goals::dataRoot() + QStringLiteral("/holding/%1-%2-%3")
+                                        .arg(QDateTime::currentMSecsSinceEpoch()).arg(runId, QFileInfo(folder).fileName());
+        const zabot::workspace::Removal r = zabot::workspace::retireWorktree(folder, holding, &rescued);
+        if (!rescued.isEmpty())
+            out() << "Havia trabalho não salvo em " << folder << ". Ele está guardado em " << rescued << ".\n";
+        if (!r.moved.isEmpty())
+            out() << "Arquivos ignorados pelo git foram guardados por 7 dias em " << holding << ".\n";
+        if (!r.ok) {
+            err() << "Pasta mantida: " << folder << " (" << r.reason << ").\n";
+            all = false;
+        }
+    }
+    return all;
+}
+
+QStringList subfolders(const QString &dir)
+{
+    QStringList l;
+    for (const QFileInfo &f : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+        l << f.absoluteFilePath();
+    return l;
+}
+
 int cmdClean(QStringList args)
 {
     const bool all = takeFlag(args, QStringLiteral("--all"));
@@ -523,10 +588,8 @@ int cmdClean(QStringList args)
     }
     const QString repo = s->repoRoot;
     if (!repo.isEmpty() && QFileInfo(repo).isDir()) {
-        const QStringList lanes = QDir(dir + QStringLiteral("/lanes")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QString &l : lanes)
-            gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"),
-                            dir + QStringLiteral("/lanes/") + l });
+        if (!retireFolders(s->runId, subfolders(dir + QStringLiteral("/lanes"))))
+            return 1;
         gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("prune") });
         QString refs;
         gitSync(repo, { QStringLiteral("for-each-ref"), QStringLiteral("--format=%(refname)"),
@@ -537,7 +600,7 @@ int cmdClean(QStringList args)
             gitSync(repo, { QStringLiteral("update-ref"), QStringLiteral("-d"), ref });
         }
     }
-    QDir(dir + QStringLiteral("/lanes")).removeRecursively();
+    QDir().rmdir(dir + QStringLiteral("/lanes"));
     if (all) {
         QDir(dir).removeRecursively();
         out() << "Run " << args.first() << " removido, inclusive o branch do melhor resultado.\n";
@@ -706,15 +769,150 @@ int runOrchestratorEngine(zabot::orchestrator::OrchestratorConfig cfg,
     return QCoreApplication::exec();
 }
 
-int cmdOrchStart(QStringList args)
+int cmdOrchStart(QStringList args, bool rsiMode)
 {
     const bool accept = takeFlag(args, QStringLiteral("--accept-unsandboxed"));
     const QString runId = optionValue(args, QStringLiteral("--run-id"));
     const QString goalOverride = optionValue(args, QStringLiteral("--goal"));
-    if (args.size() != 1)
+    const QString projectOpt = optionValue(args, QStringLiteral("--project"));
+    const QStringList poolOpts = optionValues(args, QStringLiteral("--pool"));
+    const QString autoProfileOpt = optionValue(args, QStringLiteral("--auto-profile"));
+    const QString metricCmdOpt = optionValue(args, QStringLiteral("--metric-cmd"));
+    const QString metricPatternOpt = optionValue(args, QStringLiteral("--metric-pattern"));
+    const QString directionOpt = optionValue(args, QStringLiteral("--direction"));
+    const QString targetOpt = optionValue(args, QStringLiteral("--target"));
+    const QString minDeltaOpt = optionValue(args, QStringLiteral("--min-delta"));
+    const QString samplesOpt = optionValue(args, QStringLiteral("--samples"));
+    const QString confirmSamplesOpt = optionValue(args, QStringLiteral("--confirm-samples"));
+    const QString verifyCmdOpt = optionValue(args, QStringLiteral("--verify-cmd"));
+    const QStringList protectedOpts = optionValues(args, QStringLiteral("--protected"));
+    const QString maxWavesOpt = optionValue(args, QStringLiteral("--max-waves"));
+    const QString maxConcurrentOpt = optionValue(args, QStringLiteral("--max-concurrent"));
+    const QString selectionOpt = optionValue(args, QStringLiteral("--selection"));
+    const QString turnTimeoutOpt = optionValue(args, QStringLiteral("--turn-timeout"));
+    const QString maxHoursOpt = optionValue(args, QStringLiteral("--max-hours"));
+
+    if (args.size() > 1)
         return usage(1);
+
+    QJsonObject docObj;
+    QString cfgDir = QDir::currentPath();
+    QString cfgPath;
+    if (args.size() == 1) {
+        QFile f(args.first());
+        if (!f.open(QIODevice::ReadOnly)) {
+            err() << "Não foi possível ler " << args.first() << ": " << f.errorString() << "\n";
+            return 1;
+        }
+        QJsonParseError pe{};
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            err() << "JSON inválido em " << args.first() << ": " << pe.errorString() << "\n";
+            return 1;
+        }
+        docObj = doc.object();
+        const QFileInfo fi(args.first());
+        cfgDir = fi.absolutePath();
+        cfgPath = fi.absoluteFilePath();
+    } else if (!rsiMode && poolOpts.isEmpty()) {
+        return usage(1);
+    }
+
+    if (!projectOpt.isEmpty())
+        docObj.insert(QStringLiteral("project"), QFileInfo(projectOpt).absoluteFilePath());
+    else if (!docObj.contains(QStringLiteral("project")))
+        docObj.insert(QStringLiteral("project"), QDir::currentPath());
+
+    if (!goalOverride.isEmpty())
+        docObj.insert(QStringLiteral("goal"), goalOverride);
+    if (!docObj.contains(QStringLiteral("name")))
+        docObj.insert(QStringLiteral("name"), rsiMode ? QStringLiteral("rsi-run") : QStringLiteral("orchestrator-run"));
+
+    if (!poolOpts.isEmpty()) {
+        QJsonArray pArr;
+        for (const QString &ps : poolOpts)
+            pArr.append(ps);
+        docObj.insert(QStringLiteral("pool"), pArr);
+    }
+    if (!autoProfileOpt.isEmpty()) {
+        QJsonObject ao = docObj.value(QStringLiteral("auto")).toObject();
+        ao.insert(QStringLiteral("enabled"), true);
+        ao.insert(QStringLiteral("profile"), autoProfileOpt);
+        docObj.insert(QStringLiteral("auto"), ao);
+    }
+    if (!metricCmdOpt.isEmpty() || !metricPatternOpt.isEmpty() || !directionOpt.isEmpty() || !targetOpt.isEmpty()) {
+        QJsonObject mo = docObj.value(QStringLiteral("metric")).toObject();
+        if (!metricCmdOpt.isEmpty()) mo.insert(QStringLiteral("command"), metricCmdOpt);
+        if (!metricPatternOpt.isEmpty()) mo.insert(QStringLiteral("pattern"), metricPatternOpt);
+        if (!directionOpt.isEmpty()) mo.insert(QStringLiteral("direction"), directionOpt);
+        if (!targetOpt.isEmpty()) {
+            bool ok = false;
+            const double tv = targetOpt.toDouble(&ok);
+            if (!ok) {
+                err() << "Valor inválido em --target: " << targetOpt << "\n";
+                return 1;
+            }
+            mo.insert(QStringLiteral("target"), tv);
+        }
+        docObj.insert(QStringLiteral("metric"), mo);
+    }
+    if (!verifyCmdOpt.isEmpty()) {
+        QJsonObject vo = docObj.value(QStringLiteral("verify")).toObject();
+        vo.insert(QStringLiteral("command"), verifyCmdOpt);
+        docObj.insert(QStringLiteral("verify"), vo);
+    }
+    const bool hasRsiFlag = rsiMode || !minDeltaOpt.isEmpty() || !samplesOpt.isEmpty()
+            || !confirmSamplesOpt.isEmpty() || !protectedOpts.isEmpty()
+            || !maxWavesOpt.isEmpty() || !selectionOpt.isEmpty();
+    if (hasRsiFlag) {
+        QJsonObject ro = docObj.value(QStringLiteral("rsi")).toObject();
+        if (!ro.contains(QStringLiteral("enabled")))
+            ro.insert(QStringLiteral("enabled"), true);
+        if (rsiMode)
+            ro.insert(QStringLiteral("enabled"), true);
+        if (!minDeltaOpt.isEmpty()) ro.insert(QStringLiteral("min_delta"), minDeltaOpt.toDouble());
+        if (!samplesOpt.isEmpty()) ro.insert(QStringLiteral("samples"), samplesOpt.toInt());
+        if (!confirmSamplesOpt.isEmpty()) ro.insert(QStringLiteral("confirm_samples"), confirmSamplesOpt.toInt());
+        if (!maxWavesOpt.isEmpty()) ro.insert(QStringLiteral("max_waves"), maxWavesOpt.toInt());
+        if (!selectionOpt.isEmpty()) ro.insert(QStringLiteral("selection_mode"), selectionOpt);
+        if (!protectedOpts.isEmpty()) {
+            QJsonArray pa = ro.value(QStringLiteral("protected_paths")).toArray();
+            for (const QString &p : protectedOpts)
+                pa.append(p);
+            ro.insert(QStringLiteral("protected_paths"), pa);
+        }
+        docObj.insert(QStringLiteral("rsi"), ro);
+    }
+    if (!maxConcurrentOpt.isEmpty() || !turnTimeoutOpt.isEmpty() || !maxHoursOpt.isEmpty()) {
+        QJsonObject lo = docObj.value(QStringLiteral("limits")).toObject();
+        if (!maxConcurrentOpt.isEmpty()) lo.insert(QStringLiteral("max_concurrent"), maxConcurrentOpt.toInt());
+        if (!turnTimeoutOpt.isEmpty()) lo.insert(QStringLiteral("turn_timeout_s"), turnTimeoutOpt.toInt());
+        if (!maxHoursOpt.isEmpty()) lo.insert(QStringLiteral("max_hours"), maxHoursOpt.toDouble());
+        docObj.insert(QStringLiteral("limits"), lo);
+    }
+
+    const QString effectiveRunId = runId.isEmpty()
+            ? zabot::orchestrator::OrchestratorEngine::newRunId(docObj.value(QStringLiteral("name")).toString(QStringLiteral("rsi-run")))
+            : runId;
+    const bool synthesizedOrPatched = cfgPath.isEmpty() || !poolOpts.isEmpty() || !metricCmdOpt.isEmpty()
+            || !targetOpt.isEmpty() || !maxWavesOpt.isEmpty() || !protectedOpts.isEmpty()
+            || !verifyCmdOpt.isEmpty() || rsiMode;
+    QString effectiveCfgPath = cfgPath;
+    if (synthesizedOrPatched) {
+        const QString rDir = orchRunDirFor(effectiveRunId);
+        if (!rDir.isEmpty()) {
+            QDir().mkpath(rDir);
+            effectiveCfgPath = rDir + QStringLiteral("/config.json");
+            QSaveFile sf(effectiveCfgPath);
+            if (sf.open(QIODevice::WriteOnly)) {
+                sf.write(QJsonDocument(docObj).toJson(QJsonDocument::Indented));
+                sf.commit();
+            }
+        }
+    }
+
     QStringList errors;
-    auto cfg = zabot::orchestrator::loadOrchestratorConfig(args.first(), &errors);
+    auto cfg = zabot::orchestrator::loadOrchestratorConfigFromJson(docObj, cfgDir, effectiveCfgPath, &errors);
     if (!cfg) {
         for (const QString &e : std::as_const(errors))
             err() << "  - " << e << "\n";
@@ -725,7 +923,7 @@ int cmdOrchStart(QStringList args)
         return 1;
     }
     zabot::orchestrator::OrchestratorEngine::Options opts;
-    opts.runId = runId;
+    opts.runId = effectiveRunId;
     opts.goalOverride = goalOverride;
     return runOrchestratorEngine(std::move(*cfg), opts);
 }
@@ -804,11 +1002,26 @@ void printOrchState(const QString &dir, const zabot::orchestrator::OrchestratorS
           << "  estado: " << s.status << (pid != 0 ? QStringLiteral(" (ativo, pid %1)").arg(pid) : QString())
           << (s.stopReason.isEmpty() ? QString() : QStringLiteral(" — ") + s.stopReason) << "\n"
           << "  meta: " << s.goal.left(200) << "\n"
-          << "  branch: " << QString(s.targetRef).remove(QStringLiteral("refs/heads/"))
+          << "  resultado: " << s.targetRef
           << " (" << s.targetRev.left(12) << ")\n"
           << "  tarefas: " << tasks.size() << " · turnos orquestrador: " << s.orchestratorTurns
-          << " · handoffs: " << s.handoffs << " (" << s.warmHandoffs << " quentes)\n"
-          << "  atualizado: " << fmtTime(s.updatedAtMs) << "\n"
+          << " · handoffs: " << s.handoffs << " (" << s.warmHandoffs << " quentes)\n";
+    if (s.baselineMetric || s.bestMetric || s.rsiWave > 0) {
+        out() << "  RSI: onda " << s.rsiWave
+              << " · baseline " << (s.baselineMetric ? QString::number(*s.baselineMetric, 'g', 10) : QStringLiteral("—"))
+              << " · melhor " << (s.bestMetric ? QString::number(*s.bestMetric, 'g', 10) : QStringLiteral("—"))
+              << (s.bestRev.isEmpty() ? QString() : QStringLiteral(" (") + s.bestRev.left(12) + QLatin1Char(')'))
+              << " · aceitas " << s.rsiKept << " · descartadas " << s.rsiDiscarded
+              << " · sem melhora " << s.wavesWithoutImprovement << "\n";
+        const int start = qMax(0, int(s.rsiHistory.size()) - 5);
+        for (int i = start; i < s.rsiHistory.size(); ++i) {
+            const auto &r = s.rsiHistory.at(i);
+            out() << "    [onda " << r.wave << "] " << (r.taskId.isEmpty() ? QStringLiteral("—") : r.taskId)
+                  << " · " << (r.metric ? QString::number(*r.metric, 'g', 10) : QStringLiteral("—"))
+                  << " · " << r.outcome << (r.via.isEmpty() ? QString() : QStringLiteral(" (") + r.via + QLatin1Char(')')) << "\n";
+        }
+    }
+    out() << "  atualizado: " << fmtTime(s.updatedAtMs) << "\n"
           << "  dados: " << dir << "\n";
 }
 
@@ -880,31 +1093,32 @@ int cmdOrchClean(QStringList args)
     }
     const QString repo = s->repoRoot;
     if (!repo.isEmpty() && QFileInfo(repo).isDir()) {
-        const QStringList wts = QDir(dir + QStringLiteral("/workspaces")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QString &w : wts)
-            gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"),
-                            dir + QStringLiteral("/workspaces/") + w });
-        if (QFileInfo::exists(dir + QStringLiteral("/integration")))
-            gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"),
-                            dir + QStringLiteral("/integration") });
+        if (!retireFolders(s->runId, subfolders(dir + QStringLiteral("/workspaces")) << dir + QStringLiteral("/integration")))
+            return 1;
         gitSync(repo, { QStringLiteral("worktree"), QStringLiteral("prune") });
         QString refs;
         gitSync(repo, { QStringLiteral("for-each-ref"), QStringLiteral("--format=%(refname)"),
-                        QStringLiteral("refs/heads/zabot/run/%1/").arg(s->runId) }, &refs);
+                        QStringLiteral("refs/heads/zabot/run/%1/").arg(s->runId), // runs of before ADR-0023
+                        QStringLiteral("refs/zabot/cp/%1/").arg(s->runId),
+                        QStringLiteral("refs/zabot/run/%1/").arg(s->runId) }, &refs);
         for (const QString &ref : refs.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
             if (ref == s->targetRef && !all)
                 continue;
+            if (!all && ref.contains(QStringLiteral("/cp/")))
+                continue; // the files of one turn: small, and the branch of the task is what the owner looks for
+            if (!all && gitSync(repo, { QStringLiteral("merge-base"), QStringLiteral("--is-ancestor"), ref, s->targetRef }) != 0) {
+                out() << "Mantido " << ref << ": tem trabalho que não entrou no resultado (use --all para apagar também).\n";
+                continue;
+            }
             gitSync(repo, { QStringLiteral("update-ref"), QStringLiteral("-d"), ref });
         }
     }
-    QDir(dir + QStringLiteral("/workspaces")).removeRecursively();
-    QDir(dir + QStringLiteral("/integration")).removeRecursively();
+    QDir().rmdir(dir + QStringLiteral("/workspaces"));
     if (all) {
         QDir(dir).removeRecursively();
-        out() << "Run " << args.first() << " removido, inclusive o branch de integração.\n";
+        out() << "Run " << args.first() << " removido, inclusive a referência do resultado.\n";
     } else {
-        out() << "Worktrees removidos. Branch integrado preservado em "
-              << QString(s->targetRef).remove(QStringLiteral("refs/heads/")) << ".\n";
+        out() << "Pastas temporárias removidas. O resultado continua em " << s->targetRef << ".\n";
     }
     return 0;
 }
@@ -956,6 +1170,14 @@ int main(int argc, char **argv)
         err().flush();
         return code;
     }
+    if (top == QLatin1String("gh-bridge"))
+        return zabot::ctl::runGhBridge(args.mid(1));
+    if (top == QLatin1String("keyring-exec"))
+        return zabot::ctl::runKeyringExec(args.mid(1));
+    static const QStringList devGroups{ QStringLiteral("project"), QStringLiteral("session"), QStringLiteral("team"), QStringLiteral("space"),
+                                        QStringLiteral("memory"), QStringLiteral("disk"), QStringLiteral("dev") };
+    if (devGroups.contains(top))
+        return zabot::ctl::runDevCommand(top, args.mid(1));
     if (top == QLatin1String("hub-bridge")) {
         QStringList rest = args.mid(1);
         const QString sock = optionValue(rest, QStringLiteral("--socket"));
@@ -979,13 +1201,14 @@ int main(int argc, char **argv)
         return zabot::ctl::runAcpServer(cfgPath, accept);
     }
 
-    if (top == QLatin1String("run")) {
+    if (top == QLatin1String("run") || top == QLatin1String("rsi")) {
         if (args.size() < 2)
             return usage(1);
+        const bool rsiMode = (top == QLatin1String("rsi"));
         const QString sub = args.at(1);
         QStringList rest = args.mid(2);
         int code = 1;
-        if (sub == QLatin1String("start")) code = cmdOrchStart(rest);
+        if (sub == QLatin1String("start")) code = cmdOrchStart(rest, rsiMode);
         else if (sub == QLatin1String("resume")) code = cmdOrchResume(rest);
         else if (sub == QLatin1String("stop")) code = cmdOrchStop(rest);
         else if (sub == QLatin1String("status")) code = cmdOrchStatus(rest);

@@ -2,8 +2,8 @@
 id: hub-tools
 title: Hub tools (MCP) exposed to agents
 status: current
-updated: 2026-12-21
-related: [ADR-0005, ADR-0009, ADR-0021, arch-native-agents, arch-orchestrator]
+updated: 2026-12-22
+related: [ADR-0005, ADR-0009, ADR-0021, ADR-0024, ADR-0025, arch-native-agents, arch-orchestrator]
 schema: docs/protocol/schemas/hub-tools.schema.json
 ---
 
@@ -40,6 +40,10 @@ The `hub` is the **only** MCP server a native agent receives (ADR-0009). It arri
 | `artifact_put` / `artifact_get` | Artifacts by reference (`me_artifacts`, `ev_blobs`) | all in the run | exists (ADR-0015, `zabotorch`) |
 | `goal_status` / `goal_stop` | State (with alerts) of a continuous goal run and a stop request from the chat or orchestrator, equivalent to `zabotctl goal status/stop` (ADR-0010, ADR-0015) | `chat`, `orchestrator` | exists (`Chat.cpp` + `HubServer`) |
 | `agents_available` | Rotation candidates for a role: warm/cold, quota headroom, average latency | `orchestrator` | exists (ADR-0015, `zabotorch`) |
+| `memory_search` / `memory_read` / `memory_note` | Project memory (ADR-0024), always limited to the session's project. The text comes marked as history, not as instruction | `memory` | exists (dev mode) |
+| `github_find` / `github_call` | GitHub MCP server through the core (ADR-0025): find a tool, call it in the project's repository. Reads are free, writes wait for the owner | `github` | exists (dev mode) |
+| `gh_command` | The session's `gh`. The core classifies the command, runs it with its own token and returns the output | `github` | exists (dev mode) |
+| `deliver` | Asks to deliver the session's work. The owner confirms; the delivery runs when the turn ends | `deliver` | exists (dev mode) |
 
 ## 2. Scopes by role
 
@@ -53,6 +57,7 @@ The principal's token (`id_principals.permissions_json`) defines the set of tool
 | `room` | Room tools + `handoff`, `board_*` |
 | `channel` | `whatsapp_*`, `message_agent`, `list_teammates` (as today) |
 | `connectors` | `find_tools`, `call_tool`. For chat agents without MCP-over-ACP, over HTTP or the stdio bridge |
+| `memory`, `github`, `deliver` | Added by a dev mode session: `memory` to every role, `github` when the project has a repository, `deliver` only to the commander of a session that may write |
 | `chat` | The chat's current set + `task_create` if the bot has the orchestrator role |
 
 ## 3. Latency rules (INV-10)

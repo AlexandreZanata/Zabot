@@ -2,9 +2,11 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
 #include <QDebug>
+#include <QDir>
 #include <QImage>
 #include <QPainter>
 #include "core/Util.h"
@@ -17,6 +19,9 @@
 #include "core/ImageProviders.h"
 #include "core/MarkdownSupport.h"
 #include "core/i18n/Translator.h"
+#include "client/LocalCore.h"
+#include "ui/dev/DevSessionModel.h"
+#include "ui/dev/DevViewModel.h"
 
 using namespace zabot;
 
@@ -26,6 +31,8 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("zabot");
     QCoreApplication::setApplicationName("zabot");
+    // The desktop finds the name and the icon of the window by this id (ADR-0002).
+    QGuiApplication::setDesktopFileName(QStringLiteral("io.github.alexandrezanata.Zabot"));
     QCoreApplication::setApplicationVersion("0.6.4");
     QQuickStyle::setStyle("Basic");
     // The screens are written in PT-BR only: do not mix in catalog messages in the system's language.
@@ -82,6 +89,12 @@ int main(int argc, char *argv[])
         });
     }
     UpdatesViewModel updates(nullptr, &bots);
+    // The dev mode runs in the enterprise core, in a thread of its own and with its own data folder (ADR-0022, INV-12).
+    const QString coreDir = coreDataDir();
+    ui::DevViewModel dev;
+    client::LocalCore core;
+    core.start(coreDir);
+    dev.setCore(&core, coreDir);
 
     QQmlApplicationEngine engine;
 
@@ -92,6 +105,7 @@ int main(int argc, char *argv[])
     // C++ QML types instantiated directly from QML.
     qmlRegisterType<TerminalView>("Zabot", 1, 0, "TerminalView");
     qmlRegisterType<MessagesModel>("Zabot", 1, 0, "MessagesModel");
+    qmlRegisterType<ui::DevSessionModel>("Zabot", 1, 0, "DevSessionModel");
 
     QQmlContext *ctx = engine.rootContext();
     ctx->setContextProperty("App", &appState);
@@ -122,6 +136,7 @@ int main(int argc, char *argv[])
     ctx->setContextProperty("WhatsApp", &whatsapp);
     ctx->setContextProperty("Telegram", &telegram);
     ctx->setContextProperty("Discord", &discord);
+    ctx->setContextProperty("Dev", &dev);
 
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Zabot/ui/qml/startup.qml")));
     QObject *splash = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
@@ -239,6 +254,15 @@ int main(int argc, char *argv[])
             }
         });
         linkPoll->start();
+    }
+    // Saves the main window to a file every second: the before and after pictures of a screen (INV-02).
+    if (const QString shot = qEnvironmentVariable("ZABOT_TEST_SCREENSHOT"); !shot.isEmpty()) {
+        auto *camera = new QTimer(&app);
+        QObject::connect(camera, &QTimer::timeout, &app, [&engine, shot]() {
+            if (auto *window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().last()))
+                window->grabWindow().save(shot);
+        });
+        camera->start(1000);
     }
     const int quitMs = qEnvironmentVariableIntValue("ZABOT_TEST_QUIT_MS");
     if (quitMs > 0)

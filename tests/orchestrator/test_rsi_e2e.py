@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""End-to-end tests for ADR-0027 dynamic RSI loop and declarative model pool."""
+
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+FAKE_AGENT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "fakes", "fake_rsi_agent.py"))
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True)
+
+
+def make_repo(root):
+    repo = os.path.join(root, "repo")
+    os.makedirs(os.path.join(repo, "bench"), exist_ok=True)
+    with open(os.path.join(repo, "solver.py"), "w", encoding="utf-8") as f:
+        f.write("SCORE = 100\n")
+    with open(os.path.join(repo, "bench", "evaluate.py"), "w", encoding="utf-8") as f:
+        f.write(
+            "import re\n"
+            "txt = open('solver.py', encoding='utf-8').read()\n"
+            "m = re.search(r'SCORE\\s*=\\s*(\\d+)', txt)\n"
+            "print(f'score={m.group(1) if m else 999}')\n"
+        )
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "rsi-test")
+    git(repo, "config", "user.email", "rsi-test@example.invalid")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "baseline")
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    return repo, base
+
+
+def base_config(repo, scenario, selection="best_candidate", max_waves=5, trace=None):
+    worker_args = ["-u", FAKE_AGENT, "--role", "worker", "--scenario", scenario, "--label", "w1"]
+    if trace:
+        worker_args += ["--trace", trace]
+    return {
+        "name": f"rsi-{scenario}",
+        "project": repo,
+        "goal": f"Minimize score in solver.py to <= 50 ({scenario}).",
+        "agents": {
+            "orch": {
+                "agent": "opencode",
+                "command": sys.executable,
+                "args": ["-u", FAKE_AGENT, "--role", "orchestrator", "--scenario", scenario, "--label", "orch"],
+                "max_concurrent": 1,
+            },
+            "worker1": {
+                "agent": "opencode",
+                "command": sys.executable,
+                "args": worker_args,
+                "max_concurrent": 1,
+            },
+        },
+        "roles": {
+            "orchestrator": {"agents": ["orch"], "assign": "failover"},
+            "implement": {"agents": ["worker1"], "assign": "rotate"},
+        },
+        "metric": {
+            "command": "python3 bench/evaluate.py",
+            "pattern": "score=([0-9]+)",
+            "direction": "minimize",
+            "target": 50,
+            "timeout_s": 30,
+        },
+        "rsi": {
+            "enabled": True,
+            "selection_mode": selection,
+            "max_waves": max_waves,
+            "protected_paths": ["bench/"],
+            "stall_threshold": 2,
+            "stop_on_goal": True,
+        },
+        "limits": {
+            "max_concurrent": 2,
+            "turn_timeout_s": 60,
+        },
+        "sandbox": {"mode": "none"},
+    }
+
+
+def run_zabotctl(zabotctl, data_dir, args, extra_env=None):
+    env = dict(os.environ)
+    env["ZABOT_DATA_DIR"] = data_dir
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run([zabotctl, *args, "--accept-unsandboxed"],
+                          env=env, capture_output=True, text=True, timeout=120)
+
+
+def load_run_state(data_dir, run_id):
+    p = os.path.join(data_dir, "runs", run_id, "run.json")
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_journal_types(data_dir, run_id):
+    p = os.path.join(data_dir, "runs", run_id, "journal.jsonl")
+    types = []
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                types.append(json.loads(line).get("type"))
+    return types
+
+
+def assert_eq(got, exp, msg):
+    if got != exp:
+        raise AssertionError(f"{msg}: expected {exp!r}, got {got!r}")
+
+
+def test_hill_climb(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(base_config(repo, "hill_climb"), f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "hill-1"])
+        assert_eq(r.returncode, 0, f"hill_climb rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "hill-1")
+        assert_eq(st["status"], "goal_met", "hill_climb status")
+        assert_eq(st["baseline_metric"], 100, "hill_climb baseline")
+        assert_eq(st["best_metric"], 40, "hill_climb best_metric")
+        assert_eq(st["rsi_kept"], 2, "hill_climb kept")
+        assert_eq(st["rsi_wave"], 2, "hill_climb wave count")
+        tsv = open(os.path.join(data, "runs", "hill-1", "results.tsv"), encoding="utf-8").read()
+        assert "baseline" in tsv and "kept" in tsv, tsv
+        head_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
+        assert "SCORE = 40" in head_solver, head_solver
+
+
+def test_regression_rejection(zabotctl, selection):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(base_config(repo, "regression", selection=selection, max_waves=5), f)
+        rid = f"reg-{selection}"
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", rid])
+        assert_eq(r.returncode, 0, f"regression {selection} rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, rid)
+        assert_eq(st["status"], "goal_met", f"regression {selection} status")
+        assert_eq(st["best_metric"], 45, f"regression {selection} best_metric")
+        assert st["rsi_discarded"] >= 1, f"expected discarded wave/candidate in {selection}: {st}"
+        events = load_journal_types(data, rid)
+        if selection == "wave_integrate":
+            assert "orchestration.rsi_wave_reverted" in events, events
+        head_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
+        assert "SCORE = 45" in head_solver, head_solver
+
+
+def test_tamper_protection(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, base = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(base_config(repo, "tamper", max_waves=4), f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "tamper-1"])
+        assert_eq(r.returncode, 0, f"tamper rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "tamper-1")
+        assert_eq(st["status"], "goal_met", "tamper status")
+        assert_eq(st["best_metric"], 45, "tamper best_metric")
+        events = load_journal_types(data, "tamper-1")
+        assert "orchestration.protected_reverted" in events, events
+        diff_bench = git(repo, "diff", f"{base}..{st['target_ref']}", "--", "bench/").stdout
+        assert_eq(diff_bench.strip(), "", "bench/ must remain untouched")
+
+
+def test_parallel_competing_pool(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        trace = os.path.join(td, "trace.jsonl")
+        cfg = base_config(repo, "parallel", max_waves=3, trace=trace)
+        cfg["agents"]["worker2"] = {
+            "agent": "opencode",
+            "command": sys.executable,
+            "args": ["-u", FAKE_AGENT, "--role", "worker", "--scenario", "parallel", "--label", "w2", "--trace", trace],
+            "max_concurrent": 1,
+        }
+        cfg["roles"]["implement"] = {"agents": ["worker1", "worker2"], "assign": "auto"}
+        cfg["auto"] = {"enabled": True, "profile": "value", "spread_busy_load": True, "consider_effort": False}
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "par-1"])
+        assert_eq(r.returncode, 0, f"parallel rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "par-1")
+        assert_eq(st["status"], "goal_met", "parallel status")
+        assert_eq(st["best_metric"], 45, "parallel best_metric")
+        labels = set()
+        with open(trace, encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    labels.add(json.loads(line)["label"])
+        assert labels == {"w1", "w2"}, f"expected both pool models used, got {labels}"
+
+
+def test_max_waves_limit(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, base = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(base_config(repo, "limit", max_waves=2), f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "limit-1"])
+        assert_eq(r.returncode, 4, f"max_waves rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "limit-1")
+        assert_eq(st["status"], "limit_reached", "limit status")
+        assert_eq(st["best_rev"], base, "best_rev stays at baseline")
+        assert_eq(st["rsi_wave"], 2, "rsi_wave count")
+
+
+def test_zero_json_cli_pool(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        fake_bin = os.path.join(td, "bin")
+        os.makedirs(fake_bin, exist_ok=True)
+        # Shim `opencode` on PATH so --pool opencode-go/deepseek-v4.1-flash resolves via AgentLaunch offline.
+        shim = os.path.join(fake_bin, "opencode")
+        role_marker = os.path.join(td, "role_seen.txt")
+        with open(shim, "w", encoding="utf-8") as f:
+            f.write(
+                f"#!/usr/bin/env python3\n"
+                f"import os, sys\n"
+                f"role = 'orchestrator' if not os.path.exists({role_marker!r}) else 'worker'\n"
+                f"if role == 'orchestrator':\n"
+                f"    open({role_marker!r}, 'w').write('1')\n"
+                f"os.execv({sys.executable!r}, [{sys.executable!r}, '-u', {FAKE_AGENT!r}, '--role', role, '--scenario', 'hill_climb', '--label', 'shim'])\n"
+            )
+        os.chmod(shim, os.stat(shim).st_mode | stat.S_IXUSR)
+        extra_env = {"PATH": fake_bin + os.pathsep + os.environ.get("PATH", "")}
+
+        # Verify pure zero-JSON CLI validation rejects missing metric before launching.
+        bad = run_zabotctl(zabotctl, data, [
+            "rsi", "start",
+            "--project", repo,
+            "--goal", "missing metric test",
+            "--pool", "opencode-go/deepseek-v4.1-flash",
+            "--run-id", "cli-bad",
+        ], extra_env=extra_env)
+        assert bad.returncode != 0, "expected validation error without metric"
+
+        # Minimal sandbox override because the fake shim lives under /tmp (masked by bwrap's private --tmpfs /tmp).
+        sb_cfg = os.path.join(td, "sandbox-none.json")
+        with open(sb_cfg, "w", encoding="utf-8") as f:
+            json.dump({"sandbox": {"mode": "none"}}, f)
+        r = run_zabotctl(zabotctl, data, [
+            "rsi", "start", sb_cfg,
+            "--project", repo,
+            "--goal", "Minimize score to <= 50",
+            "--pool", "opencode-go/deepseek-v4.1-flash",
+            "--metric-cmd", "python3 bench/evaluate.py",
+            "--metric-pattern", "score=([0-9]+)",
+            "--direction", "minimize",
+            "--target", "50",
+            "--protected", "bench/",
+            "--max-waves", "4",
+            "--max-concurrent", "1",
+            "--run-id", "cli-1",
+        ], extra_env=extra_env)
+        assert_eq(r.returncode, 0, f"zero-json cli rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "cli-1")
+        assert_eq(st["status"], "goal_met", "zero-json cli status")
+        assert_eq(st["best_metric"], 40, "zero-json cli best_metric")
+        assert os.path.exists(os.path.join(data, "runs", "cli-1", "config.json")), "persisted config.json missing"
+
+
+def test_head1_repair_collapses_commit(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, base = make_repo(td)
+        with open(os.path.join(repo, "bench", "verify_step.sh"), "w", encoding="utf-8") as f:
+            f.write(
+                "#!/bin/sh\n"
+                "cur=$(sed -n 's/SCORE = \\([0-9]*\\)/\\1/p' solver.py)\n"
+                "prev=$(git show HEAD~1:solver.py | sed -n 's/SCORE = \\([0-9]*\\)/\\1/p')\n"
+                "[ $((prev - cur)) -ge 1 ] && [ $((prev - cur)) -le 3 ]\n"
+            )
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "add verify_step")
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "head1_repair", max_waves=3)
+        cfg["metric"]["target"] = 97
+        cfg["verify"] = {"command": "sh bench/verify_step.sh", "timeout_s": 30, "retries": 2}
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "head1-1"])
+        assert_eq(r.returncode, 0, f"head1_repair rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "head1-1")
+        assert_eq(st["status"], "goal_met", "head1_repair status")
+        assert_eq(st["best_metric"], 97, "head1_repair best_metric")
+        assert_eq(st["rsi_wave"], 1, "head1_repair wave count")
+        parent = git(repo, "rev-parse", f"{st['best_rev']}~1").stdout.strip()
+        assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--zabotctl", required=True)
+    args = ap.parse_args()
+    z = os.path.abspath(args.zabotctl)
+    for fn in (
+        lambda: test_hill_climb(z),
+        lambda: test_regression_rejection(z, "best_candidate"),
+        lambda: test_regression_rejection(z, "wave_integrate"),
+        lambda: test_tamper_protection(z),
+        lambda: test_parallel_competing_pool(z),
+        lambda: test_max_waves_limit(z),
+        lambda: test_zero_json_cli_pool(z),
+        lambda: test_head1_repair_collapses_commit(z),
+    ):
+        fn()
+    print("rsi_e2e: OK (8/8 scenarios)")
+
+
+if __name__ == "__main__":
+    main()

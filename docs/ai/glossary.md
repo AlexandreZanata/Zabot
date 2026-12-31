@@ -30,13 +30,27 @@ The **PT-BR** column is the term as the product UI shows it (the UI stays in PT-
 | Messaging channel | Canal de mensagens | `ChannelViewModel` | `channels/<platform>.json` | WhatsApp, Telegram or Discord via a Go sidecar |
 | Sidecar | Sidecar | `SidecarHost` | — | The channel's Go process; JSON-per-line protocol `{id, op, args}` |
 | Routine | Rotina | `RoutinesViewModel` | `routines/<bot>.json`, `bt_routines`, `bt_runs` | Scheduled (cron etc.) or event-triggered execution |
-| Project | Projeto | `ProjectService` | `pj_projects` | Git repository with `.zabot/project.toml` |
+| Project | Projeto | `DevService`, `projects/*` | `pj_projects` | Local folder, GitHub repository, or both |
 | Run | Run | `RunService`, `run_id` | `or_runs` | Top-level request that produces a task graph |
 | Task | Tarefa | `task_id` | `or_run_board`, `or_task_specs` | DAG node: one agent, one worktree, one principal |
 | Principal | Principal | `principal_id` | `id_principals` | Identity of an agent's session in a task (token, scope, depth ≤ 3) |
 | Epoch | Epoch | `boot_epoch` | `id_principals`, `or_task_specs` | Identifier of a core execution; changes on every start and marks tasks `interrupted` |
 | Worktree | Worktree | `WorktreeManager` | `ws_workspaces` | The task's own git checkout |
-| Checkpoint | Checkpoint | `CheckpointService` | `ws_checkpoints` | Per-turn snapshot at `refs/zabot/cp/<task>/<turn>` |
+| Dev session | Sessão | `DevSession`, `session_id` | `dv_sessions`, `dv_messages` | One window inside a project, without a bot (ADR-0022) |
+| Team | Equipe | `team/set` | `dv_teams` | Who does each role: agent, space, model and effort, in order |
+| Commander | Quem comanda | role `orchestrator` | `dv_teams.role` | The agent that talks to the owner and divides the work |
+| Heavy work | Trabalho pesado | role `heavy` | `dv_teams.role` | Large changes, hard bugs, architecture |
+| Light work | Trabalho leve | role `implement` | `dv_teams.role` | Small changes, tests, text |
+| Temporary copy, slot | Cópia temporária | `workspace::Slot` | `<data>/workspaces/<repo>/zabot-slot-N` | Reusable detached checkout for a second writer (ADR-0023) |
+| Write lease | Pasta em uso | `DevService` lease | `workspaces.lease_taken` | Only one session writes in the project folder at a time |
+| Delivery | Entrega | `sessions/deliver` | `workspaces.delivered` | Commit, push confirmed by GitHub, pull request |
+| Receipt | Recibo | `ws_receipts` | `ws_receipts` | Proof that the work is on GitHub and in the memory; nothing is deleted without it |
+| Held | Retida | state `held` | `dv_sessions.state_reason` | Delivered, but the folder stays because a check failed |
+| Holding area | Em espera por 7 dias | `<data>/holding` | `ws_receipts.holding_path` | Ignored files that nobody could recognize, kept before the deletion |
+| Space | Espaço | `spaces/*` | `sp_spaces`, `sp_accounts` | Named group of second logins (ADR-0026) |
+| This computer | Este computador | empty `space_id` | — | The normal login of each agent, without any variable |
+| Project memory | Memória do projeto | `MemoryClient` | ai-memory in `<data>/memory` | One memory per project, whatever the folder, agent or account (ADR-0024) |
+| Checkpoint | Checkpoint | `CheckpointService` | `ws_checkpoints` | Per-turn snapshot at `refs/zabot/run/<run>/cp/<task>/<turn>` |
 | CAS merge | Merge CAS | `MergeService` | `ws_merge_ops` | `merge-tree` + `update-ref` with an expected value |
 | Warm pool | Pool quente | `AgentPool` | — | Pre-started ACP sessions, ready for `session/prompt` |
 | Handoff | Handoff | `HandoffComposer` | `te_handoffs` | Passing the turn between agents with a summary, next step and references |

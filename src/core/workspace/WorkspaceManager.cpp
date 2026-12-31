@@ -82,50 +82,6 @@ void WorktreeManager::verifyGitLink(const QString &repoRoot, const QString &work
     }
 }
 
-void WorktreeManager::ensureWorktree(QObject *ctx, const QString &repoRoot, const QString &worktreePath,
-                                     const QString &branchName, const QString &baseRev,
-                                     std::function<void(bool, const WorktreeInfo &, const QString &)> done)
-{
-    WorktreeInfo info;
-    info.path = worktreePath;
-    info.branch = branchName.startsWith(QLatin1String("refs/"))
-            ? branchName
-            : (QStringLiteral("refs/heads/") + branchName);
-    info.baseRev = baseRev;
-
-    if (QFileInfo::exists(worktreePath + QStringLiteral("/.git"))) {
-        verifyGitLink(repoRoot, worktreePath);
-        done(true, info, QString());
-        return;
-    }
-    QDir().mkpath(QFileInfo(worktreePath).absolutePath());
-    const QString shortBranch = QString(info.branch).remove(QStringLiteral("refs/heads/"));
-    goals::git::run(ctx, repoRoot,
-                    { QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("-B"), shortBranch,
-                      worktreePath, baseRev },
-                    [info, done](const ProcessResult &r) {
-        if (!r.ok()) {
-            done(false, info, QStringLiteral("Falha ao criar worktree (%1): %2")
-                                      .arg(info.path, QString::fromUtf8(r.output).trimmed().left(300)));
-            return;
-        }
-        done(true, info, QString());
-    });
-}
-
-void WorktreeManager::removeWorktree(QObject *ctx, const QString &repoRoot, const QString &worktreePath,
-                                     std::function<void(bool, const QString &)> done)
-{
-    goals::git::run(ctx, repoRoot,
-                    { QStringLiteral("worktree"), QStringLiteral("remove"), QStringLiteral("--force"), worktreePath },
-                    [ctx, repoRoot, done](const ProcessResult &r) {
-        goals::git::run(ctx, repoRoot, { QStringLiteral("worktree"), QStringLiteral("prune") },
-                        [r, done](const ProcessResult &) {
-            done(r.ok(), r.ok() ? QString() : QString::fromUtf8(r.output).trimmed());
-        });
-    });
-}
-
 void WorktreeManager::commitAll(QObject *ctx, const QString &worktreePath, const QString &message,
                                 std::function<void(bool, bool, const QString &, const QString &)> done)
 {
@@ -144,10 +100,11 @@ void WorktreeManager::commitAll(QObject *ctx, const QString &worktreePath, const
             return;
         }
         goals::git::sequence(ctx, worktreePath,
-                             { { QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--"),
-                                 QStringLiteral("."), QStringLiteral(":(exclude)__pycache__/"),
-                                 QStringLiteral(":(exclude)**/__pycache__/"),
-                                 QStringLiteral(":(exclude)*.pyc"), QStringLiteral(":(exclude)*.pyo") },
+                             { { QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--"), QStringLiteral(".") },
+                               { QStringLiteral("rm"), QStringLiteral("--cached"), QStringLiteral("-r"), QStringLiteral("-f"),
+                                 QStringLiteral("--ignore-unmatch"), QStringLiteral("--"),
+                                 QStringLiteral("__pycache__"), QStringLiteral("*/__pycache__"),
+                                 QStringLiteral("*.pyc"), QStringLiteral("*.pyo") },
                                goals::git::commitArgs(message) },
                              [ctx, worktreePath, done](bool ok, const QString &err) {
             if (!ok) {

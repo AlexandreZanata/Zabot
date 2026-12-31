@@ -260,7 +260,7 @@ systemd-run --user --unit zabot-goal-routes --same-dir \
 zabotctl goal status routes-1
 zabotctl goal stop routes-1 --reason "reviewing the results"
 zabotctl goal resume routes-1
-zabotctl goal clean routes-1          # removes the lanes' worktrees and branches; keeps best
+zabotctl goal clean routes-1          # removes the lanes' worktrees and branches; keeps best; unsaved work goes to refs/zabot/rescue
 git log zabot/goal/routes-1/best      # the result: only measured and verified improvements
 ```
 

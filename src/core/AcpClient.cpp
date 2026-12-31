@@ -8,6 +8,9 @@
 #include <QDebug>
 #include <QUuid>
 
+#include <algorithm>
+#include <utility>
+
 namespace zabot {
 
 AcpClient::AcpClient(QObject *parent) : QObject(parent)
@@ -180,10 +183,53 @@ void AcpClient::sendLoadSessionRequest()
     });
 }
 
+// The values of a select may come in named groups: everybody here reads a plain list.
+static QJsonArray withoutGroups(const QJsonArray &configs)
+{
+    QJsonArray out;
+    for (const QJsonValue &v : configs) {
+        QJsonObject c = v.toObject();
+        QJsonArray flat;
+        for (const QJsonValue &o : c.value("options").toArray()) {
+            if (!o.toObject().contains("options")) {
+                flat.append(o);
+                continue;
+            }
+            for (const QJsonValue &inner : o.toObject().value("options").toArray())
+                flat.append(inner);
+        }
+        if (c.contains("options"))
+            c.insert("options", flat);
+        out.append(c);
+    }
+    return out;
+}
+
+// Agents without a model option may list their models apart (Gemini CLI). Told as the option that the others have.
+static QJsonObject modelsAsOption(const QJsonObject &models)
+{
+    QJsonArray values;
+    for (const QJsonValue &v : models.value("availableModels").toArray()) {
+        const QJsonObject m = v.toObject();
+        values.append(QJsonObject{ { "value", m.value("modelId") }, { "name", m.value("name") }, { "description", m.value("description") } });
+    }
+    return { { "id", "model" }, { "name", "Model" }, { "category", "model" }, { "type", "select" },
+             { "currentValue", models.value("currentModelId") }, { "options", values } };
+}
+
 void AcpClient::handleNewSession(const QJsonObject &result)
 {
     m_sessionId = result.value("sessionId").toString();
-    const QJsonArray configs = result.value("configOptions").toArray();
+    QJsonArray configs = withoutGroups(result.value("configOptions").toArray());
+    const bool hasModel = std::any_of(configs.cbegin(), configs.cend(), [](const QJsonValue &v) {
+        return v.toObject().value("id").toString() == QLatin1String("model") || v.toObject().value("category").toString() == QLatin1String("model");
+    });
+    const QJsonObject models = result.value("models").toObject();
+    m_modelBySetModel = !hasModel && !models.value("availableModels").toArray().isEmpty();
+    if (m_modelBySetModel)
+        configs.append(modelsAsOption(models));
+    m_configs = configs;
+    m_extraQueued = false;
     emit configOptionsReady(configs.toVariantList(), result.value("modes").toObject().value("availableModes").toArray().toVariantList());
     m_configQueue.clear();
     m_currentModel.clear();
@@ -241,17 +287,36 @@ void AcpClient::handleNewSession(const QJsonObject &result)
     applyNextConfig();
 }
 
+void AcpClient::setConfigOption(const QString &id, const QJsonValue &value, const ConfigReply &reply)
+{
+    const bool setModel = m_modelBySetModel && id == m_modelConfigId;
+    const QJsonObject p = setModel ? QJsonObject{ { "sessionId", m_sessionId }, { "modelId", value } }
+                                   : QJsonObject{ { "sessionId", m_sessionId }, { "configId", id }, { "value", value } };
+    sendRequest(setModel ? QStringLiteral("session/set_model") : QStringLiteral("session/set_config_option"), p, [this, reply](const QJsonObject &resp) {
+        const QJsonObject result = resp.value("result").toObject();
+        if (result.contains("configOptions"))
+            m_configs = withoutGroups(result.value("configOptions").toArray());
+        reply(m_configs, resp.value("error").toObject());
+    });
+}
+
 void AcpClient::applyNextConfig()
 {
+    if (m_configQueue.isEmpty() && !std::exchange(m_extraQueued, true)) {
+        for (const QJsonValue &v : std::as_const(m_configs)) {
+            const QJsonObject c = v.toObject();
+            const QString wanted = m_extraOptions.value(c.value("id").toString());
+            const QJsonArray values = c.value("options").toArray();
+            const bool offered = std::any_of(values.cbegin(), values.cend(), [&](const QJsonValue &o) { return o.toObject().value("value").toString() == wanted; });
+            if (!wanted.isEmpty() && offered && c.value("currentValue").toString() != wanted)
+                m_configQueue.append({ c.value("id").toString(), wanted });
+        }
+    }
     if (!m_configQueue.isEmpty()) {
         const auto item = m_configQueue.takeFirst();
-        QJsonObject p;
-        p.insert("sessionId", m_sessionId);
-        p.insert("configId", item.first);
-        p.insert("value", item.second);
-        sendRequest("session/set_config_option", p, [this, item](const QJsonObject &resp) {
-            if (resp.contains("error")) {
-                const QString message = resp.value("error").toObject().value("message").toString();
+        setConfigOption(item.first, item.second, [this, item](const QJsonArray &newConfigs, const QJsonObject &error) {
+            if (!error.isEmpty()) {
+                const QString message = error.value("message").toString();
                 if (item.first == m_modelConfigId && m_strictModel) {
                     emit configRejected(item.first, item.second.toString(), message);
                     return;
@@ -259,7 +324,6 @@ void AcpClient::applyNextConfig()
             } else if (item.first == m_modelConfigId) {
                 m_currentModel = item.second.toString();
                 // Re-sync effort against the newly selected model's configOptions (ADR-0019).
-                const QJsonArray newConfigs = resp.value("result").toObject().value("configOptions").toArray();
                 if (!newConfigs.isEmpty() && !m_requestedEffort.isEmpty() && m_requestedEffort != QLatin1String("default")) {
                     for (int i = m_configQueue.size() - 1; i >= 0; --i) {
                         const QString qid = m_configQueue.at(i).first;
@@ -312,6 +376,8 @@ void AcpClient::flushPrompt()
     m_hasPendingPrompt = false;
     m_promptActive = true;
     QJsonArray blocks = m_pendingPrompt;
+    if (m_firstPrompt && !m_newSessionNote.isEmpty() && (m_resumeSessionId.isEmpty() || m_sessionId != m_resumeSessionId))
+        blocks.prepend(QJsonObject{ { "type", "text" }, { "text", m_newSessionNote + QStringLiteral("\n\n---\n\n") } });
     if (m_firstPrompt && !m_supportsSystemPrompt && !m_systemPrompt.isEmpty()) {
         QJsonObject ctx;
         ctx.insert("type", "text");
@@ -424,13 +490,15 @@ bool AcpClient::fsAllowed(const QString &path) const
     if (m_fsRoots.isEmpty()) {
         // No roots: the agent works anywhere the user does, except in zabot's own data (connector secrets and access,
         // approval settings, other agents' folders). Serving those would let it skip the connector gate (ADR-0021).
-        const QString data = QFileInfo(dataDir()).canonicalFilePath();
-        if (!isUnder(resolved, data))
-            return true;
-        for (const QString &own : m_fsOwn)
-            if (own != data && isUnder(own, data) && isUnder(resolved, own))
-                return true;
-        return false;
+        for (const QString &folder : { dataDir(), coreDataDir(), oldDataDir() }) {
+            const QString data = QFileInfo(folder).canonicalFilePath();
+            if (data.isEmpty() || !isUnder(resolved, data))
+                continue;
+            return std::any_of(m_fsOwn.cbegin(), m_fsOwn.cend(), [&](const QString &own) {
+                return own != data && isUnder(own, data) && isUnder(resolved, own);
+            });
+        }
+        return true;
     }
     for (const QString &root : m_fsRoots) {
         if (isUnder(resolved, root))

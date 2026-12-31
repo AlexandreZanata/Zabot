@@ -12,6 +12,8 @@ The UI is the original QML: 140 files, module `Zabot`, loaded from `qrc:/qt/qml/
 
 ## 1. The 28 context objects
 
+`Dev` (ADR-0022) is a 29th object, used only by `ui/qml/features/dev/`. It adds to the 28 and changes none of them.
+
 "Members" = distinct members accessed directly from QML (count as of 2026-12-18). **UI** = stays local. **Proxy** = starts reading from the `ClientStore` and sending commands to the core.
 
 | Object | Class [exists] | Current file | Members | Target |

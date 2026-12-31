@@ -59,6 +59,9 @@ struct TaskRecord {
     bool verified = false;
     int verifyAttempts = 0;
     int attempts = 0;
+    int wave = 0;
+    std::optional<double> metric;
+    QString metricOutcome; // kept | discarded | metric_failed | binary_rejected | no_changes | unconfirmed
     QString summary;
     QString error;
     QStringList artifacts;

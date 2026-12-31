@@ -127,3 +127,8 @@ supersedes: null
 - `test_orchestrator_e2e.py` (end-to-end tests of `zabotctl run` and `zabotctl acp` with a fake orchestrator ACP agent calling `task_create`/`task_wait`/`task_result`/`board_*`/`artifact_*`/`handoff`/`agents_available`/`goal_status`/`goal_stop` over ACP, HTTP, and `hub-bridge`, parallel worktrees, verification fix loop, CAS merge, conflict handling, stop/resume idempotency, and `bwrap` sandbox).
 - Live multi-CLI verification using Claude Code Haiku 5.5 and OpenCode (DeepSeek V4.1 Flash 1214 and free models only).
 - `python3 tools/check_docs.py` clean.
+
+## Amendments
+- **2026-12-22, [ADR-0023](0023-disposable-workspaces-and-cleanup.md):** checkpoints moved from `refs/zabot/cp/<run>/<task>/<turn>`
+  to `refs/zabot/run/<run>/cp/<task>/<turn>`. `zabotctl run clean --all` removes both. The engine gained the role `heavy`,
+  conversations that go on between requests and a mode that works in the project folder (ADR-0022).

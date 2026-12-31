@@ -1,6 +1,7 @@
 #include "AgentSlot.h"
 
 #include "../AcpClient.h"
+#include "../accounts/AccountEnv.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -14,16 +15,6 @@ namespace zabot::goals {
 namespace {
 
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
-
-// Variable that points to the account directory, per agent (same map used by Bots::launchFor).
-QString accountEnvVar(const QString &agent)
-{
-    if (agent == QLatin1String("claude-code")) return QStringLiteral("CLAUDE_CONFIG_DIR");
-    if (agent == QLatin1String("codex")) return QStringLiteral("CODEX_HOME");
-    if (agent == QLatin1String("gemini")) return QStringLiteral("GEMINI_CLI_HOME");
-    if (agent == QLatin1String("qwen")) return QStringLiteral("QWEN_HOME");
-    return QString();
-}
 
 void appendLog(const QString &path, const QString &text)
 {
@@ -218,12 +209,13 @@ void AgentSlot::ensureClient()
     env.insert(QStringLiteral("PATH"), QStringLiteral("%1/.local/bin:%2").arg(QDir::homePath(), env.value("PATH")));
     for (auto it = m_profile.env.begin(); it != m_profile.env.end(); ++it)
         env.insert(it.key(), it.value());
-    const QString accVar = accountEnvVar(m_profile.agent);
+    const QString accVar = accounts::envVariable(m_profile.agent);
     if (!m_profile.accountDir.isEmpty() && !accVar.isEmpty())
         env.insert(accVar, m_profile.accountDir);
 
     client->setFsRoots({ m_cwd });
     client->setStrictModel(true);
+    client->setExtraOptions(m_profile.options);
     client->connectSession(m_cwd, m_profile.model, m_profile.effort, m_profile.mode);
     QString program = m_profile.command;
     QStringList args = m_profile.args;

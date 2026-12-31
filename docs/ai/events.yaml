@@ -2,7 +2,7 @@
 # Durable: written to ev_events in the same transaction as the projections; delivered to clients after the commit.
 # Ephemeral: only in the core-rpc live stream, never persisted.
 version: 1
-updated: "2026-12-20"
+updated: "2026-12-30"
 
 convention:
   type: "<module>.<past_tense_action> (snake_case, in English)"
@@ -25,6 +25,15 @@ durable:
   - {type: orchestration.integration_requested, source: schema-0.6, stream: task, payload: [task_id, target_ref], projects: [or_run_board], phase: F1}
   - {type: orchestration.task_finished, source: schema-0.6, stream: task, payload: [task_id, status, summary_ref], projects: [or_run_board, me_results], phase: F1}
   - {type: orchestration.task_interrupted, source: new, stream: task, payload: [task_id, old_epoch], projects: [or_run_board], phase: F1}
+  - {type: orchestration.rsi_baseline_measured, source: new, stream: run, payload: [commit, metric, samples], projects: [run.json, results.tsv], phase: early}
+  - {type: orchestration.rsi_candidate_evaluated, source: new, stream: task, payload: [task_id, wave, outcome, via, metric, previous_metric, commit], projects: [run.json, results.tsv], phase: early}
+  - {type: orchestration.rsi_wave_finished, source: new, stream: run, payload: [wave, improved, best_metric, best_rev, waves_without_improvement, kept, discarded, tasks_in_wave], projects: [run.json], phase: early}
+  - {type: orchestration.rsi_wave_reverted, source: new, stream: run, payload: [wave, reverted_from, to_rev, reason], projects: [results.tsv], phase: early}
+  - {type: orchestration.rsi_stalled, source: new, stream: run, payload: [wave, waves_without_improvement, best_metric, best_rev], projects: [], phase: early}
+  - {type: orchestration.rsi_goal_confirmation, source: new, stream: task, payload: [task_id, wave, commit, metric, confirm_metric, confirmed], projects: [], phase: early}
+  - {type: orchestration.rsi_goal_met, source: new, stream: run, payload: [wave, task_id, commit, metric], projects: [run.json], phase: early}
+  - {type: orchestration.protected_reverted, source: new, stream: task, payload: [task_id, paths], projects: [], phase: early}
+  - {type: orchestration.wait_scheduled, source: new, stream: task, payload: [role, until_ms, task_id], projects: [], phase: early}
 
   # --- agents (pool, bus, router) ---
   - {type: agents.agent_changed, source: schema-0.6, stream: agent, payload: [agent_id], projects: [ag_agents], phase: F0}
@@ -97,6 +106,26 @@ durable:
   - {type: policy.denied, source: new, stream: session, payload: [principal_id, tool, reason], projects: [], phase: early}
   - {type: workspaces.undo_requested, source: new, stream: workspace, payload: [checkpoint_id], projects: [], phase: early}
 
+  # --- dev mode (ADR-0022 to ADR-0026) ---
+  - {type: projects.project_added, source: new, stream: project, payload: [project_id, name, github_repo, state], projects: [pj_projects], phase: early}
+  - {type: projects.project_cloned, source: new, stream: project, payload: [project_id], projects: [pj_projects], phase: early}
+  - {type: projects.project_removed, source: new, stream: project, payload: [project_id], projects: [pj_projects], phase: early, note: "only from the list: the folder and the repository stay"}
+  - {type: dev.session_opened, source: new, stream: session, payload: [session_id, project_id, mode, receipt_id], projects: [dv_sessions], phase: early, note: "receipt_id only when it was opened again from a receipt"}
+  - {type: dev.session_closed, source: new, stream: session, payload: [session_id, kept_in], projects: [dv_sessions], phase: early, note: "kept_in: ref with the work that was not delivered"}
+  - {type: dev.team_changed, source: new, stream: dev, payload: [scope, scope_id], projects: [dv_teams], phase: early}
+  - {type: dev.approval_requested, source: new, stream: session, payload: [approval_id, session_id, kind], projects: [dv_approvals], phase: early}
+  - {type: dev.approval_decided, source: new, stream: session, payload: [approval_id, session_id, approved], projects: [dv_approvals], phase: early}
+  - {type: spaces.space_created, source: new, stream: space, payload: [space_id, name], projects: [sp_spaces], phase: early}
+  - {type: spaces.space_removed, source: new, stream: space, payload: [space_id, agent], projects: [sp_spaces, sp_accounts], phase: early, note: "agent empty = the whole space"}
+  - {type: spaces.account_connected, source: new, stream: space, payload: [space_id, agent, account_id], projects: [sp_accounts], phase: early}
+  - {type: memory.page_recorded, source: new, stream: project, payload: [project_id, path], projects: [me_outbox], phase: early, note: "after the page was read back"}
+  - {type: workspaces.lease_taken, source: new, stream: session, payload: [session_id, root_path, mode, base], projects: [dv_sessions], phase: early}
+  - {type: workspaces.delivered, source: new, stream: session, payload: [session_id, project_id, repository, commit, branch, pr_url, files, mode, root_path], projects: [dv_sessions], phase: early, note: "after the remote confirmed the commit"}
+  - {type: workspaces.receipt_written, source: new, stream: session, payload: [receipt_id, session_id, commit, memory_page], projects: [ws_receipts], phase: early, note: "nothing is deleted before it"}
+  - {type: workspaces.cleaned, source: new, stream: session, payload: [receipt_id, session_id, freed_bytes], projects: [ws_receipts, dv_sessions], phase: early}
+  - {type: workspaces.held, source: new, stream: session, payload: [session_id, reason], projects: [dv_sessions], phase: early}
+  - {type: workspaces.disk_cleaned, source: new, stream: disk, payload: [freed_bytes, items], projects: [], phase: early}
+
   # --- goals (continuous goal, ADR-0010) ---
   # Currently written to <data>/goals/<run_id>/journal.jsonl (same base fields); imported into ev_events by the F0 store.
   - {type: goals.run_started, source: new, stream: run, payload: [run_id, name, spec_hash, lanes, roles, models, sandbox], projects: [run.json], phase: early}
@@ -129,3 +158,16 @@ ephemeral:
   - {method: turn/status, feeds: [Chat.busy, Chat.tools, Chat.activity, Chat.currentTool]}
   - {method: pool/state, feeds: [Activity]}
   - {method: terminal/output, feeds: [TerminalView]}
+  # Dev mode (ADR-0022): "read again" notices without content, except dev.stream.
+  - {method: dev.stream, feeds: [DevSessionModel], coalesce_ms: 40}
+  - {method: dev.session_changed, feeds: [Dev, DevSessionModel]}
+  - {method: dev.message_added, feeds: [DevSessionModel]}
+  - {method: dev.tasks_changed, feeds: [DevSessionModel]}
+  - {method: dev.changes_updated, feeds: [DevSessionModel]}
+  - {method: dev.approvals_changed, feeds: [Dev, DevSessionModel]}
+  - {method: dev.projects_changed, feeds: [Dev]}
+  - {method: dev.team_changed, feeds: [Dev]}
+  - {method: dev.spaces_changed, feeds: [Dev]}
+  - {method: dev.github_accounts, feeds: [Dev]}
+  - {method: dev.memory_changed, feeds: [Dev]}
+  - {method: dev.disk_changed, feeds: [Dev]}

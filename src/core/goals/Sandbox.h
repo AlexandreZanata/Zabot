@@ -17,6 +17,8 @@ struct SandboxPolicy {
     QStringList writable;   // mounted writable (missing ones are ignored)
     QStringList readable;   // mounted read-only (missing ones are ignored)
     QStringList masked;     // covered by an empty tmpfs (e.g. host daemon sockets)
+    QStringList guarded;    // read-only again, inside a writable folder (e.g. the project's .git)
+    QStringList removedVariables; // besides scrubbedVariables()
     QString cwd;
     // Optional kernel-hardening wrapper (zabot-sandbox), HTTP CONNECT proxy, and cgroup limits (ADR-0003, ADR-0020).
     bool useZabotSandbox = true;    // auto-discover sibling/PATH zabot-sandbox when enabled

@@ -8,6 +8,23 @@
 
 namespace zabot {
 
+// Qt SVG ignores <clipPath> (SVG Tiny 1.2), so what an icon cuts off would spill out of its outline: the planets lost
+// their round shape. It does support <mask>, and a white mask of the same shape cuts the same way.
+static QImage paintSvg(QByteArray svg, const QSize &pixels)
+{
+    svg.replace("<clipPath ", "<mask fill=\"#ffffff\" ");
+    svg.replace("</clipPath>", "</mask>");
+    svg.replace("clip-path=\"", "mask=\"");
+    QImage img(pixels, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QSvgRenderer renderer(svg);
+    renderer.setAspectRatioMode(Qt::KeepAspectRatio); // some logos are not square
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    renderer.render(&p, QRectF(QPointF(0, 0), pixels));
+    return img;
+}
+
 IconImageProvider::IconImageProvider()
     : QQuickImageProvider(QQuickImageProvider::Image)
 {
@@ -57,13 +74,7 @@ QImage IconImageProvider::requestImage(const QString &id, QSize *size, const QSi
     }
 
     svg.replace("currentColor", ("#" + hex).toUtf8());
-    QSvgRenderer renderer(svg);
-    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
-    img.fill(Qt::transparent);
-    QPainter p(&img);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    renderer.render(&p, QRectF(0, 0, w, h));
-    p.end();
+    const QImage img = paintSvg(svg, QSize(w, h));
     if (size) *size = img.size();
     return img;
 }
@@ -182,13 +193,7 @@ QImage AvatarImageProvider::requestImage(const QString &id, QSize *size, const Q
         out = body;
     }
 
-    QSvgRenderer renderer(out.toUtf8());
-    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
-    img.fill(Qt::transparent);
-    QPainter p(&img);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    renderer.render(&p, QRectF(0, 0, w, h));
-    p.end();
+    const QImage img = paintSvg(out.toUtf8(), QSize(w, h));
     if (size) *size = img.size();
     return img;
 }

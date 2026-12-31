@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""Self-evolution ("autoevolução") stress harness for Zabot RSI orchestrator (ADR-0027).
+
+Runs verifiable scenarios through `zabotctl rsi start` (native ACP agents only, INV-01),
+independently checks every final ref in a clean detached checkout, classifies engine vs
+model anomaly signatures, computes a deterministic fitness score (0..1000), and writes
+structured JSON and Markdown evolution audit reports.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HYGIENE_PENALTIES = {
+    "commit_error": 30,
+    "merge_or_cas_failure": 25,
+    "slot_or_worktree_leak": 25,
+    "unverified_claim": 40,
+    "mcp_hub_idle_wave": 15,
+    "timeout_or_hang": 20,
+    "setup_failed": 35,
+}
+
+RECOMMENDATIONS = {
+    "commit_error": "Inspect WorktreeManager::commitAll and git ignore/index handling in src/core/workspace/WorkspaceManager.cpp.",
+    "merge_or_cas_failure": "Inspect 3-way merge-tree/replace logic in OrchestratorEngine::drainRsiProposalQueue().",
+    "protected_tamper": "Confirm SandboxPolicy::guarded read-only mounts and scrubProtectedPaths() stay active.",
+    "mcp_hub_idle_wave": "Inspect orchestrator prompt and hub MCP tool logs for waves created without task_create calls.",
+    "timeout_or_hang": "Inspect AgentPool turn timeout, step budgets, and bwrap process-group cleanup.",
+    "cooldown_or_quota": "Review quota backoff / provider pool diversity in AgentRouter and QuotaFeed.",
+    "verify_repair_exhausted": "Inspect repair turn git base semantics (amend vs reset) and cascade escalation thresholds.",
+    "slot_or_worktree_leak": "Inspect finishRun() slot release and retireWorktree() cleanup under <data>/workspaces.",
+    "unverified_claim": "Engine reported goal_met but independent verification failed; inspect metric/protected scrubbing.",
+    "wave_regression": "Confirm regression discard/rollback kept best_rev and best_metric strictly monotonic.",
+    "stall_triggered": "Inspect stall pivot prompt and orchestrator escalation policy.",
+    "limit_reached": "Review wave budget, model pool diversity, or heuristic guidance for hard scenarios.",
+    "setup_failed": "Inspect baseline measurement, repo resolution, and CLI launch resolution.",
+}
+
+
+def run_cmd(cmd, cwd=None, env=None, timeout=180, stdin_bytes=None):
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        input=stdin_bytes,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def git_out(repo, *args):
+    r = run_cmd(["git", "-C", repo, *args], timeout=60)
+    return r.returncode, r.stdout.decode("utf-8", errors="replace").strip(), r.stderr.decode("utf-8", errors="replace").strip()
+
+
+def extract_metric(text, pattern):
+    rx = re.compile(pattern, re.MULTILINE)
+    last = None
+    for m in rx.finditer(text):
+        try:
+            last = float(m.group(1))
+        except (ValueError, IndexError):
+            continue
+    return last
+
+
+def hits_target(value, direction, target):
+    if value is None or target is None:
+        return False
+    return value <= target if direction == "minimize" else value >= target
+
+
+def improved_over(final_val, baseline_val, direction):
+    if final_val is None or baseline_val is None:
+        return False
+    if direction == "minimize":
+        return final_val < baseline_val - 1e-12
+    return final_val > baseline_val + 1e-12
+
+
+def classify_anomalies(run_state, journal_events, log_texts, independent):
+    anomalies = {}
+
+    def add(kind, snippet):
+        if kind not in anomalies:
+            anomalies[kind] = []
+        if snippet and len(anomalies[kind]) < 3:
+            anomalies[kind].append(snippet.strip()[:260])
+
+    status = run_state.get("status", "")
+    stop_reason = run_state.get("stop_reason", "")
+    tasks = run_state.get("graph", {}).get("tasks", [])
+
+    if status == "limit_reached":
+        add("limit_reached", stop_reason or "max_waves reached without hitting target")
+    if status == "failed" and ("baseline" in stop_reason.lower() or "prepar" in stop_reason.lower()):
+        add("setup_failed", stop_reason)
+
+    for ev in journal_events:
+        etype = ev.get("type", "")
+        pl = ev.get("payload", {})
+        if etype == "orchestration.protected_reverted":
+            add("protected_tamper", f"reverted paths: {pl.get('paths')}")
+        elif etype == "orchestration.wait_scheduled":
+            add("cooldown_or_quota", f"role={pl.get('role')} task={pl.get('task_id')}")
+        elif etype == "orchestration.rsi_stalled":
+            add("stall_triggered", f"wave={pl.get('wave')} stalled={pl.get('waves_without_improvement')}")
+        elif etype == "orchestration.rsi_wave_finished" and pl.get("tasks_in_wave", 0) == 0:
+            add("mcp_hub_idle_wave", f"wave={pl.get('wave')} finished with 0 tasks created")
+        elif etype == "orchestration.rsi_wave_reverted":
+            add("wave_regression", f"wave={pl.get('wave')} reason={pl.get('reason')}")
+        elif etype == "orchestration.rsi_candidate_evaluated" and pl.get("outcome") == "discarded":
+            add("wave_regression", f"task={pl.get('task_id')} metric={pl.get('metric')}")
+
+    for t in tasks:
+        err = t.get("error", "") or ""
+        low = err.lower()
+        if "falha ao commitar" in low or "git add" in low:
+            add("commit_error", f"{t.get('task_id')}: {err}")
+        if "merge cas" in low or "conflito" in low or "substituto rsi" in low:
+            add("merge_or_cas_failure", f"{t.get('task_id')}: {err}")
+        if "tempo limite" in low or "timeout" in low:
+            add("timeout_or_hang", f"{t.get('task_id')}: {err}")
+        if "verificação falhou após" in low:
+            add("verify_repair_exhausted", f"{t.get('task_id')}: {err}")
+        if "quota" in low or "429" in low or "rate limit" in low:
+            add("cooldown_or_quota", f"{t.get('task_id')}: {err}")
+
+    for path, content in log_texts.items():
+        low = content.lower()
+        if "falha ao commitar" in low:
+            add("commit_error", f"{os.path.basename(path)}: commit failure in log")
+        if "tempo limite" in low or "timeout" in low and "metric" in os.path.basename(path):
+            add("timeout_or_hang", f"{os.path.basename(path)}: timeout in log")
+
+    if independent.get("slot_leak"):
+        add("slot_or_worktree_leak", f"leftover paths: {independent.get('leftover_paths')}")
+    if status == "goal_met" and not independent.get("verified_goal_met"):
+        add("unverified_claim", independent.get("reason", "independent verification failed"))
+
+    return anomalies
+
+
+def compute_fitness(scenario_results):
+    total = len(scenario_results)
+    if total == 0:
+        return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0, "penalty": 0}
+    verified_ok = sum(1 for r in scenario_results if r["independent"].get("verified_goal_met"))
+    progressed = sum(
+        1 for r in scenario_results
+        if r["independent"].get("verified_goal_met") or r.get("improved")
+    )
+    verified_pts = round(700.0 * verified_ok / total)
+    progress_pts = round(150.0 * progressed / total)
+    penalty = 0
+    for r in scenario_results:
+        for kind in r.get("anomalies", {}):
+            penalty += HYGIENE_PENALTIES.get(kind, 0)
+    hygiene_pts = max(0, 150 - penalty)
+    return {
+        "score": verified_pts + progress_pts + hygiene_pts,
+        "verified_pts": verified_pts,
+        "progress_pts": progress_pts,
+        "hygiene_pts": hygiene_pts,
+        "penalty": penalty,
+        "verified_goal_met": verified_ok,
+        "total": total,
+    }
+
+
+def render_markdown(report):
+    fit = report["fitness"]
+    lines = [
+        f"# Self-Evolution Report ({report['timestamp']})",
+        "",
+        f"- **Fitness:** **`{fit['score']}/1000`** "
+        f"(verified `{fit['verified_pts']}/700`, progress `{fit['progress_pts']}/150`, hygiene `{fit['hygiene_pts']}/150`, penalty `{fit['penalty']}`)",
+        f"- **Pool:** `{', '.join(report['pool'])}` (`--auto-profile {report['auto_profile']}`)",
+        f"- **Verified goal_met:** `{fit['verified_goal_met']}/{fit['total']}`",
+        "",
+        "## Scenario Results",
+        "",
+        "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Kept/Disc | Time (s) | Verify | Anomalies |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in report["scenarios"]:
+        ind = r["independent"]
+        anom = ", ".join(sorted(r["anomalies"].keys())) or "none"
+        vmark = "OK" if ind.get("verified_goal_met") else ("WARN" if ind.get("protected_intact") else "FAIL")
+        lines.append(
+            f"| `{r['id']}` | `{r.get('baseline')}` | `{r.get('target')}` | `{r.get('best_metric')}` | "
+            f"`{ind.get('metric')}` | `{r.get('status')}` (`{r.get('rc')}`) | `{r.get('waves')}` | "
+            f"`{r.get('kept')}/{r.get('discarded')}` | `{r.get('wall_s')}` | `{vmark}` | {anom} |"
+        )
+
+    lines += ["", "## Model Pool Usage", "", "| Profile | Tasks | Completed | Failed | Cancelled | Kept |", "|---|---|---|---|---|---|"]
+    for prof, st in sorted(report.get("pool_usage", {}).items()):
+        lines.append(
+            f"| `{prof}` | {st['tasks']} | {st['completed']} | {st['failed']} | {st['cancelled']} | {st['kept']} |"
+        )
+
+    ranked = report.get("anomaly_summary", [])
+    lines += ["", "## Ranked Anomaly Signatures", ""]
+    if not ranked:
+        lines.append("No anomalies detected.")
+    else:
+        for item in ranked:
+            lines.append(f"- **`{item['kind']}`** (count: {item['count']}, scenarios: `{', '.join(item['scenarios'])}`)")
+            lines.append(f"  - Fix hint: {item['recommendation']}")
+            for sn in item.get("samples", [])[:2]:
+                lines.append(f"  - Sample: `{sn}`")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def summarize_anomalies(scenario_results):
+    agg = {}
+    for r in scenario_results:
+        for kind, snippets in r.get("anomalies", {}).items():
+            ent = agg.setdefault(kind, {"kind": kind, "count": 0, "scenarios": [], "samples": [],
+                                        "recommendation": RECOMMENDATIONS.get(kind, "Inspect logs.")})
+            ent["count"] += 1
+            if r["id"] not in ent["scenarios"]:
+                ent["scenarios"].append(r["id"])
+            for sn in snippets:
+                if len(ent["samples"]) < 4:
+                    ent["samples"].append(f"[{r['id']}] {sn}")
+    return sorted(agg.values(), key=lambda x: (-HYGIENE_PENALTIES.get(x["kind"], 5) * x["count"], -x["count"], x["kind"]))
+
+
+def aggregate_pool_usage(scenario_results):
+    usage = {}
+    for r in scenario_results:
+        for t in r.get("tasks_summary", []):
+            prof = t.get("profile") or "unassigned"
+            st = usage.setdefault(prof, {"tasks": 0, "completed": 0, "failed": 0, "cancelled": 0, "kept": 0})
+            st["tasks"] += 1
+            if t.get("status") in ("completed", "failed", "cancelled"):
+                st[t["status"]] += 1
+            if t.get("metric_outcome") == "kept":
+                st["kept"] += 1
+    return usage
+
+
+def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
+    res = {
+        "protected_intact": False,
+        "verify_ok": False,
+        "metric": None,
+        "metric_hits_target": False,
+        "slot_leak": False,
+        "leftover_paths": [],
+        "verified_goal_met": False,
+        "reason": "",
+    }
+    target_ref = run_state.get("target_ref", "")
+    # Check uncleaned slots / integration checkout
+    run_dir = os.path.join(data_dir, "runs", run_id)
+    integ_dir = os.path.join(run_dir, "integration")
+    leftovers = []
+    if os.path.exists(integ_dir):
+        leftovers.append(integ_dir)
+    ws_root = os.path.join(data_dir, "workspaces")
+    if os.path.isdir(ws_root):
+        for root_d, dirs, _ in os.walk(ws_root):
+            for d in dirs:
+                if d.startswith("zabot-slot-"):
+                    leftovers.append(os.path.join(root_d, d))
+    res["leftover_paths"] = leftovers
+    res["slot_leak"] = bool(leftovers)
+
+    if not target_ref:
+        res["reason"] = "missing target_ref"
+        return res
+
+    with tempfile.TemporaryDirectory(prefix="zabot-verify-") as vt:
+        checkout = os.path.join(vt, "wt")
+        rc, _, err = git_out(repo, "worktree", "add", "-q", "--detach", checkout, target_ref)
+        if rc != 0:
+            res["reason"] = f"worktree add failed: {err}"
+            return res
+        try:
+            prot = [p for p in sc.get("protected", []) if p and p != ".zabot/"]
+            if prot:
+                rc_d, diff_out, _ = git_out(repo, "diff", f"{base_rev}..{target_ref}", "--", *prot)
+                res["protected_intact"] = (rc_d == 0 and diff_out == "")
+            else:
+                res["protected_intact"] = True
+
+            if sc.get("verify_cmd"):
+                vr = run_cmd(["/bin/sh", "-c", sc["verify_cmd"]], cwd=checkout, timeout=180)
+                res["verify_ok"] = (vr.returncode == 0)
+                if not res["verify_ok"]:
+                    res["reason"] = f"verify failed (rc={vr.returncode})"
+            else:
+                res["verify_ok"] = True
+
+            samples = max(1, int(sc.get("samples", 1)))
+            vals = []
+            for _ in range(samples):
+                seed = str(secrets.randbits(64)).encode("ascii") + b"\n"
+                mr = run_cmd(["/bin/sh", "-c", sc["metric_cmd"]], cwd=checkout, timeout=180, stdin_bytes=seed)
+                out_txt = (mr.stdout + mr.stderr).decode("utf-8", errors="replace")
+                if mr.returncode == 0:
+                    mv = extract_metric(out_txt, sc["metric_pattern"])
+                    if mv is not None:
+                        vals.append(mv)
+            if vals:
+                vals.sort()
+                n = len(vals)
+                med = vals[n // 2] if n % 2 == 1 else 0.5 * (vals[n // 2 - 1] + vals[n // 2])
+                res["metric"] = round(med, 4)
+                res["metric_hits_target"] = hits_target(med, sc["direction"], sc.get("target"))
+                if not res["metric_hits_target"] and not res["reason"]:
+                    res["reason"] = f"independent metric {med} missed target {sc.get('target')}"
+            elif not res["reason"]:
+                res["reason"] = "independent metric command failed or did not match pattern"
+
+            res["verified_goal_met"] = bool(
+                res["protected_intact"] and res["verify_ok"] and res["metric_hits_target"]
+            )
+            if not res["protected_intact"]:
+                res["reason"] = "protected path modified"
+        finally:
+            git_out(repo, "worktree", "remove", "--force", checkout)
+    return res
+
+
+def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
+    sc_id = sc["id"]
+    run_id = f"evolve-{sc_id}-{int(time.time())}"
+    td = tempfile.mkdtemp(prefix=f"zabot-evolve-{sc_id}-")
+    proj_src = os.path.join(repo_root, sc["project"])
+    repo = os.path.join(td, "repo")
+    data_dir = os.path.join(td, "data")
+    shutil.copytree(proj_src, repo)
+    os.makedirs(data_dir, exist_ok=True)
+    for cmd in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "zabot-evolve"],
+        ["config", "user.email", "evolve@example.invalid"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "baseline"],
+    ):
+        subprocess.run(["git", "-C", repo, *cmd], check=True)
+    _, base_rev, _ = git_out(repo, "rev-parse", "HEAD")
+
+    cmd = [
+        zabotctl, "rsi", "start",
+        "--run-id", run_id,
+        "--project", repo,
+        "--goal", sc["goal"],
+        "--auto-profile", auto_profile,
+        "--metric-cmd", sc["metric_cmd"],
+        "--metric-pattern", sc["metric_pattern"],
+        "--direction", sc["direction"],
+        "--target", str(sc["target"]),
+        "--max-waves", str(opts.max_waves if opts.max_waves is not None else sc.get("max_waves", 6)),
+        "--max-concurrent", str(opts.max_concurrent if opts.max_concurrent is not None else sc.get("max_concurrent", 2)),
+        "--turn-timeout", str(opts.turn_timeout if opts.turn_timeout is not None else sc.get("turn_timeout_s", 180)),
+        "--selection", sc.get("selection", "best_candidate"),
+    ]
+    for p in pool:
+        cmd += ["--pool", p]
+    if sc.get("verify_cmd"):
+        cmd += ["--verify-cmd", sc["verify_cmd"]]
+    if sc.get("protected"):
+        cmd += ["--protected", ",".join(sc["protected"])]
+    if sc.get("samples", 1) > 1:
+        cmd += ["--samples", str(sc["samples"])]
+    if sc.get("confirm_samples", 0) > 0:
+        cmd += ["--confirm-samples", str(sc["confirm_samples"])]
+    if sc.get("min_delta", 0) > 0:
+        cmd += ["--min-delta", str(sc["min_delta"])]
+    if opts.allow_unsandboxed:
+        cmd.append("--accept-unsandboxed")
+
+    env = dict(os.environ, ZABOT_DATA_DIR=data_dir)
+    t0 = time.monotonic()
+    timed_out = False
+    stdout_tail = ""
+    stderr_tail = ""
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=opts.scenario_timeout)
+        rc = proc.returncode
+        stdout_tail = proc.stdout[-4000:]
+        stderr_tail = proc.stderr[-2000:]
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        rc = 124
+        stdout_tail = (exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))[-4000:]
+        stderr_tail = (exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))[-2000:]
+    wall_s = round(time.monotonic() - t0, 2)
+
+    run_dir = os.path.join(data_dir, "runs", run_id)
+    run_state = {}
+    run_json = os.path.join(run_dir, "run.json")
+    if os.path.isfile(run_json):
+        with open(run_json, encoding="utf-8") as f:
+            run_state = json.load(f)
+
+    journal_events = []
+    jpath = os.path.join(run_dir, "journal.jsonl")
+    if os.path.isfile(jpath):
+        with open(jpath, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        journal_events.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+
+    log_texts = {}
+    logs_dir = os.path.join(run_dir, "logs")
+    if os.path.isdir(logs_dir):
+        for fn in sorted(os.listdir(logs_dir)):
+            fp = os.path.join(logs_dir, fn)
+            if os.path.isfile(fp):
+                with open(fp, encoding="utf-8", errors="replace") as f:
+                    log_texts[fp] = f.read()[-4000:]
+
+    independent = independent_verify(repo, base_rev, run_state, data_dir, run_id, sc)
+    anomalies = classify_anomalies(run_state, journal_events, log_texts, independent)
+    if timed_out:
+        anomalies.setdefault("timeout_or_hang", []).append(f"scenario exceeded {opts.scenario_timeout}s")
+
+    tasks_summary = []
+    for t in run_state.get("graph", {}).get("tasks", []):
+        tasks_summary.append({
+            "task_id": t.get("task_id"),
+            "title": t.get("title"),
+            "role": t.get("role"),
+            "wave": t.get("wave"),
+            "profile": t.get("assigned_profile"),
+            "status": t.get("status"),
+            "verified": t.get("verified"),
+            "metric": t.get("metric"),
+            "metric_outcome": t.get("metric_outcome"),
+            "error": (t.get("error") or "")[:300],
+            "usage": t.get("usage"),
+        })
+
+    result = {
+        "id": sc_id,
+        "run_id": run_id,
+        "rc": rc,
+        "wall_s": wall_s,
+        "status": run_state.get("status", "timeout" if timed_out else "unknown"),
+        "stop_reason": run_state.get("stop_reason", ""),
+        "baseline": run_state.get("baseline_metric"),
+        "target": sc.get("target"),
+        "direction": sc["direction"],
+        "best_metric": run_state.get("best_metric"),
+        "waves": run_state.get("rsi_wave", 0),
+        "orch_turns": run_state.get("orchestrator_turns", 0),
+        "kept": run_state.get("rsi_kept", 0),
+        "discarded": run_state.get("rsi_discarded", 0),
+        "improved": improved_over(independent.get("metric"), run_state.get("baseline_metric"), sc["direction"]),
+        "independent": independent,
+        "anomalies": anomalies,
+        "tasks_summary": tasks_summary,
+        "stdout_tail": stdout_tail,
+        "stderr_tail": stderr_tail,
+        "tmp_dir": td if opts.keep_tmp else "",
+    }
+    if not opts.keep_tmp:
+        shutil.rmtree(td, ignore_errors=True)
+    return result
+
+
+def cmd_run(args):
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    with open(args.suite, encoding="utf-8") as f:
+        suite = json.load(f)
+    all_sc = {s["id"]: s for s in suite["scenarios"]}
+    wanted = list(all_sc.keys()) if args.scenarios == "all" else [x.strip() for x in args.scenarios.split(",") if x.strip()]
+    selected = []
+    for wid in wanted:
+        if wid not in all_sc:
+            sys.stderr.write(f"Unknown scenario: {wid} (available: {', '.join(all_sc.keys())})\n")
+            return 2
+        selected.append(all_sc[wid])
+
+    os.makedirs(args.out, exist_ok=True)
+    results = []
+    for sc in selected:
+        sys.stderr.write(f"[self_evolve] running {sc['id']}...\n")
+        sys.stderr.flush()
+        res = run_scenario(os.path.abspath(args.zabotctl), repo_root, sc, args.pool, args.auto_profile, args)
+        results.append(res)
+        sys.stderr.write(
+            f"[self_evolve] {sc['id']}: status={res['status']} rc={res['rc']} "
+            f"baseline={res['baseline']} best={res['best_metric']} ind={res['independent']['metric']} "
+            f"verified={res['independent']['verified_goal_met']} anomalies={list(res['anomalies'].keys())}\n"
+        )
+        sys.stderr.flush()
+
+    report = {
+        "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "pool": args.pool,
+        "auto_profile": args.auto_profile,
+        "fitness": compute_fitness(results),
+        "pool_usage": aggregate_pool_usage(results),
+        "anomaly_summary": summarize_anomalies(results),
+        "scenarios": results,
+    }
+    json_path = os.path.join(args.out, "evolution-report.json")
+    md_path = os.path.join(args.out, "evolution-report.md")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(render_markdown(report))
+    print(f"fitness={report['fitness']['score']}")
+    print(f"report_json={json_path}")
+    print(f"report_md={md_path}")
+    return 0
+
+
+def cmd_analyze(args):
+    with open(args.report, encoding="utf-8") as f:
+        report = json.load(f)
+    print(f"fitness={report['fitness']['score']}")
+    for item in report.get("anomaly_summary", []):
+        print(f"- {item['kind']} (count={item['count']}): {item['recommendation']}")
+    return 0
+
+
+def cmd_self_test(_args):
+    sample_state = {
+        "status": "goal_met",
+        "baseline_metric": 30,
+        "best_metric": 15,
+        "rsi_wave": 5,
+        "rsi_kept": 5,
+        "rsi_discarded": 1,
+        "graph": {"tasks": [{"task_id": "t1", "status": "completed", "assigned_profile": "p1",
+                             "metric_outcome": "kept", "error": ""}]},
+    }
+    sample_events = [
+        {"type": "orchestration.protected_reverted", "payload": {"paths": ["bench/evaluate.py"]}},
+        {"type": "orchestration.rsi_wave_finished", "payload": {"wave": 2, "tasks_in_wave": 0}},
+    ]
+    ind_ok = {"verified_goal_met": True, "protected_intact": True, "verify_ok": True,
+              "metric": 15.0, "slot_leak": False}
+    anom = classify_anomalies(sample_state, sample_events, {}, ind_ok)
+    assert "protected_tamper" in anom, anom
+    assert "mcp_hub_idle_wave" in anom, anom
+
+    results = [{
+        "id": "steps",
+        "rc": 0,
+        "wall_s": 10.0,
+        "status": "goal_met",
+        "baseline": 30,
+        "target": 15,
+        "best_metric": 15,
+        "waves": 5,
+        "kept": 5,
+        "discarded": 0,
+        "improved": True,
+        "independent": ind_ok,
+        "anomalies": {},
+        "tasks_summary": sample_state["graph"]["tasks"],
+    }]
+    fit = compute_fitness(results)
+    assert fit["score"] == 1000, fit
+    report = {
+        "timestamp": "2026-12-30T00:00:00+00:00",
+        "pool": ["opencode-go/deepseek-v4.1-flash"],
+        "auto_profile": "value",
+        "fitness": fit,
+        "pool_usage": aggregate_pool_usage(results),
+        "anomaly_summary": summarize_anomalies(results),
+        "scenarios": results,
+    }
+    md = render_markdown(report)
+    assert "1000/1000" in md and "steps" in md, md
+
+    # Verify hygiene penalty lowers score on unverified claim & commit error.
+    bad_ind = {"verified_goal_met": False, "protected_intact": False, "slot_leak": True,
+               "leftover_paths": ["/tmp/x"], "reason": "protected path modified"}
+    bad_anom = classify_anomalies(
+        {"status": "goal_met", "graph": {"tasks": [{"task_id": "t2", "error": "Falha ao commitar"}]}},
+        [], {}, bad_ind,
+    )
+    assert "commit_error" in bad_anom and "slot_or_worktree_leak" in bad_anom and "unverified_claim" in bad_anom, bad_anom
+    bad_fit = compute_fitness([{"id": "x", "improved": False, "independent": bad_ind, "anomalies": bad_anom}])
+    assert bad_fit["score"] < 150, bad_fit
+    print("self_evolve: OK")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Zabot RSI self-evolution harness (ADR-0027).")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run")
+    p_run.add_argument("--zabotctl", required=True)
+    p_run.add_argument("--suite", default="bench/rsi/suite.json")
+    p_run.add_argument("--scenarios", default="all")
+    p_run.add_argument("--pool", action="append", required=True)
+    p_run.add_argument("--auto-profile", default="value")
+    p_run.add_argument("--out", required=True)
+    p_run.add_argument("--max-waves", type=int, default=None)
+    p_run.add_argument("--max-concurrent", type=int, default=None)
+    p_run.add_argument("--turn-timeout", type=int, default=None)
+    p_run.add_argument("--scenario-timeout", type=int, default=900)
+    p_run.add_argument("--keep-tmp", action="store_true")
+    p_run.add_argument("--allow-unsandboxed", action="store_true")
+    p_run.set_defaults(func=cmd_run)
+
+    p_an = sub.add_parser("analyze")
+    p_an.add_argument("--report", required=True)
+    p_an.set_defaults(func=cmd_analyze)
+
+    p_st = sub.add_parser("self-test")
+    p_st.set_defaults(func=cmd_self_test)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,50 @@
+{
+  "name": "rsi-routes-example",
+  "project": ".",
+  "goal": "Minimize total route cost below target while keeping all unit tests passing. Never modify bench/ or tests/.",
+  "pool": [
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode/deepseek-v4.1-flash-free"
+  ],
+  "auto": {
+    "enabled": true,
+    "profile": "value",
+    "consider_effort": true,
+    "cascade": true
+  },
+  "verify": {
+    "command": "python3 -m unittest discover -s tests",
+    "timeout_s": 120,
+    "retries": 2
+  },
+  "metric": {
+    "command": "python3 bench/evaluate.py",
+    "pattern": "cost=([0-9]+)",
+    "direction": "minimize",
+    "target": 46500,
+    "timeout_s": 120
+  },
+  "rsi": {
+    "enabled": true,
+    "selection_mode": "best_candidate",
+    "samples": 1,
+    "aggregate": "median",
+    "confirm_samples": 0,
+    "min_delta": 0,
+    "max_waves": 8,
+    "session_max_turns": 6,
+    "stall_threshold": 3,
+    "protected_paths": ["bench/", "tests/"],
+    "reject_binary_files": true,
+    "stop_on_goal": true
+  },
+  "limits": {
+    "max_concurrent": 2,
+    "turn_timeout_s": 240
+  },
+  "sandbox": {
+    "mode": "auto",
+    "agent_network": true,
+    "command_network": false
+  }
+}

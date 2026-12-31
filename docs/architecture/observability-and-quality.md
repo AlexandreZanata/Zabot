@@ -2,7 +2,7 @@
 id: arch-quality
 title: Observability and quality
 status: current
-updated: 2026-12-19
+updated: 2026-12-22
 related: [INV-02, INV-03, INV-04, INV-10, INV-15, SLO-01, SLO-07]
 ---
 
@@ -36,6 +36,8 @@ related: [INV-02, INV-03, INV-04, INV-10, INV-15, SLO-01, SLO-07]
 | Sandbox | `tests/integration/sandbox/` | Writing outside the worktree, reading `~/.ssh`, network outside the allowlist: all denied | F1 |
 | Offscreen/Xvfb UI | Qt Quick Test + `FakeCore` (`tests/ui/`) | Main pages × dark/light theme × scale 1.0/1.25, with fixed fonts and screenshot comparison with tolerance | F0 |
 | Continuous goal | `tests/goals/tst_goalspec.cpp` (QTest), `tests/goals/test_goal_loop.py` and `tests/goals/test_bench_probe.py` with `tests/fakes/fake_acp_agent.py` | `goal.json` validation; the goal loop end to end (lanes, failover, stop/resume, timeouts, sandbox escape, protected paths and planted bytecode); the benchmark harness's quota probe | exists, in CI (`goals`) |
+| Dev mode | `tests/dev/` with `tests/fakes/{fake_dev_agent,fake_gh,fake_github_mcp,fake_memory}.py` | `dev_unit` (accounts, spaces, launch, GitHub classification), `workspace_unit` (each check of the receipt broken alone, slots, scan), `dev_sessions` (conversation, team, leases, delivery, memory, approvals, reopening), `dev_kill` (`kill -9` at random moments loses nothing), `dev_view` (the `Dev` object with two sessions streaming, UI thread stopped for at most 50 ms; needs Qt Quick) | exists; all but `dev_view` in CI |
+| Icons | `tests/ui/tst_icons.cpp` | `icons_unit`: the planets stay round and logos keep their shape, as Qt draws them (needs Qt Quick) | exists; not in CI |
 | Real agents | Nightly, optional | Claude Code, Codex, OpenCode and Gemini with test accounts; the `ZABOT_TEST_*` hooks become test cases | F1 |
 
 General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
@@ -50,6 +52,7 @@ General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
 
 ## 5. UI thread health (SLO-07)
 
+- **Dev mode:** the core runs in its own thread (`client::LocalCore`), so git, network and processes never run in the UI thread.
 - **In debug:** a 10 ms heartbeat timer measures the event loop lag; any lag above 50 ms is logged with a stack trace.
 - **In CI:** grep blocks `QEventLoop`, `waitForFinished`, `waitForReadyRead` and `QThread::msleep` in `src/ui/`.
 - **Known spots to remove in F0:** nested `QEventLoop` in `src/core/Features.cpp` (lines 433, 455, 536, 4840, 4970), `waitForFinished(10000)` (line 1985), `QThread::msleep` (line 7544) and SQLite opened on the UI thread (`src/core/Chat.cpp:519`).
@@ -60,10 +63,10 @@ General rule: every test uses a temporary `ZABOT_DATA_DIR` (INV-15).
 
 | Job | What it does |
 |---|---|
-| `build-and-test` | Qt 6.8.3 qtbase only (aqt through `jurplel/install-qt-action`, cached), `bubblewrap`, `git`, Python 3. Configure with `-DZABOT_BUILD_APP=OFF -DZABOT_WARNINGS_AS_ERRORS=ON`, build, `ctest` (`goals_unit`, `goals_e2e`, `bench_probe`). |
+| `build-and-test` | Qt 6.8.3 qtbase only (aqt through `jurplel/install-qt-action`, cached), `bubblewrap`, `git`, Python 3. Configure with `-DZABOT_BUILD_APP=OFF -DZABOT_WARNINGS_AS_ERRORS=ON`, build, `ctest` (goals, orchestrator, enterprise, router, connectors and dev mode). `goals_e2e` runs in 4 parts (`goals_e2e_1` to `goals_e2e_4`), so that `ctest -j` finishes sooner. |
 | `docs` | [`tools/check_docs.py`](../../tools/check_docs.py): relative links and `#anchors`; frontmatter (required keys, `status`, dates, unique ids, `related`, `schema`); validity of `docs/protocol/schemas/*.json` and their local `$ref`s; `docs/examples/**/goal.json` against `goal-spec.schema.json`; `docs/ai/*.yaml` parse with no duplicate keys. |
 
-- **Warnings as errors:** `ZABOT_WARNINGS_AS_ERRORS` (CMake option, off by default) adds `-Wall -Wextra -Wpedantic -Werror` to `src/core/goals/*.cpp` and `src/tools/*/*.cpp` only. The monolith, `AcpClient.cpp` and moc output keep the default flags.
+- **Warnings as errors:** `ZABOT_WARNINGS_AS_ERRORS` (CMake option, off by default) adds `-Wall -Wextra -Wpedantic -Werror` to the engine, core, dev mode and tools sources (`ZABOT_STRICT_SOURCES` in `CMakeLists.txt`). The monolith, `AcpClient.cpp` and moc output keep the default flags.
 - **Sandbox on the runner:** Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor. The job lifts that restriction (`kernel.apparmor_restrict_unprivileged_userns=0`) and probes bwrap with the engine's flags. If bwrap still cannot create namespaces, the job removes it, emits a warning and says so in the job summary: goal runs are then unsandboxed and `test_sandbox_blocks_escape_attempts` is skipped.
 - **Locally:** the same configure, build and `ctest` commands; the docs check is `pip install -r tools/requirements-docs.txt && python3 tools/check_docs.py`.
 

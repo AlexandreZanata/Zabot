@@ -2,8 +2,8 @@
 id: arch-security
 title: Enterprise security
 status: current
-updated: 2026-12-21
-related: [ADR-0003, ADR-0009, ADR-0021, INV-07, INV-08, INV-09]
+updated: 2026-12-22
+related: [ADR-0003, ADR-0009, ADR-0021, ADR-0023, ADR-0025, ADR-0026, INV-07, INV-08, INV-09]
 ---
 
 # Security
@@ -27,6 +27,7 @@ Premise: **ACP permission is cooperative**. The agent may be in "approve everyth
 |---|---|
 | `/usr`, `/lib*`, agent runtimes | Read-only |
 | `/etc` | Selective: certificates, `resolv.conf`, `passwd`/`group`, `localtime` |
+| Folder that `/etc/resolv.conf` links to | Read-only, when the task has network: Codex reads the name servers by itself |
 | Task worktree | Read and write |
 | The repository's common `.git` | Read and write (objects and refs are needed), with `config` and `hooks` remounted **read-only** on top. `zabotd` rejects refs changed outside `refs/heads/zabot/*` and `refs/zabot/*` |
 | Agent account directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`…) | Read and write, only the task's account |
@@ -92,6 +93,30 @@ Every connector call of a chat agent passes `ConnectorGate` (`src/core/policy/Co
 - **Known limit:** the chat's agents run as the user and without a sandbox. One that has a shell can read
   `connectors/secrets.json` and call the app by itself. The gate stops the tools Zabot offers, not that path; closing it is
   part of SM-1 in [`docs/plan/social-media.md`](../plan/social-media.md).
+
+### 3.2 GitHub in dev mode (ADR-0025)
+
+| Request | Decision |
+|---|---|
+| Read in the project's repository | runs |
+| Write in the project's repository | card, or runs when the owner chose "Sempre neste repositório" |
+| Anything in another repository | card, reads included |
+| Merge, deletion, repository creation, unknown command or tool | card, always |
+| Credentials, settings, or files of the computer (`gh auth`, `gh config`, `clone`, `--body-file x`) | refused |
+
+- **The token never leaves the core.** It is read from `gh` before each use and goes in the environment of one `git` or `gh`
+  process, or in the header of one request. The session has no GitHub credential, and `git push` from it fails.
+- The commit of a delivery is built, pushed and checked by the core, outside the sandbox and with hooks turned off.
+
+### 3.3 Folders and logins in dev mode (ADR-0023, ADR-0026)
+
+- In the project folder the sandbox shows `.git` with `config` and `hooks` read-only. Without the policy rule given when the
+  project is added, the folder is read-only and the work goes to a temporary copy.
+- Zabot's data directory is invisible to the agents, except the session's copy, the build caches and the account in use.
+- A space of the `home` kind has its own home folder, D-Bus and keyring. The key of that keyring stays in `SecretVault`.
+- Over ACP, chat agents are refused every file of Zabot's data directories, the one of 0.6.x included, except their own.
+- **Known limit:** build caches are shared by the projects, so a malicious task could leave something there for another one.
+  `Limpar caches` empties them.
 
 Managed policy example:
 

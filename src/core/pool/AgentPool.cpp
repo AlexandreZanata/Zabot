@@ -1,6 +1,7 @@
 #include "AgentPool.h"
 
 #include "../AcpClient.h"
+#include "../accounts/AccountEnv.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -15,15 +16,6 @@ namespace zabot::pool {
 namespace {
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
-
-QString accountEnvVar(const QString &agent)
-{
-    if (agent == QLatin1String("claude-code")) return QStringLiteral("CLAUDE_CONFIG_DIR");
-    if (agent == QLatin1String("codex")) return QStringLiteral("CODEX_HOME");
-    if (agent == QLatin1String("gemini")) return QStringLiteral("GEMINI_CLI_HOME");
-    if (agent == QLatin1String("qwen")) return QStringLiteral("QWEN_HOME");
-    return QString();
-}
 
 void appendLog(const QString &path, const QString &text)
 {
@@ -215,7 +207,8 @@ void AgentPool::spawnClient(Entry *e)
         if (e->client != client)
             return;
         e->clientReady = true;
-        emit sessionOpened(e->key, e->cfg.profile.id, !e->cfg.resumeSessionId.isEmpty());
+        emit sessionOpened(e->key, e->cfg.profile.id,
+                           !e->cfg.resumeSessionId.isEmpty() && client->sessionId() == e->cfg.resumeSessionId);
         if (!e->busy())
             armIdleTimer(e);
     });
@@ -357,13 +350,19 @@ void AgentPool::spawnClient(Entry *e)
     env.insert(QStringLiteral("PATH"), QStringLiteral("%1/.local/bin:%2").arg(QDir::homePath(), env.value("PATH")));
     for (auto it = e->cfg.profile.env.begin(); it != e->cfg.profile.env.end(); ++it)
         env.insert(it.key(), it.value());
-    const QString accVar = accountEnvVar(e->cfg.profile.agent);
+    const QString accVar = accounts::envVariable(e->cfg.profile.agent);
     if (!e->cfg.profile.accountDir.isEmpty() && !accVar.isEmpty())
         env.insert(accVar, e->cfg.profile.accountDir);
 
     if (!e->cfg.cwd.isEmpty())
         client->setFsRoots({ e->cfg.cwd });
     client->setStrictModel(true);
+    client->setNewSessionNote(e->cfg.newSessionNote);
+    if (e->cfg.mayWrite) {
+        client->setPolicyCheck([mayWrite = e->cfg.mayWrite](const QString &action, const QString &target, QString *reason) {
+            return action != QLatin1String("fs.write") || mayWrite(target, reason);
+        });
+    }
     if (!e->cfg.mcpTools.isEmpty()) {
         client->setAcpMcpTools(e->cfg.mcpServerName, e->cfg.mcpTools);
         if (!e->cfg.mcpInstructions.isEmpty())
@@ -371,6 +370,7 @@ void AgentPool::spawnClient(Entry *e)
     }
     if (e->cfg.mcpServerFactory)
         client->setMcpServerFactory(e->cfg.mcpServerFactory);
+    client->setExtraOptions(e->cfg.profile.options);
     client->connectSession(e->cfg.cwd, e->cfg.profile.model, e->cfg.profile.effort, e->cfg.profile.mode,
                            QJsonArray(), e->cfg.systemPrompt, e->cfg.resumeSessionId);
 
@@ -520,6 +520,14 @@ bool AgentPool::maybeRetryColdInit(Entry *e, const QString &reason)
     return true;
 }
 
+void AgentPool::evictPrefix(const QString &prefix)
+{
+    for (const QString &key : m_entries.keys()) {
+        if (key.startsWith(prefix))
+            evict(key);
+    }
+}
+
 void AgentPool::evict(const QString &key)
 {
     Entry *e = m_entries.take(key);
@@ -580,6 +588,7 @@ void AgentPool::finishTurn(Entry *e, TurnResult::Kind kind, const QString &error
     } else {
         dropClient(e, QLatin1String(TurnResult::kindName(kind)));
     }
+    emit turnMeasured(e->cfg.profile.id, r.metrics());
     auto done = std::move(e->done);
     e->done = nullptr;
     if (done)

@@ -3,7 +3,7 @@ id: core-rpc
 title: core-rpc v1 protocol (UI/CLI ↔ zabotd)
 status: current
 protocol_version: "1.0"
-updated: 2026-12-18
+updated: 2026-12-22
 related: [ADR-0001, ADR-0006, arch-ui]
 schema: docs/protocol/schemas/core-rpc.schema.json
 ---
@@ -95,6 +95,41 @@ ACP-style names: `namespace/verb_in_snake_case`. Every method that changes state
 | `channels` | `link`, `cancel_link`, `set_setting`, `set_orchestrator`, `groups_load`, `group_add`, `contact_add`, `allowed_remove`, `set_read_only`, `approve`, `decline`, `pause`, `reconnect`, `disconnect` (with `platform`) | `WhatsApp`, `Telegram`, `Discord` |
 | `updates` | `check`, `download`, `restart`, `cancel_restart`, `dismiss_banner` | `Updates` |
 | `providers` | `register`, `unregister` | `Browsers` |
+| `projects` | `list`, `add`, `clone`, `update`, `remove` | `Dev` |
+| `sessions` | `open`, `reopen`, `get`, `send`, `stop`, `rename`, `close`, `changes`, `diff`, `undo`, `deliver`, `pull_request` | `Dev`, `DevSessionModel` |
+| `team` | `get`, `set` | `Dev` |
+| `agents` (dev mode) | `list`, `models` | `Dev` |
+| `spaces` | `list`, `create`, `update`, `remove`, `add_account`, `login`, `status` | `Dev` |
+| `github` | `accounts`, `repositories`, `login` | `Dev` |
+| `approvals` (dev mode) | `list`, `decide` | `Dev`, `DevSessionModel` |
+| `memory` | `status`, `install`, `search`, `read`, `recent`, `write`, `remove` | `Dev` |
+| `disk` | `status`, `scan`, `clean` | `Dev` |
+| `dev_settings` | `get`, `set` | `Dev` |
+
+### 4.1 Dev mode [exists]
+
+Methods of [ADR-0022](../adr/0022-dev-mode-projects-sessions-and-team.md) to ADR-0026, implemented in
+`src/core/dev/DevService.cpp`. The app and `zabotctl` call them through `client::LocalCore`, the core in a thread of their own
+process; `zabotctl dev <method> '{json}'` calls any of them.
+
+| Method | Params | Result |
+|---|---|---|
+| `projects/add` | `path` or `github_repo`; `github_account?`, `init?`, `allow_write?` | The project |
+| `sessions/open` | `project_id`, `mode?` (`project`, `temporary`, `readonly`), `title?` | The session |
+| `sessions/reopen` | `receipt_id` | The session of the receipt, or a new one that goes on from its commit and branch |
+| `sessions/get` | `session_id`, `after_seq?` | `session`, `messages[]`, `tasks[]`, `approvals[]` (with `can_remember`), `team`, and `usage[]` with `agent`, `account`, `turns`, `tokens` |
+| `sessions/send` | `session_id`, `text` | Returns when the message is accepted; the answer arrives as notices |
+| `sessions/undo` | `session_id`, `turn?` (0 = before the session) | `files[]`, `kept_in` (ref with what was undone) |
+| `sessions/deliver` | `session_id`, `title?`, `summary?`, `draft?`, `include_everything?`, `restore_folder?` | `commit`, `branch`, `pr_url`, `pr_error`, `files[]`, `skipped[]`, `unpublished`; on error, `conflict` or `nothing` |
+| `sessions/close` | `session_id`, `discard?` | `kept_in`; without `discard`, undelivered work in a copy answers `needs_discard` |
+| `team/set` | `scope` (`global`, `project`, `session`), `scope_id?`, `entries[]` with `role`, `agent`, `space_id`, `model`, `effort`, `ultracode`, `failover`. An incomplete team is saved; a session needs `orchestrator` and `heavy` to start | — |
+| `agents/models` | `agent`, `space_id?`. Opens a session without a prompt and puts each model on in turn, so it spends no quota | `models[]` with `id` (empty = the agent's own choice), `title`, `description`, `efforts[]`, `effort`, `ultracode`; `asked_at_ms`. `agents/list` returns the last answer of each login in `offers{space_id: …}` |
+| `approvals/decide` | `approval_id`, `approve`, `remember?` | — ; `remember` is ignored when `can_remember` is false |
+| `disk/scan` | `repositories?` | `items[]` with `path`, `bytes`, `removable`, `reason`. Changes nothing |
+| `disk/clean` | `paths[]`, `own?`, `caches?` | `freed_bytes`, `results[]`. Every check runs again right before each deletion |
+
+Dev mode sends ephemeral notices named `dev.*` (see [`events.yaml`](../ai/events.yaml)). Except for `dev.stream`, they carry
+no content: they say what to read again.
 
 ## 5. Ephemeral notifications
 

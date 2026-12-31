@@ -2,7 +2,7 @@
 id: arch-principles
 title: Principles and invariants
 status: current
-updated: 2026-12-19
+updated: 2026-12-22
 related: [ADR-0001, ADR-0003, ADR-0004, ADR-0005, ADR-0007, ADR-0009]
 ---
 
@@ -31,12 +31,12 @@ related: [ADR-0001, ADR-0003, ADR-0004, ADR-0005, ADR-0007, ADR-0009]
 | ID | Rule | How to verify |
 |---|---|---|
 | INV-01 | Agent work (executing, planning, reviewing, summarizing, compacting) only runs on **native agents via ACP**, from the catalog in `src/core/Bots.cpp`. Calling inference APIs (Anthropic, OpenAI, Google…) from Zabot is forbidden. Usage and quota queries (`Usage`) do not count as agent work. | CI greps `src/` for inference endpoints and LLM SDKs; ADR review. |
-| INV-02 | The **140 files** in `ui/qml/` do not change, except at extension points **EXT-1** (`Main.qml`) and **EXT-2** (`ToolsPanel.qml`), with an ADR and before/after screenshots. New screens are new files in `ui/qml/features/tasks/`. | CI blocks diffs in `ui/qml/**` without the `qml-justified` label; screenshot tests. |
-| INV-03 | The surface of the **28 context objects** (properties, methods, signals, return types) and the model roles used by QML are preserved. | Surface audit test (QML × `QMetaObject`), from F0 on. |
+| INV-02 | The **140 files** in `ui/qml/` do not change, except at extension points **EXT-1** (`Main.qml`) and **EXT-2** (`ToolsPanel.qml`), with an ADR and before/after screenshots. New screens are new files in `ui/qml/features/tasks/` or `ui/qml/features/dev/` (ADR-0022). | CI blocks diffs in `ui/qml/**` without the `qml-justified` label; screenshot tests. |
+| INV-03 | The surface of the **28 context objects** (properties, methods, signals, return types) and the model roles used by QML are preserved. `Dev` (ADR-0022) is an addition. | Surface audit test (QML × `QMetaObject`), from F0 on. |
 | INV-04 | The UI thread never blocks: no nested `QEventLoop`, `waitFor*`, `sleep`, or synchronous disk or network IO. | Event-loop heartbeat in debug builds (SLO-07); CI grep for the forbidden patterns in `src/ui/`. |
 | INV-05 | Only the core's `StoreWriter` writes to SQLite. UI, sidecars and agents never open the database. | Grep for `sqlite3_open`/`QSqlDatabase` outside `src/core/store/`. |
 | INV-06 | The event (`ev_events`) and the projections are written **in the same transaction**; the push to clients happens only after the commit. | Persistence tests with a failure injected between steps. |
-| INV-07 | Every task runs in its **own worktree**, inside `zabot-sandbox`, as a **principal** with a scoped token. Nothing runs in the user's checkout without an explicit policy rule. | Integration test: the agent tries to write outside the worktree and is denied. |
+| INV-07 | Every task runs in the workspace that its **mode** allows (own worktree, reusable temporary copy, or the project folder under a write lease), inside `zabot-sandbox`, as a **principal** with a scoped token. **Two writers never share a folder.** The user's checkout is written only under an explicit policy rule (ADR-0023). | Integration tests: the agent tries to write outside its folder and is denied; a second writer waits or gets a copy (`dev_sessions`). |
 | INV-08 | No security guarantee depends solely on `session/request_permission`. | ADR review; sandbox tests with the agent in "approve everything" mode. |
 | INV-09 | Secrets are never stored in plain text on disk or in the worktree. They are injected just in time (env or MCP header) and redacted in logs, transcripts and events. | Redaction test; secret scanning in CI. |
 | INV-10 | The agent↔agent path has no polling or `sleep`, and does not spawn when a warm agent is available. Every wait is event-driven (SLO-01 to SLO-04). | Latency tests with the fake ACP agent; grep for polling `QTimer` in `core/bus` and `core/pool`. |

@@ -2,6 +2,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMap>
 #include <QObject>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -56,7 +57,16 @@ public:
     // With a strict model, a requested model that the agent does not offer (or rejects) emits
     // configRejected and the session does not become ready, instead of falling back to the default model.
     void setStrictModel(bool strict) { m_strictModel = strict; }
+    // Text put before the first prompt when the session is new, i.e. was not loaded with resumeSessionId.
+    void setNewSessionNote(const QString &text) { m_newSessionNote = text; }
     QString currentModel() const { return m_currentModel; }
+    // Other options of the session, by id, set after the model and the effort. One that the agent does not offer for
+    // that model is left alone.
+    void setExtraOptions(const QMap<QString, QString> &options) { m_extraOptions = options; }
+    // Changes one option of an open session. The answer brings every option as it is afterwards (they may depend on the
+    // model), or the error of the agent.
+    using ConfigReply = std::function<void(const QJsonArray &configOptions, const QJsonObject &error)>;
+    void setConfigOption(const QString &id, const QJsonValue &value, const ConfigReply &reply);
 
     bool isRunning() const;
     bool isReady() const { return m_ready; }
@@ -125,6 +135,7 @@ private:
     QString m_requestedMode;
     QString m_systemPrompt;
     QString m_resumeSessionId;
+    QString m_newSessionNote;
     bool m_replaying = false;
     QJsonArray m_pendingPrompt;
     bool m_hasPendingPrompt = false;
@@ -135,6 +146,10 @@ private:
     std::function<QJsonArray(const QJsonObject &)> m_mcpServerFactory;
     QHash<QString, QJsonValue> m_mcpPending;
     QList<QPair<QString, QJsonValue>> m_configQueue;
+    QJsonArray m_configs;                 // the options as the agent last described them
+    QMap<QString, QString> m_extraOptions;
+    bool m_extraQueued = false;
+    bool m_modelBySetModel = false;       // the agent lists its models apart and changes them with session/set_model
     QHash<qint64, std::function<void(const QJsonObject &)>> m_callbacks;
     QStringList m_fsRoots;
     QStringList m_fsOwn; // the agent's own folders, resolved: its working directory and its account

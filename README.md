@@ -52,9 +52,15 @@ cmake --build build -j4
 
 Useful variables:
 
-- `ZABOT_DATA_DIR`: data directory (currently defaults to `~/.local/share/zabot`; moves to its own directory in F0, see ADR-0002). Always use a temporary directory in tests.
+- `ZABOT_DATA_DIR`: data directory. The default is `~/.local/share/zabot-orq` (ADR-0002); the folder of zabot 0.6.x is only read. Always use a temporary directory in tests.
 - `ZABOT_SMOKE_TEST=1`: opens the window and exits after 1.5 s (smoke test).
 - `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_QUIT_MS`: verification hooks to send a prompt to the open agent, approve requests automatically and exit after N ms.
+
+Install for your user, without root and next to zabot 0.6.x:
+
+```bash
+packaging/user/install.sh build /tmp/opencode/Qt/6.8.3/gcc_64 --import
+```
 
 Quick headless test:
 

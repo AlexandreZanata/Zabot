@@ -1,6 +1,8 @@
+#include "core/accounts/AgentLaunch.h"
 #include "core/bus/AgentBus.h"
 #include "core/goals/GoalControl.h"
 #include "core/hub/HubServer.h"
+#include "core/orchestrator/OrchestratorConfig.h"
 #include "core/orchestrator/OrchestratorStore.h"
 #include "core/orchestrator/TaskGraph.h"
 #include "core/router/AgentRouter.h"
@@ -278,21 +280,13 @@ private slots:
         QCOMPARE(gitSync(repo, { "add", "-A" }), 0);
         QCOMPARE(gitSync(repo, { "commit", "-q", "-m", "init" }), 0);
         const QString base = gitOut(repo, { "rev-parse", "HEAD" });
-        const QString targetRef = QStringLiteral("refs/heads/zabot/run/t/head");
+        const QString targetRef = QStringLiteral("refs/zabot/run/t/head");
         QCOMPARE(gitSync(repo, { "update-ref", targetRef, base }), 0);
 
         const QString wt1 = td.path() + QStringLiteral("/wt1");
         const QString wt2 = td.path() + QStringLiteral("/wt2");
-        bool ok1 = false, ok2 = false;
-        QEventLoop loop;
-        int left = 2;
-        auto tick = [&]() { if (--left == 0) loop.quit(); };
-        workspace::WorktreeManager::ensureWorktree(this, repo, wt1, QStringLiteral("zabot/run/t/1"), base,
-                                                   [&](bool ok, const workspace::WorktreeInfo &, const QString &) { ok1 = ok; tick(); });
-        workspace::WorktreeManager::ensureWorktree(this, repo, wt2, QStringLiteral("zabot/run/t/2"), base,
-                                                   [&](bool ok, const workspace::WorktreeInfo &, const QString &) { ok2 = ok; tick(); });
-        loop.exec();
-        QVERIFY(ok1 && ok2);
+        for (const QString &wt : { wt1, wt2 })
+            QCOMPARE(gitSync(repo, { "worktree", "add", "-q", "--detach", wt, base }), 0);
 
         {
             QFile f1(wt1 + QStringLiteral("/a.txt"));
@@ -348,6 +342,216 @@ private slots:
         QCOMPARE(m2.status, workspace::MergeResult::Status::Merged);
         QVERIFY(gitOut(repo, { "show", targetRef + QStringLiteral(":a.txt") }) == QStringLiteral("from-1"));
         QVERIFY(gitOut(repo, { "show", targetRef + QStringLiteral(":b.txt") }) == QStringLiteral("from-2"));
+    }
+
+    void poolParsingShorthandAndObjects()
+    {
+        QTemporaryDir td;
+        const QString proj = td.path() + QStringLiteral("/proj");
+        QDir().mkpath(proj);
+
+        // Alias normalization in launchFor("opencode-go") -> resolves same binary as "opencode".
+        const accounts::AgentLaunch oc = accounts::launchFor(QStringLiteral("opencode"));
+        const accounts::AgentLaunch ocg = accounts::launchFor(QStringLiteral("opencode-go"));
+        if (oc.available()) {
+            QVERIFY(ocg.available());
+            QCOMPARE(ocg.program, oc.program);
+            QVERIFY(ocg.args.contains(QStringLiteral("acp")));
+        }
+
+        // Structured JSON pool objects (explicit command so test works offline even without CLIs).
+        const QJsonObject obj{
+            { "name", "pool-test" },
+            { "project", proj },
+            { "goal", "Test pool" },
+            { "pool", QJsonArray{
+                QJsonObject{
+                    { "provider", "opencode-go" },
+                    { "model", "opencode-go/deepseek-v4.1-flash" },
+                    { "effort", "high" },
+                    { "max_concurrent", 2 },
+                    { "command", "/bin/true" }
+                },
+                QJsonObject{
+                    { "provider", "opencode" },
+                    { "model", "opencode/deepseek-v4.1-flash-free" },
+                    { "command", "/bin/true" }
+                }
+            } }
+        };
+        QStringList errors;
+        const auto cfg = orchestrator::loadOrchestratorConfigFromJson(obj, td.path(), QString(), &errors);
+        QVERIFY2(cfg.has_value(), qPrintable(errors.join(QStringLiteral("; "))));
+        QVERIFY(cfg->fromPool);
+        QVERIFY(cfg->autoEnabled);
+        QVERIFY(cfg->autoConfig.spreadBusyLoad);
+        QCOMPARE(cfg->profiles.size(), 2);
+        QCOMPARE(cfg->profiles.at(0).profile.agent, QStringLiteral("opencode-go"));
+        QCOMPARE(cfg->profiles.at(0).profile.model, QStringLiteral("opencode-go/deepseek-v4.1-flash"));
+        QCOMPARE(cfg->profiles.at(0).profile.effort, QStringLiteral("high"));
+        QCOMPARE(cfg->profiles.at(0).maxConcurrent, 2);
+        QVERIFY(cfg->autoConfig.allowedModels.contains(QStringLiteral("opencode-go/deepseek-v4.1-flash")));
+        QVERIFY(cfg->autoConfig.allowedModels.contains(QStringLiteral("opencode/deepseek-v4.1-flash-free")));
+        QCOMPARE(cfg->roleStrategy.value(QStringLiteral("implement")), router::Strategy::Auto);
+
+        if (oc.available()) {
+            router::ProfileEntry pe;
+            QString perr;
+            QVERIFY2(orchestrator::OrchestratorConfig::parsePoolSpec(
+                         QStringLiteral("opencode-go/deepseek-v4.1-flash@high#2"), &pe, &perr),
+                     qPrintable(perr));
+            QCOMPARE(pe.profile.agent, QStringLiteral("opencode-go"));
+            QCOMPARE(pe.profile.model, QStringLiteral("opencode-go/deepseek-v4.1-flash"));
+            QCOMPARE(pe.profile.effort, QStringLiteral("high"));
+            QCOMPARE(pe.maxConcurrent, 2);
+            QCOMPARE(pe.profile.command, oc.program);
+        }
+    }
+
+    void rsiConfigValidation()
+    {
+        QTemporaryDir td;
+        const QString proj = td.path() + QStringLiteral("/proj");
+        QDir().mkpath(proj);
+
+        // rsi.enabled without metric.command must fail validation.
+        const QJsonObject badNoMetric{
+            { "project", proj },
+            { "goal", "Optimize" },
+            { "pool", QJsonArray{ QJsonObject{ { "provider", "opencode" }, { "model", "opencode/deepseek-v4.1-flash-free" }, { "command", "/bin/true" } } } },
+            { "rsi", QJsonObject{ { "enabled", true } } }
+        };
+        QStringList errs1;
+        QVERIFY(!orchestrator::loadOrchestratorConfigFromJson(badNoMetric, td.path(), QString(), &errs1).has_value());
+
+        // metric.pattern without capture group must fail validation.
+        const QJsonObject badRegex{
+            { "project", proj },
+            { "goal", "Optimize" },
+            { "pool", QJsonArray{ QJsonObject{ { "provider", "opencode" }, { "model", "opencode/deepseek-v4.1-flash-free" }, { "command", "/bin/true" } } } },
+            { "metric", QJsonObject{ { "command", "echo 1" }, { "pattern", "[0-9]+" } } },
+            { "rsi", QJsonObject{ { "enabled", true } } }
+        };
+        QStringList errs2;
+        QVERIFY(!orchestrator::loadOrchestratorConfigFromJson(badRegex, td.path(), QString(), &errs2).has_value());
+
+        // Valid RSI config allows maxTasks == 0 and maxWaves == 0, defaults best_candidate and .zabot/ guard.
+        const QJsonObject okObj{
+            { "project", proj },
+            { "goal", "Optimize" },
+            { "pool", QJsonArray{ QJsonObject{ { "provider", "opencode" }, { "model", "opencode/deepseek-v4.1-flash-free" }, { "command", "/bin/true" } } } },
+            { "metric", QJsonObject{ { "command", "echo score=1" }, { "pattern", "score=([0-9]+)" }, { "direction", "minimize" }, { "target", 0 } } },
+            { "rsi", QJsonObject{ { "enabled", true }, { "protected_paths", QJsonArray{ "bench/" } } } }
+        };
+        QStringList errs3;
+        const auto cfg = orchestrator::loadOrchestratorConfigFromJson(okObj, td.path(), QString(), &errs3);
+        QVERIFY2(cfg.has_value(), qPrintable(errs3.join(QStringLiteral("; "))));
+        QCOMPARE(cfg->maxTasks, 0);
+        QCOMPARE(cfg->maxOrchestratorTurns, 0);
+        QCOMPARE(cfg->rsi.maxWaves, 0);
+        QCOMPARE(cfg->rsi.selectionMode, QStringLiteral("best_candidate"));
+        QVERIFY(cfg->rsi.protectedPaths.contains(QStringLiteral(".zabot/")));
+        QVERIFY(cfg->rsi.protectedPaths.contains(QStringLiteral("bench/")));
+    }
+
+    void routerSpreadsParallelPoolAndRespectsBusy()
+    {
+        router::AgentRouter rt;
+        router::AutoConfig ac;
+        ac.profile = router::AutoProfile::Value;
+        ac.spreadBusyLoad = true;
+        ac.considerEffort = false;
+        rt.setAutoConfig(ac);
+
+        router::ModelCatalog cat;
+        router::ModelEntry m;
+        m.id = QStringLiteral("test-m");
+        m.provider = QStringLiteral("opencode");
+        m.aliases = { QStringLiteral("test-m") };
+        m.benchmarks.insert(QStringLiteral("swe_bench_verified"), 0.65);
+        m.billing.mode = QStringLiteral("free");
+        cat.upsertModel(m);
+        rt.scoringEngine().setCatalog(cat);
+
+        router::ProfileEntry a;
+        a.profile.id = QStringLiteral("pool-a");
+        a.profile.agent = QStringLiteral("opencode");
+        a.profile.model = QStringLiteral("test-m");
+        a.maxConcurrent = 1;
+        router::ProfileEntry b = a;
+        b.profile.id = QStringLiteral("pool-b");
+
+        rt.setProfiles({ a, b });
+        rt.setRoleOrder(QStringLiteral("implement"), { a.profile.id, b.profile.id }, router::Strategy::Auto);
+
+        router::SelectionRequest req;
+        req.role = QStringLiteral("implement");
+        req.strategy = router::Strategy::Auto;
+
+        const QString first = rt.select(req);
+        QCOMPARE(first, QStringLiteral("pool-a"));
+        rt.setBusyDelta(first, 1);
+
+        // With pool-a busy, Task 2 spreads to pool-b.
+        const QString second = rt.select(req);
+        QCOMPARE(second, QStringLiteral("pool-b"));
+        rt.setBusyDelta(second, 1);
+
+        // Both busy: select() returns empty, hasBusyEnabledProfile() returns true.
+        QVERIFY(rt.select(req).isEmpty());
+        QVERIFY(rt.hasBusyEnabledProfile(QStringLiteral("implement")));
+    }
+
+    void storeRsiStateAndResultsTsv()
+    {
+        QTemporaryDir td;
+        orchestrator::OrchestratorStore store(td.path());
+        orchestrator::OrchestratorState st;
+        st.runId = QStringLiteral("rsi-store-1");
+        st.goal = QStringLiteral("Minimize cost");
+        st.baselineMetric = 100.0;
+        st.bestMetric = 42.5;
+        st.bestRev = QStringLiteral("abc123def456");
+        st.rsiWave = 3;
+        st.wavesWithoutImprovement = 1;
+        st.rsiKept = 2;
+        st.rsiDiscarded = 1;
+
+        orchestrator::RsiRecord rec;
+        rec.wave = 2;
+        rec.taskId = QStringLiteral("t2-x");
+        rec.rev = QStringLiteral("abc123def456");
+        rec.profile = QStringLiteral("opencode-go-deepseek-v4-1-flash");
+        rec.effort = QStringLiteral("high");
+        rec.metric = 42.5;
+        rec.bestAfter = 42.5;
+        rec.outcome = QStringLiteral("kept");
+        rec.via = QStringLiteral("direct");
+        rec.timestampMs = 1700000000000LL;
+        st.rsiHistory.append(rec);
+
+        QVERIFY(store.saveState(st));
+        store.appendResultTsv(rec);
+
+        const auto loaded = orchestrator::OrchestratorStore::loadState(td.path());
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->baselineMetric.value(), 100.0);
+        QCOMPARE(loaded->bestMetric.value(), 42.5);
+        QCOMPARE(loaded->bestRev, QStringLiteral("abc123def456"));
+        QCOMPARE(loaded->rsiWave, 3);
+        QCOMPARE(loaded->wavesWithoutImprovement, 1);
+        QCOMPARE(loaded->rsiKept, 2);
+        QCOMPARE(loaded->rsiDiscarded, 1);
+        QCOMPARE(loaded->rsiHistory.size(), 1);
+        QCOMPARE(loaded->rsiHistory.first().outcome, QStringLiteral("kept"));
+
+        QFile tsv(store.path(QStringLiteral("results.tsv")));
+        QVERIFY(tsv.open(QIODevice::ReadOnly));
+        const QStringList lines = QString::fromUtf8(tsv.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), 2);
+        QVERIFY(lines.at(0).startsWith(QLatin1String("timestamp\twave\ttask_id\t")));
+        QVERIFY(lines.at(1).contains(QLatin1String("\t2\tt2-x\t")));
+        QVERIFY(lines.at(1).contains(QLatin1String("\tkept\tdirect\t")));
     }
 };
 

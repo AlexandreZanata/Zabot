@@ -46,6 +46,7 @@ related: [ADR-0001, ADR-0002, ADR-0003]
 | Channel | Status | Notes |
 |---|---|---|
 | **deb + APT** | Official (F2) | Qt 6.8.3 bundled in `/opt/zabot-orq`, bundled Node, AppArmor profile with `userns` for `zabot-sandbox`, units in `/usr/lib/systemd/user`, `.desktop` with its own app id. Built on the oldest supported base (Ubuntu 22.04 / Debian 12) |
+| **Per user** | Exists (2026-12-22) | `packaging/user/install.sh <build> <Qt> [--import]`: programs and only the Qt libraries in use, in `~/.local/opt/zabot-orq` (about 370 MB), without root. No AppArmor profile, so the sandbox needs a system that allows unprivileged user namespaces |
 | **RPM + dnf** | Official (F2) | Fedora/RHEL, common in companies |
 | **AppImage** | To try | No AppArmor profile: the sandbox falls back to Landlock only; units go to `~/.config/systemd/user` |
 | **Flatpak** | Ruled out | The orchestrator needs the host's git, compilers and node, and needs to create its own sandbox; `flatpak-spawn --host` would defeat both |

@@ -2,7 +2,7 @@
 id: plan-ui-ext1-ext2
 title: EXT-1 and EXT-2 UI extension specification
 status: current
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # EXT-1 and EXT-2 UI Extension Specification
@@ -12,6 +12,17 @@ updated: 2026-12-21
 > `Qt6WebEngineQuick`, `Qt6PdfQuick`) and attaching before/after screenshots.
 > Headless proxy models backing these views already exist in
 > [`src/ui/viewmodels/EnterpriseProxies.h`](../../src/ui/viewmodels/EnterpriseProxies.h).
+
+## EXT-1 — "Dev" area [exists] (2026-12-22, ADR-0022)
+
+- **Edits in `ui/qml/Main.qml`:** one entry in `areas`, one palette entry, one `case` in `runCommand` and one `Loader` that keeps
+  the page alive after the first opening. No other frozen file changed.
+- **New files:** `ui/qml/features/dev/` and the icons `columns.svg` and `undo.svg`.
+- **Screenshots** (Xvfb, 1360 x 860, sample data). Outside the new area, the only difference is the icon in the rail.
+
+| Before | After |
+|---|---|
+| ![App before EXT-1](images/before-ext1.png) | ![App after EXT-1, with the Dev icon in the rail](images/after-ext1.png) |
 
 ## EXT-1 — "Tarefas" (Tasks) Area
 
@@ -34,7 +45,8 @@ updated: 2026-12-21
 
 ## Screenshot Verification Checklist (run when Qt 6.8.3 full is installed)
 
-- [ ] Build with `-DZABOT_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release` and zero new warnings.
+- [x] Build with `-DZABOT_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release` and zero new warnings (2026-12-22, dev area).
 - [ ] Run offscreen smoke test (`ZABOT_SMOKE_TEST=1 QT_QPA_PLATFORM=offscreen ./build/zabot`).
-- [ ] Capture `before-ext1.png`, `after-ext1.png`, `before-ext2.png`, `after-ext2.png`.
+- [x] Capture `before-ext1.png` and `after-ext1.png` (dev area).
+- [ ] Capture `before-ext2.png` and `after-ext2.png`.
 - [ ] Verify all 28 legacy context objects remain unchanged (`INV-03`).

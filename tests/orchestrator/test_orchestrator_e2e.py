@@ -92,11 +92,14 @@ def run_transport_test(transport):
     r = subprocess.run([ZABOTCTL, "run", "start", cfg, "--run-id", f"run-{transport}"],
                        env=c.env, capture_output=True, text=True, timeout=120)
     check(r.returncode == 0, f"transport={transport} failed rc={r.returncode}\nSTDOUT:{r.stdout}\nSTDERR:{r.stderr}")
-    ref = f"refs/heads/zabot/run/run-{transport}/head"
+    ref = f"refs/zabot/run/run-{transport}/head"
     files = c.git("ls-tree", "--name-only", ref).splitlines()
     check("alpha.txt" in files and "beta.txt" in files, f"{transport}: expected alpha.txt and beta.txt in {files}")
     if transport == "acp":
         check("BROKEN" not in c.git("show", f"{ref}:alpha.txt"), "verify fix loop did not repair alpha.txt")
+    # No local branch and no folder stays behind (ADR-0023).
+    check(c.git("branch", "--format=%(refname:short)") == "main", "a local branch was created")
+    check(len(c.git("worktree", "list").splitlines()) == 1, c.git("worktree", "list"))
     # Main checkout must remain untouched (INV-07).
     check(not os.path.exists(os.path.join(c.repo, "alpha.txt")), "main checkout was modified!")
     # Check status JSON and journal events.
@@ -133,6 +136,16 @@ def test_merge_conflict_reported():
                                    env=c.env, capture_output=True, text=True, check=True).stdout)
     statuses = sorted(t["status"] for t in st["graph"]["tasks"])
     check(statuses == ["completed", "failed"], f"expected one completed and one conflict-failed, got {statuses}")
+    # Cleaning keeps the result and the work that did not get in; --all removes both.
+    result = st["target_ref"]
+    lost = [t["branch"] for t in st["graph"]["tasks"] if t["status"] == "failed"][0]
+    clean = [ZABOTCTL, "run", "clean", "run-conflict"]
+    r = subprocess.run(clean, env=c.env, capture_output=True, text=True)
+    refs = c.git("for-each-ref", "--format=%(refname)", "refs/zabot").split()
+    check(r.returncode == 0 and result in refs and lost in refs and lost in r.stdout, f"clean: {r.stdout} {r.stderr} {refs}")
+    r = subprocess.run(clean + ["--all"], env=c.env, capture_output=True, text=True)
+    refs = c.git("for-each-ref", "--format=%(refname)", "refs/zabot").split()
+    check(r.returncode == 0 and not [x for x in refs if "/rescue/" not in x], f"clean --all: {r.stdout} {r.stderr} {refs}")
 
 
 def test_acp_facade_end_to_end():

@@ -319,6 +319,29 @@ qint64 AgentRouter::earliestAvailabilityMs(const QString &role, qint64 nowMs) co
     return best;
 }
 
+bool AgentRouter::hasBusyEnabledProfile(const QString &role,
+                                        const QSet<QString> &excludeProviders,
+                                        const QSet<QString> &excludeProfiles,
+                                        qint64 nowMs) const
+{
+    const qint64 t = currentMs(nowMs);
+    for (const QString &id : orderedForRole(role)) {
+        const ProfileEntry *entry = profile(id);
+        if (!entry || !entry->enabled)
+            continue;
+        if (!role.isEmpty() && !entry->roles.isEmpty() && !entry->roles.contains(role))
+            continue;
+        if (excludeProfiles.contains(entry->profile.id) || excludeProviders.contains(entry->profile.agent))
+            continue;
+        const AgentStats st = m_stats.value(id);
+        if (st.circuitOpenUntilMs > t || st.quotaCooldownUntilMs > t)
+            continue;
+        if (entry->maxConcurrent > 0 && st.busySessions >= entry->maxConcurrent)
+            return true;
+    }
+    return false;
+}
+
 void AgentRouter::setWarm(const QString &profileId, bool warm)
 {
     m_stats[profileId].warm = warm;

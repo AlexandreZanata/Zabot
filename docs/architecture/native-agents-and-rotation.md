@@ -27,6 +27,10 @@ Verification: the `fake-acp-agent` (zero model latency) measures pure overhead i
 
 - **Catalog [exists]:** 15 agents in `src/core/Bots.cpp` (`claude-code`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `cline`, `qwen`, `grok`, `kimi`, `devin`, `mistral`, `hermes`, `antigravity`, `freebuff`).
 - **Execution [exists]:** managed runtime (`runtimes/lock.json`, embedded npm) or a command from PATH/`npx`. The account variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `QWEN_HOME`) point to the account directory.
+- **Dev mode [exists]:** all of the catalog except `hermes` (not in the ACP registry) and `freebuff`. Freebuff 0.2.39 has no ACP
+  mode, and by the reports in [its repository](https://github.com/CodebuffAI/freebuff/issues/1799) its service refuses other clients; it can enter when an official `--acp` exists.
+- **Claude Code version [exists]:** the adapter brings its own Claude Code. When the one on the computer is newer, dev mode points the adapter to it (`CLAUDE_CODE_EXECUTABLE`), because the list of models comes from there.
+- **Models listed apart [exists]:** Gemini CLI answers `session/new` with `models` and changes them with `session/set_model`. `AcpClient` shows them as the usual `model` option.
 - **Native features used instead of reimplemented:** modes (`session/set_mode`), model and effort options (`session/set_config_option`), plans (`plan`), resumption (`session/load`) and each agent's built-in tools (edit, shell, search).
 - **Capabilities:** the `initialize` result is cached per agent and version in `ag_profiles` (existing table). The router filters by them (`loadSession`, MCP-over-ACP, modes).
 - **The orchestrator is native too:** the "Orquestrador" (Orchestrator) persona is a bot running, for example, Claude Code in plan mode, whose only write power is the hub's `task_*` tools. The `zabotd` engine is deterministic (queue, graph, merge, policies) and does not think.

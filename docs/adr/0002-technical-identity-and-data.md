@@ -38,3 +38,10 @@ supersedes: null
 ## Verification
 - AC-F0-05: importer tested with the legacy directory mounted read-only.
 - CI grep: no hardcoded `/opt/zabot/` or `.local/share/zabot` path in `src/` outside the importer (`src/core/store/legacy/`).
+
+## Implementation notes (2026-12-22)
+- The app writes to `~/.local/share/zabot-orq/app` and the core to `~/.local/share/zabot-orq`. Before, the rebuilt app wrote to
+  `~/.local/share/zabot` by default, against INV-12.
+- `packaging/user/install.sh` installs for one user, without root, in `~/.local/opt/zabot-orq`. With `--import`, the first
+  installation copies agents, chats and appearance. Logins, connected apps, channels and routines are not copied: the same
+  WhatsApp session or the same login in two copies would break both, and a routine would run twice.

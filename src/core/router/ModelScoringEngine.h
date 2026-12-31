@@ -59,6 +59,7 @@ struct AutoConfig {
     int cascadeMaxSteps = 2;
     double minQuality = -1.0;         // >= 0 overrides profile default Q_min.
     double bayesianPriorStrength = 10.0; // k in alpha = n / (n + k)
+    bool spreadBusyLoad = false;      // Soft penalty per busy session to fan out parallel pool tasks (ADR-0027).
 };
 
 struct CandidateScore {

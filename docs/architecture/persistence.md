@@ -2,8 +2,8 @@
 id: arch-persistence
 title: Persistence
 status: current
-updated: 2026-12-18
-related: [ADR-0002, ADR-0007, INV-05, INV-06, INV-11, INV-12]
+updated: 2026-12-22
+related: [ADR-0002, ADR-0007, ADR-0022, ADR-0023, ADR-0024, ADR-0026, INV-05, INV-06, INV-11, INV-12]
 ---
 
 # Persistence
@@ -122,6 +122,19 @@ ALTER TABLE ev_events ADD COLUMN hash TEXT;
 ```
 
 Task status follows the existing CHECK of `or_run_board` (`working`, `input_required`, `completed`, `failed`, `cancelled`, `interrupted`), with a `substatus` (`queued`, `running`, `waiting_children`, `integrating`).
+
+**Dev mode [exists]** (`src/core/store/Migrator.cpp`, expand only; the exact columns are there):
+
+| Module | Version | Tables and columns |
+|---|---|---|
+| `projects` | 2 | `pj_projects`: `name`, `github_repo`, `github_account`, `state` (`local`, `remote`) |
+| `workspaces` | 2 | `ws_workspaces`: `project_id`, `mode`, `lease_holder`, `size_bytes`, `held_reason`; new `ws_receipts` |
+| `memory` | 2 | `me_outbox`: pages that wait for ai-memory |
+| `spaces` | 1 | `sp_spaces`, `sp_accounts` |
+| `dev` | 1 | `dv_sessions`, `dv_messages`, `dv_teams`, `dv_approvals`, `dv_settings` |
+| `dev` | 2 | column `dv_teams.ultracode` |
+
+The app and `zabotctl` share this database through one core per data directory, protected by a lock file.
 
 ## 4. From JSON to the database
 

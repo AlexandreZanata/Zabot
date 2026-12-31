@@ -81,6 +81,9 @@ QJsonObject TaskRecord::toJson() const
     o.insert("verified", verified);
     o.insert("verify_attempts", verifyAttempts);
     o.insert("attempts", attempts);
+    if (wave > 0) o.insert("wave", wave);
+    if (metric) o.insert("metric", *metric);
+    if (!metricOutcome.isEmpty()) o.insert("metric_outcome", metricOutcome);
     if (!summary.isEmpty()) o.insert("summary", summary);
     if (!error.isEmpty()) o.insert("error", error);
     if (!artifacts.isEmpty()) o.insert("artifacts", QJsonArray::fromStringList(artifacts));
@@ -128,6 +131,10 @@ TaskRecord TaskRecord::fromJson(const QJsonObject &o)
     t.verified = o.value("verified").toBool();
     t.verifyAttempts = o.value("verify_attempts").toInt();
     t.attempts = o.value("attempts").toInt();
+    t.wave = o.value("wave").toInt();
+    if (o.contains("metric") && o.value("metric").isDouble())
+        t.metric = o.value("metric").toDouble();
+    t.metricOutcome = o.value("metric_outcome").toString();
     t.summary = o.value("summary").toString();
     t.error = o.value("error").toString();
     for (const QJsonValue &v : o.value("artifacts").toArray())

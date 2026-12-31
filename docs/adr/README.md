@@ -25,5 +25,11 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0019](0019-benchmark-harmonization-and-effort-discovery.md) | Cross-benchmark scale harmonization, source trust weights, and automatic effort discovery | accepted | 2026-12-21 |
 | [0020](0020-full-enterprise-hardening-scm-and-ui-extensions.md) | Full enterprise hardening, telemetry v4 effort decay, signed catalogs, SCM, SSH daemon tunnel, and UI extension readiness | accepted | 2026-12-21 |
 | [0021](0021-social-media-publishing.md) | Social media module where agents draft and only the core publishes, after owner approval | accepted | 2026-12-21 |
+| [0022](0022-dev-mode-projects-sessions-and-team.md) | Dev mode made of projects and sessions, commanded by the orchestrator through a team of models | accepted | 2026-12-22 |
+| [0023](0023-disposable-workspaces-and-cleanup.md) | Disposable workspaces, no local branches, and automatic cleanup after a verified delivery (amends ADR-0008) | accepted | 2026-12-22 |
+| [0024](0024-single-project-memory.md) | One memory per project, kept by ai-memory and written only by the core | accepted | 2026-12-22 |
+| [0025](0025-github-account-and-broker.md) | GitHub account connected to Zabot, with the core as the only holder of the token | accepted | 2026-12-22 |
+| [0026](0026-account-spaces.md) | Account spaces that let two logins of the same agent work side by side | accepted | 2026-12-22 |
+| [0027](0027-dynamic-rsi-loop-and-model-pool.md) | Dynamic RSI metric-seeking orchestration loop and declarative multi-provider model pool | accepted | 2026-12-30 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.

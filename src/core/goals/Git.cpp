@@ -14,23 +14,28 @@ QProcessEnvironment environment()
     return env;
 }
 
+QStringList hardened(const QStringList &args)
+{
+    // The worktree is written by agents: none of its config may run programs in the engine's git.
+    // Change detection (protected paths, commits) must not depend on the owner's settings either: with
+    // core.trustctime=false or core.checkStat=minimal, a file rewritten with its old size and mtime looks unchanged.
+    QStringList out{ QStringLiteral("-c"), QStringLiteral("core.fsmonitor=false"),
+                     QStringLiteral("-c"), QStringLiteral("core.hooksPath=/dev/null"),
+                     QStringLiteral("-c"), QStringLiteral("protocol.file.allow=never"),
+                     QStringLiteral("-c"), QStringLiteral("core.trustctime=true"),
+                     QStringLiteral("-c"), QStringLiteral("core.checkStat=default"),
+                     QStringLiteral("-c"), QStringLiteral("core.ignoreStat=false") };
+    QStringList rest = args;
+    if (!rest.isEmpty() && rest.first() == QLatin1String("diff"))
+        rest.insert(1, QStringLiteral("--no-ext-diff")), rest.insert(2, QStringLiteral("--no-textconv"));
+    return out + rest;
+}
+
 ProcessTask *run(QObject *context, const QString &cwd, const QStringList &args, ProcessTask::Done done, int timeoutMs)
 {
     ProcessTask::Options o;
     o.program = QStringLiteral("git");
-    // The worktree is written by agents: none of its config may run programs in the engine's git.
-    // Change detection (protected paths, commits) must not depend on the owner's settings either: with
-    // core.trustctime=false or core.checkStat=minimal, a file rewritten with its old size and mtime looks unchanged.
-    o.args = QStringList{ QStringLiteral("-c"), QStringLiteral("core.fsmonitor=false"),
-                          QStringLiteral("-c"), QStringLiteral("core.hooksPath=/dev/null"),
-                          QStringLiteral("-c"), QStringLiteral("protocol.file.allow=never"),
-                          QStringLiteral("-c"), QStringLiteral("core.trustctime=true"),
-                          QStringLiteral("-c"), QStringLiteral("core.checkStat=default"),
-                          QStringLiteral("-c"), QStringLiteral("core.ignoreStat=false") };
-    QStringList rest = args;
-    if (!rest.isEmpty() && rest.first() == QLatin1String("diff"))
-        rest.insert(1, QStringLiteral("--no-ext-diff")), rest.insert(2, QStringLiteral("--no-textconv"));
-    o.args += rest;
+    o.args = hardened(args);
     o.cwd = cwd;
     o.timeoutMs = timeoutMs;
     o.env = environment();

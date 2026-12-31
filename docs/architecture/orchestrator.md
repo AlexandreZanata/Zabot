@@ -2,7 +2,7 @@
 id: arch-orchestrator
 title: Orchestrator model
 status: current
-updated: 2026-12-18
+updated: 2026-12-22
 related: [ADR-0005, ADR-0008, arch-native-agents, arch-persistence]
 ---
 
@@ -14,11 +14,11 @@ The orchestrator is **deterministic**: queue, task graph, worktrees, merge and p
 
 | Entity | Table | State | Notes |
 |---|---|---|---|
-| Project | `pj_projects` | planned: F1 | Git root, remote, default branch, `.zabot/project.toml`. Detected from the bot's working folder. |
+| Project | `pj_projects` | exists (dev mode, ADR-0022) | Git root, remote, default branch, GitHub repository and account. `.zabot/project.toml` is planned. |
 | Run | `or_runs` | planned: F1 | Top-level request. Source: `chat`, `routine`, `ci`, `channel`, `cli`, `acp` or `room`. Has a budget and a `correlation_id`. May have an associated room. |
 | Task | `or_run_board` (exists) + `or_task_specs`, `or_task_deps` | planned: F1 | DAG node: prompt, role, agent/model/mode, workspace, verification, attempts, priority, budget. |
 | Principal | `id_principals` (exists) | F1 | Identity of the agent's session in the task: token, scope, `depth ≤ 3`, `boot_epoch`, revocation. |
-| Workspace | `ws_workspaces`, `ws_checkpoints`, `ws_merge_ops` (exist) | F1 | One worktree per task. |
+| Workspace | `ws_workspaces`, `ws_checkpoints`, `ws_merge_ops` (exist) | F1 | One worktree per task in a run; project folder or reusable copy in a dev session (ADR-0023). |
 | Session and turns | `ex_transcript`, `ex_snapshots`, `ex_effects`, `te_turn_metrics` (exist) | F1 | ACP transcript, intended effects and metrics. |
 | Run memory | `me_board`, `me_artifacts`, `me_results` (exist, FTS5) | F1 | Board and artifacts shared among the run's agents. |
 | Idempotency | `or_idempotency` (exists) | F1 | A `task_create` repeated after resumption does not duplicate children. |
@@ -80,14 +80,27 @@ stateDiagram-v2
 ## 6. Worktrees, checkpoints and merge (ADR-0008)
 
 - **Creation:** `git worktree add -b zabot/<run>/<slug> <data>/workspaces/<project>/<task> <base_ref>`, recorded in `ws_workspaces`. It is speculative: it happens when the task is planned, not when it is dispatched.
-- **Per-turn checkpoint, without touching the user's index:** temporary `GIT_INDEX_FILE` → `git add -A` → `write-tree` → `commit-tree` → ref `refs/zabot/cp/<task>/<turn>` (`ws_checkpoints`). Allows per-turn undo.
+- **Per-turn checkpoint, without touching the user's index:** temporary `GIT_INDEX_FILE` → `git add -A` → `write-tree` → `commit-tree` → ref `<run or session prefix>/cp/<task>/<turn>` (`ws_checkpoints`). Allows per-turn undo.
 - **Child → parent branch integration** with CAS:
   1. `git merge-tree --write-tree` (git ≥ 2.38) computes the merge without a worktree;
   2. if clean, `git update-ref <ref> <new> <expected>` (`ws_merge_ops.expected_target_rev`);
   3. conflict → resolution task or `input_required`.
 - **Hooks:** internal operations run with `-c core.hooksPath=/dev/null`. Repository hooks only run inside the sandbox, if policy allows.
 - **Disk:** shared toolchain caches (pnpm, npm, cargo, maven) and, on btrfs/XFS, a reflink copy of `node_modules`/`target` from the main checkout.
-- **Cleanup:** `git worktree prune` and release (`released`) after the TTL; `pruned_at_ms` records it.
+- **Cleanup [exists]:** `zabotctl run clean <run>` removes the run's worktrees without `--force`. What no commit or ref has goes to `refs/zabot/rescue/*` first, and unknown ignored files go to the holding area. A dev session cleans itself after the receipt (ADR-0023).
+
+### 6.1 Dev sessions [exists] (ADR-0022, ADR-0023)
+
+| Mode | Folder | When |
+|---|---|---|
+| `project` | The project folder, one session at a time (lease) | Default, when the owner allowed writing there |
+| `temporary` | Reusable detached copy, at most 2 per project by default | Second session of the project, or on request |
+| `readonly` | The project folder, read-only | Questions and reviews |
+
+- Tasks that write inside a session take their own copy when the session's folder is busy, and their result is merged back
+  file by file (`FolderSync`), with a three-way merge when both changed the same file.
+- A snapshot is taken before the first message and after each turn, in `refs/zabot/dev/<session>/`. "Desfazer" goes back to
+  one of them and keeps what it undid in another ref.
 
 ## 7. Verification, review, PR and CI
 

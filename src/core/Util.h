@@ -17,10 +17,19 @@
 
 namespace zabot {
 
+// Data of the core and of dev mode, and of zabot 0.6.x, which is read-only here (ADR-0002, INV-12).
+inline QString coreDataDir()
+{
+    const QByteArray env = qgetenv("ZABOT_DATA_DIR");
+    return env.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/share/zabot-orq") : QString::fromLocal8Bit(env) + QStringLiteral("/orq");
+}
+inline QString oldDataDir() { return QDir::homePath() + QStringLiteral("/.local/share/zabot"); }
+
+// Data of the screens that came from 0.6.x (bots, chats, settings), in the same format as before.
 inline QString dataDir()
 {
     const QByteArray env = qgetenv("ZABOT_DATA_DIR");
-    QString root = env.isEmpty() ? (QDir::homePath() + "/.local/share/zabot") : QString::fromLocal8Bit(env);
+    QString root = env.isEmpty() ? coreDataDir() + QStringLiteral("/app") : QString::fromLocal8Bit(env);
     QDir().mkpath(root);
     return root;
 }

@@ -10,7 +10,7 @@
   ],
   "$defs": {
     "Ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
-    "Method": { "type": "string", "pattern": "^[a-z]+/[a-z_]+$" },
+    "Method": { "type": "string", "pattern": "^[a-z_]+/[a-z_]+$" },
     "Request": {
       "type": "object",
       "required": ["jsonrpc", "id", "method"],

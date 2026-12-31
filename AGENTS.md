@@ -23,6 +23,7 @@ Load only what the task needs. Always: this file + `docs/ai/manifest.yaml` + [`d
 | Hub tools (MCP) | [`docs/protocol/hub-tools.md`](docs/protocol/hub-tools.md), [`hub-tools.schema.json`](docs/protocol/schemas/hub-tools.schema.json), playbook [`add-hub-tool`](docs/ai/playbooks/add-hub-tool.md) |
 | Database, migrations, events, blobs | [`docs/architecture/persistence.md`](docs/architecture/persistence.md), [`docs/ai/events.yaml`](docs/ai/events.yaml), playbook [`add-migration`](docs/ai/playbooks/add-migration.md) |
 | Social media (drafts, approval, publishing) | [`docs/plan/social-media.md`](docs/plan/social-media.md), ADR-0021 |
+| Dev mode (projects, sessions, team, GitHub, project memory, cleanup, account spaces) | [`docs/plan/dev-mode.md`](docs/plan/dev-mode.md), ADR-0022 to ADR-0026 |
 | Sandbox, policies, secrets, audit | [`docs/architecture/security.md`](docs/architecture/security.md), ADR-0003 |
 | systemd, packaging, updates | [`docs/architecture/linux-and-distribution.md`](docs/architecture/linux-and-distribution.md) |
 | Tests, logs, metrics, QML regression | [`docs/architecture/observability-and-quality.md`](docs/architecture/observability-and-quality.md) |
@@ -42,7 +43,7 @@ Full text and how each is verified: `principles-and-invariants.md`. Breaking an 
 - **INV-04** The UI thread never blocks: no nested `QEventLoop`, `waitFor*`, `sleep`, or synchronous disk/network IO.
 - **INV-05** Only the core's `StoreWriter` writes to SQLite. UI, sidecars and agents never open the database.
 - **INV-06** Event and projection go in the same transaction; pushes to clients happen only after the commit.
-- **INV-07** Every task has its own worktree, `zabot-sandbox` and a token-bearing principal.
+- **INV-07** Every task runs in the workspace its mode allows, in `zabot-sandbox`, as a token-bearing principal. Two writers never share a folder; the user's checkout is written only under an explicit policy rule (ADR-0023).
 - **INV-08** No security guarantee depends only on `session/request_permission`.
 - **INV-09** Secrets are never stored in plain text on disk or in the worktree, and are redacted from logs and events.
 - **INV-10** The agent↔agent path has no polling and no spawn when a warm agent exists; every wait is event-driven.
@@ -71,6 +72,7 @@ Full text and how each is verified: `principles-and-invariants.md`. Breaking an 
 | `src/core/Bots.*` | Catalog of the 15 native agents + bots (`bots/<id>.json`) | `core/agents` + `ui/viewmodels` |
 | `src/core/AppItems.*` | App, Ui, Background, Updates, Attention, AgentFolders, Actions | Mostly UI; `core/updates`, `core/policy` |
 | `src/core/ImageProviders.*`, `MarkdownSupport.*` | Rendering | `src/ui/render/` |
+| `src/core/dev/`, `src/core/accounts/`, `src/core/workspace/`, `src/ui/dev/`, `ui/qml/features/dev/` | Dev mode: projects, sessions, team, GitHub, memory, spaces, cleanup (ADR-0022 to ADR-0026) | Unchanged |
 | `src/core/goals/` | Continuous-goal engine: spec, graph/lanes, agent slots, bubblewrap sandbox, run store | Unchanged (moves under `zabotd` in F2) |
 | `src/tools/zabotctl/` | `zabotctl goal` CLI | Unchanged |
 | `ui/qml/` | 140 QML/JS files (frozen) | Unchanged |
@@ -86,11 +88,11 @@ ctest --test-dir build --output-on-failure
 ```
 
 - **Goal engine and `zabotctl` only** (qtbase is enough): configure with `-DZABOT_BUILD_APP=OFF`.
-- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`; `test_bench_probe.py` covers the benchmark harness's quota probe with the same fake. `tests/connectors/` covers the connector gate: `connector_gate_unit` needs qtbase only; `connector_chat` drives the chat view model with a fake agent and a fake app, and is built only where Qt Quick is installed (WebEngine is not needed).
+- **Automated tests:** `tests/goals/` covers the continuous-goal engine. `tst_goalspec` is a unit test; `test_goal_loop.py` is end to end with the fake ACP agent `tests/fakes/fake_acp_agent.py`; `test_bench_probe.py` covers the benchmark harness's quota probe with the same fake. `tests/connectors/` covers the connector gate: `connector_gate_unit` needs qtbase only; `connector_chat` drives the chat view model with a fake agent and a fake app, and is built only where Qt Quick is installed (WebEngine is not needed). `tests/dev/` covers dev mode with fake agents, `gh`, GitHub MCP and memory: `dev_unit`, `workspace_unit`, `dev_sessions`, `dev_kill` (`kill -9` at random moments) and, where Qt Quick is installed, `dev_view`. `tests/ui/` covers the drawing of icons (`icons_unit`, needs Qt Quick).
 - **CI:** [`.github/workflows/goals.yml`](.github/workflows/goals.yml) runs on every PR and every push to `main`: it builds the goal engine and `zabotctl` with qtbase only and `-DZABOT_WARNINGS_AS_ERRORS=ON` (`-Wall -Wextra -Wpedantic -Werror` on `src/core/goals` and `src/tools`), runs `ctest` with bwrap, and runs [`tools/check_docs.py`](tools/check_docs.py) (relative links, frontmatter, JSON Schemas, the example spec, `docs/ai/*.yaml`). The full QML app is not built in CI.
 - **Docs check locally:** `pip install -r tools/requirements-docs.txt && python3 tools/check_docs.py`.
 - **Benchmarks with real agents** (manual, spends provider quota): `bench/goals/run_bench.py`, see [`bench/goals/README.md`](bench/goals/README.md).
-- **Rest of the code base:** the suite arrives in F0. Until then use the hooks `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_ANSWER_CARD`, `ZABOT_TEST_QUIT_MS`, `ZABOT_TEST_SIDECAR_PROGRAM`, `ZABOT_TEST_UPDATE_*`, `ZABOT_TEST_LINK_WHATSAPP` (see `src/main.cpp`).
+- **Rest of the code base:** the suite arrives in F0. Until then use the hooks `ZABOT_TEST_PROMPT`, `ZABOT_TEST_AUTOAPPROVE`, `ZABOT_TEST_ANSWER_CARD`, `ZABOT_TEST_QUIT_MS`, `ZABOT_TEST_SIDECAR_PROGRAM`, `ZABOT_TEST_UPDATE_*`, `ZABOT_TEST_LINK_WHATSAPP`, `ZABOT_TEST_SCREENSHOT` (see `src/main.cpp`).
 - **Always** use a temporary `ZABOT_DATA_DIR` in tests (INV-15).
 
 ## 6. How to work here

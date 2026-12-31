@@ -22,6 +22,7 @@ ApplicationWindow {
     property string area: "agents"
     readonly property var areas: [
         { key: "agents", icon: "bot", title: qsTr("Agentes") },
+        { key: "dev", icon: "terminal", title: qsTr("Dev") },
         { key: "activity", icon: "gauge", title: qsTr("Atividade") },
         { key: "store", icon: "store", title: qsTr("Loja") }
     ]
@@ -348,6 +349,7 @@ ApplicationWindow {
         { key: "search", icon: "search", title: qsTr("Buscar em todas as conversas"), hint: "Ctrl+Shift+F" },
         { key: "find", icon: "search", title: qsTr("Buscar nesta conversa"), hint: "Ctrl+F" },
         { key: "agents", icon: "bot", title: qsTr("Ir para Agentes"), hint: "" },
+        { key: "dev", icon: "terminal", title: qsTr("Ir para o modo Dev"), hint: "" },
         { key: "activity", icon: "gauge", title: qsTr("Ir para Atividade"), hint: "" },
         { key: "store", icon: "store", title: qsTr("Ir para a Loja"), hint: "" },
         { key: "settings", icon: "settings", title: qsTr("Configurações"), hint: "Ctrl+," },
@@ -373,6 +375,7 @@ ApplicationWindow {
                 chat.find()
             break
         case "agents":
+        case "dev":
         case "activity":
         case "store":
         case "settings": area = key; break
@@ -588,11 +591,20 @@ ApplicationWindow {
 
                 Loader {
                     anchors.fill: parent
-                    active: !window.inAgents
+                    active: !window.inAgents && window.area !== "dev"
                     visible: active
                     sourceComponent: window.area === "store" ? storeArea
                                    : window.area === "settings" ? settingsArea
                                    : window.area === "activity" ? activityArea : null
+                }
+                // Dev mode (EXT-1, ADR-0022): once opened, it stays alive behind the other areas.
+                Loader {
+                    anchors.fill: parent
+                    active: window.area === "dev" || item !== null
+                    visible: window.area === "dev"
+                    sourceComponent: DevPage {
+                        onFailed: message => toast.show(message)
+                    }
                 }
                 Component {
                     id: activityArea

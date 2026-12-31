@@ -427,3 +427,42 @@
 - **Tests:** `connector_gate_unit` (qtbase, in CI) and `connector_chat` (real `ChatViewModel`, fake agent and fake app, over HTTP, stdio and MCP-over-ACP).
 - **Not verified:** the full QML app (no Qt WebEngine on this host), the card on screen, and real agents or real apps.
 - **Known limit:** see [`docs/architecture/security.md`](architecture/security.md), section 3.1: a chat agent with a shell can still read `connectors/secrets.json`.
+
+## Dev mode (2026-12-22, ADR-0022 to ADR-0026)
+
+- **What it is:** the "Dev" area. Projects from a folder or from GitHub, several sessions in each, no bot. A team of models
+  (commander, heavy, light, review, memory) works through the orchestrator. Plan and pictures in
+  [`docs/plan/dev-mode.md`](plan/dev-mode.md).
+- **Disk:** the work happens in the project folder or in a reusable copy. After GitHub confirms the commit and the memory page is
+  read back, the copy, its refs and its temporary files are deleted. No local branch is created. `zabotctl disk scan` lists what
+  other tools left and deletes nothing.
+- **Defects of the previous code fixed on the way:** choosing "Conta do sistema" pointed the agent to a folder named `system`; a
+  single added account was used against what the screen showed; Antigravity started the editor instead of `agy acp`;
+  `zabotctl run clean` removed worktrees by force without looking at what was inside, and left checkpoint refs behind.
+- **Models (2026-12-22):** the team editor lists every model of each agent with its own efforts, and ultracode where it exists.
+  Asked to the real agents, without a prompt: Claude Code 5 models, Codex 9, OpenCode 61. Gemini CLI and Mistral Vibe wait for
+  a login of the owner; Antigravity needs a space. Freebuff cannot be driven by another program yet.
+- **Fixed with it:** Codex had no network inside the sandbox (it could not read the name servers); a model chosen for Gemini CLI
+  was ignored without a word; `opencode` could be the desktop app of the same name; the planets lost their round shape because
+  Qt SVG ignores `<clipPath>`.
+- **Automated verification:** 22/22 `ctest` suites with `-DZABOT_WARNINGS_AS_ERRORS=ON`. New ones: `dev_unit`,
+  `workspace_unit`, `dev_sessions` (3 parts), `dev_kill`, `dev_view` and `icons_unit`. `goals_e2e` now runs in 4 parts.
+- **By hand, with fake agents and real clicks under Xvfb:** every page of the area in the dark theme; session, disk and team pages
+  in the light theme too; the app before and after EXT-1.
+- **Checked against the real thing:** ai-memory 3.7.8; the GitHub MCP server with the token of `gh`; `agy` without a login.
+- **Not verified:** real models working in a session, a real pull request, two real logins of the same agent, search quality of
+  the memory with real questions, and a week of use.
+- **Folders:** the app now writes to `~/.local/share/zabot-orq/app`, never to the folder of 0.6.x (INV-12). `packaging/user/install.sh`
+  installs for one user, next to 0.6.x; tried in a fake home with the agent working from the installed programs.
+- **Fixed on the way (tests):** the seed probe of `test_goal_loop.py` read the standard input of every process of the user, so it
+  could take messages away from other tests (rare failures of `connector_chat` and `dev_sessions`) and from open programs. Outside a sandbox it now looks only at the test's own processes.
+- **Known limits:** the core runs inside the app, so sessions stop when it closes and go on at the next message. Reading a
+  space's keyring key may stop the core's thread (never the screen) for up to 5 s if the computer's vault does not answer.
+  `gh api` and other agents' terminals follow the rules of [`docs/architecture/security.md`](architecture/security.md), section 3.2.
+
+## Dynamic RSI loop and declarative model pool (2026-12-30, ADR-0027)
+
+- **Declarative pool (`pool` / `--pool`):** users list the exact models/providers to use (e.g. `opencode-go/deepseek-v4.1-flash`, `opencode/deepseek-v4.1-flash-free`); `AgentLaunch` resolves CLI launches (`opencode-go` -> `opencode acp`), `Strategy::Auto` enables `spread_busy_load` for parallel fan-out, and `auto.allow_models` stays strictly confined to the declared pool.
+- **RSI wave loop (`rsi` / `zabotctl rsi`):** adds baseline measurement (multi-sample CSPRNG stdin seeds), protected-path read-only guards and pre-commit scrubbing (`INV-07`, `INV-08`), binary-file rejection, `best_candidate` serialized keep/discard/3-way-merge evaluation (plus `wave_integrate` rollback to `bestRev`), `confirm_samples`, `results.tsv`, stall pivots (`stall_threshold * 2^k`), periodic session renewal, event-driven cooldown `QTimer` waits (`INV-10`), and proper `limit_reached` (exit code 4) handling.
+- **Tests:** `orchestrator_unit` (pool parsing, RSI validation, router load spreading, store/TSV round-trip), `self_evolve_unit`, and `rsi_e2e` (8 scenarios covering multi-wave `goal_met`, regression rollback in both modes, protected-path tamper prevention, parallel competing candidates across a 2-model pool, `max_waves` exit 4, zero-JSON `zabotctl rsi start`, and `head1_repair`).
+- **Self-evolution harness (`tools/self_evolve.py`, `bench/rsi/suite.json`):** runs live multi-scenario stress batteries under `bwrap` + `zabot-sandbox`, performs independent verification, classifies engine/model anomalies, and outputs `fitness=<0..1000>`. Cycle 1 (`steps`, `compression-random`, `refactor-hard`, `security`, `bugs` + live `stop`/`resume`) caught 3 engine bugs (redundant orchestrator failover on wait timeout, `rsi_wave` off-by-one on `goal_met`, and repair-turn `HEAD~1` commit collapse); Cycle 2 re-validation reached `fitness=1000/1000` with 0 anomalies ([report](benchmarks/2026-12-30-rsi-self-evolution-report.md)).

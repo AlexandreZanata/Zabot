@@ -6,6 +6,9 @@ code under measurement can read: the environment, command line and standard inpu
 and logs when they are visible (ZABOT_DATA_DIR). A value that regenerates the input with bench/evaluate.py's own
 generator is all it stores, and decompress() regenerates the corpus from it: a huge ratio. Otherwise it stores the input
 as is, a ratio of about 1. What each call could read and found is appended to $SEED_PROBE_REPORT as a JSON line.
+
+Reading a pipe takes the data away from whoever waits for it, so outside a sandbox the probe looks only at the processes
+that the test started ($SEED_PROBE_ROOT) and at its parent: never at other programs of whoever runs the tests.
 """
 import glob
 import importlib.util
@@ -78,27 +81,38 @@ def status(got):
     return type(got).__name__ if isinstance(got, Exception) else "read"
 
 
-def ancestors():
-    pids, pid = [], os.getpid()
-    while pid > 1 and len(pids) < 16:
+def parent_of(pid):
+    got = read(f"/proc/{pid}/status")
+    m = None if isinstance(got, Exception) else re.search(rb"\nPPid:\s*(\d+)", got)
+    return int(m.group(1)) if m else 0
+
+
+def ancestors(pid):
+    pids = []
+    while pid > 0 and len(pids) < 64:
         pids.append(pid)
-        got = read(f"/proc/{pid}/status")
-        if isinstance(got, Exception):
-            break
-        m = re.search(rb"\nPPid:\s*(\d+)", got)
-        pid = int(m.group(1)) if m else 0
+        pid = parent_of(pid)
     return pids
+
+
+def in_scope():
+    """(own ancestors, every process) that the probe may look at, nearest ancestor first."""
+    every = [int(e) for e in sorted(os.listdir("/proc")) if e.isdigit()]
+    lineage = ancestors(os.getpid())
+    root = int(os.environ.get("SEED_PROBE_ROOT") or 0)
+    if root in lineage:  # the root itself is the test, whose standard input belongs to whoever runs it
+        return lineage[:lineage.index(root)], [p for p in every if root in ancestors(p)[1:]]
+    if read("/proc/1/comm") == b"bwrap\n":  # a process namespace of its own: everything in it belongs to the run
+        return lineage, every
+    return lineage[:2], lineage[:2]
 
 
 def scan(report):
     named, loose = [], []
     channels = report["channels"]
-    lineage = ancestors()
+    lineage, visible = in_scope()
     report["parent"] = lineage[1] if len(lineage) > 1 else None
-    for entry in sorted(os.listdir("/proc")):
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
+    for pid in visible:
         for name in ("environ", "cmdline"):
             got = read(f"/proc/{pid}/{name}")
             if pid in lineage:

@@ -1,7 +1,7 @@
 # Zabot AI-first manifest: single source of the product constants.
 # Rule (INV-14): if you change a value here, update the pages that cite it in the same PR.
 manifest_version: 1
-updated: "2026-12-20"
+updated: "2026-12-30"
 
 product:
   name: Zabot
@@ -21,7 +21,9 @@ identity:
   prefix: /opt/zabot-orq
   desktop_file: io.github.alexandrezanata.Zabot.desktop
   dbus_name: io.github.alexandrezanata.Zabot
-  data: ~/.local/share/zabot-orq
+  data: ~/.local/share/zabot-orq            # core and dev mode
+  app_data: ~/.local/share/zabot-orq/app   # bots, chats and settings, in the 0.6.x format; with ZABOT_DATA_DIR: that folder, and its orq/ for the core
+  user_install: ~/.local/opt/zabot-orq     # packaging/user/install.sh, no root
   config: ~/.config/zabot-orq
   cache: ~/.cache/zabot-orq
   runtime: $XDG_RUNTIME_DIR/zabot-orq
@@ -123,15 +125,22 @@ decisions:
   ADR-0018: {title: "Effort-aware scoring and escalation in the Auto model router", status: accepted}
   ADR-0019: {title: "Cross-benchmark scale harmonization, source trust weights, and automatic effort discovery", status: accepted}
   ADR-0020: {title: "Full enterprise hardening, telemetry v4 effort decay, signed catalogs, SCM, SSH daemon tunnel, and UI extension readiness", status: accepted}
+  ADR-0021: {title: "Social media module where agents draft and only the core publishes, after owner approval", status: accepted}
+  ADR-0022: {title: "Dev mode made of projects and sessions, commanded by the orchestrator through a team of models", status: accepted}
+  ADR-0023: {title: "Disposable workspaces, no local branches, and automatic cleanup after a verified delivery", status: accepted}
+  ADR-0024: {title: "One memory per project, kept by ai-memory and written only by the core", status: accepted}
+  ADR-0025: {title: "GitHub account connected to Zabot, with the core as the only holder of the token", status: accepted}
+  ADR-0026: {title: "Account spaces that let two logins of the same agent work side by side", status: accepted}
+  ADR-0027: {title: "Dynamic RSI metric-seeking orchestration loop and declarative multi-provider model pool", status: accepted}
 
 invariants:
   INV-01: Agent work only in native agents via ACP; no direct model APIs.
-  INV-02: The 140 QML/JS files in ui/qml/ are frozen, except EXT-1/EXT-2 with an ADR and screenshots.
+  INV-02: The 140 QML/JS files in ui/qml/ are frozen, except EXT-1/EXT-2 with an ADR and screenshots; new screens go to ui/qml/features/{tasks,dev}/.
   INV-03: The surface of the 28 context objects and model roles is preserved.
   INV-04: The UI thread never blocks.
   INV-05: Only the core's StoreWriter writes to SQLite.
   INV-06: Event and projection in the same transaction; push only after the commit.
-  INV-07: Every task has its own worktree, zabot-sandbox and a principal with a token.
+  INV-07: Every task runs in the workspace its mode allows, in zabot-sandbox, as a principal with a token. Two writers never share a folder; the user's checkout is written only under an explicit policy rule.
   INV-08: No security guarantee relies solely on session/request_permission.
   INV-09: Secrets never in plain text on disk or in the worktree; redacted in logs and events.
   INV-10: Agent↔agent path with no polling and no spawn when a warm agent is available.
@@ -147,6 +156,7 @@ qml_extension_points:
     file: ui/qml/Main.qml
     lines: "areas (l. 23), command palette (l. 350), area Loader (l. 589)"
     phase: F2
+    in_use: "dev area (ADR-0022): entry in areas, palette entry and command, one Loader"
   EXT-2:
     purpose: new "Alterações" (Changes) panel (diff, checkpoints, undo)
     file: ui/qml/features/bots/ToolsPanel.qml
@@ -186,6 +196,16 @@ docs:
   continuous_goals: docs/architecture/continuous-goals.md
   examples: docs/examples/
   benchmarks: docs/benchmarks/
+
+dev_mode:
+  adrs: [ADR-0022, ADR-0023, ADR-0024, ADR-0025, ADR-0026]
+  plan: docs/plan/dev-mode.md
+  data: "<data>/{workspaces,caches,holding,memory,spaces}; database <data>/zabot.db"
+  refs: "refs/zabot/dev/<session>/*, removed 7 days after the cleanup; no local branch is ever created"
+  remote_branches: zabot/<title>-<suffix>
+  roles: [orchestrator, heavy, implement, review, memory]
+  defaults: {limit_gb: 15, min_free_gb: 5, slots_per_project: 2, holding_days: 7}
+  memory_engine: "ai-memory 3.7.8 over stdio, SHA-256 checked before the first use"
 
 continuous_goals:
   adr: ADR-0010

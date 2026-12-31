@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTimeZone>
 #include <QUuid>
 
 #include <algorithm>
@@ -73,6 +74,42 @@ ArtifactRecord ArtifactRecord::fromJson(const QJsonObject &o)
     return a;
 }
 
+QJsonObject RsiRecord::toJson() const
+{
+    QJsonObject o;
+    o.insert("wave", wave);
+    if (!taskId.isEmpty()) o.insert("task_id", taskId);
+    if (!rev.isEmpty()) o.insert("rev", rev);
+    if (!profile.isEmpty()) o.insert("profile", profile);
+    if (!effort.isEmpty()) o.insert("effort", effort);
+    if (metric) o.insert("metric", *metric);
+    if (bestAfter) o.insert("best_after", *bestAfter);
+    o.insert("outcome", outcome);
+    if (!via.isEmpty()) o.insert("via", via);
+    if (!reason.isEmpty()) o.insert("reason", reason);
+    o.insert("timestamp_ms", double(timestampMs));
+    return o;
+}
+
+RsiRecord RsiRecord::fromJson(const QJsonObject &o)
+{
+    RsiRecord r;
+    r.wave = o.value("wave").toInt();
+    r.taskId = o.value("task_id").toString();
+    r.rev = o.value("rev").toString();
+    r.profile = o.value("profile").toString();
+    r.effort = o.value("effort").toString();
+    if (o.contains("metric") && o.value("metric").isDouble())
+        r.metric = o.value("metric").toDouble();
+    if (o.contains("best_after") && o.value("best_after").isDouble())
+        r.bestAfter = o.value("best_after").toDouble();
+    r.outcome = o.value("outcome").toString();
+    r.via = o.value("via").toString();
+    r.reason = o.value("reason").toString();
+    r.timestampMs = qint64(o.value("timestamp_ms").toDouble());
+    return r;
+}
+
 QJsonObject OrchestratorState::toJson() const
 {
     QJsonObject o;
@@ -92,6 +129,19 @@ QJsonObject OrchestratorState::toJson() const
     o.insert("handoffs", handoffs);
     o.insert("warm_handoffs", warmHandoffs);
     if (bestMetric) o.insert("best_metric", *bestMetric);
+    if (baselineMetric) o.insert("baseline_metric", *baselineMetric);
+    if (!bestRev.isEmpty()) o.insert("best_rev", bestRev);
+    if (rsiWave > 0) o.insert("rsi_wave", rsiWave);
+    if (wavesWithoutImprovement > 0) o.insert("waves_without_improvement", wavesWithoutImprovement);
+    if (rsiKept > 0) o.insert("rsi_kept", rsiKept);
+    if (rsiDiscarded > 0) o.insert("rsi_discarded", rsiDiscarded);
+    if (!rsiHistory.isEmpty()) {
+        QJsonArray hArr;
+        const int start = qMax(0, int(rsiHistory.size()) - 50);
+        for (int i = start; i < rsiHistory.size(); ++i)
+            hArr.append(rsiHistory.at(i).toJson());
+        o.insert("rsi_history", hArr);
+    }
     o.insert("created_at_ms", double(createdAtMs));
     o.insert("updated_at_ms", double(updatedAtMs));
     o.insert("graph", graph);
@@ -127,6 +177,15 @@ OrchestratorState OrchestratorState::fromJson(const QJsonObject &o)
     s.warmHandoffs = o.value("warm_handoffs").toInt();
     if (o.contains("best_metric") && o.value("best_metric").isDouble())
         s.bestMetric = o.value("best_metric").toDouble();
+    if (o.contains("baseline_metric") && o.value("baseline_metric").isDouble())
+        s.baselineMetric = o.value("baseline_metric").toDouble();
+    s.bestRev = o.value("best_rev").toString();
+    s.rsiWave = o.value("rsi_wave").toInt();
+    s.wavesWithoutImprovement = o.value("waves_without_improvement").toInt();
+    s.rsiKept = o.value("rsi_kept").toInt();
+    s.rsiDiscarded = o.value("rsi_discarded").toInt();
+    for (const QJsonValue &rv : o.value("rsi_history").toArray())
+        s.rsiHistory.append(RsiRecord::fromJson(rv.toObject()));
     s.createdAtMs = qint64(o.value("created_at_ms").toDouble());
     s.updatedAtMs = qint64(o.value("updated_at_ms").toDouble());
     s.graph = o.value("graph").toObject();
@@ -200,6 +259,38 @@ void OrchestratorStore::appendEvent(const QString &type, const QString &stream, 
     QFile f(path(QStringLiteral("journal.jsonl")));
     if (f.open(QIODevice::Append))
         f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void OrchestratorStore::appendResultTsv(const RsiRecord &rec)
+{
+    QDir().mkpath(m_dir);
+    const QString tsvPath = path(QStringLiteral("results.tsv"));
+    const bool writeHeader = !QFileInfo::exists(tsvPath) || QFileInfo(tsvPath).size() == 0;
+    QFile f(tsvPath);
+    if (!f.open(QIODevice::Append))
+        return;
+    if (writeHeader)
+        f.write("timestamp\twave\ttask_id\trev\tprofile\teffort\tmetric\tbest_after\toutcome\tvia\treason\n");
+    auto clean = [](QString s) {
+        return s.replace(QLatin1Char('\t'), QLatin1Char(' '))
+                .replace(QLatin1Char('\n'), QLatin1Char(' '))
+                .replace(QLatin1Char('\r'), QLatin1Char(' '));
+    };
+    const qint64 ts = rec.timestampMs > 0 ? rec.timestampMs : nowMs();
+    const QString iso = QDateTime::fromMSecsSinceEpoch(ts, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString line = QStringLiteral("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t%9\t%10\t%11\n")
+            .arg(iso)
+            .arg(rec.wave)
+            .arg(clean(rec.taskId),
+                 clean(rec.rev.left(12)),
+                 clean(rec.profile),
+                 clean(rec.effort),
+                 rec.metric ? QString::number(*rec.metric, 'g', 12) : QString(),
+                 rec.bestAfter ? QString::number(*rec.bestAfter, 'g', 12) : QString(),
+                 clean(rec.outcome),
+                 clean(rec.via),
+                 clean(rec.reason.left(200)));
+    f.write(line.toUtf8());
 }
 
 ArtifactRecord OrchestratorStore::putArtifact(OrchestratorState &state, const QByteArray &data,

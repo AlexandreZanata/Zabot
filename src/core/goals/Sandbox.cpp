@@ -126,6 +126,16 @@ QStringList agentWritable(const QString &agent)
         return { QStringLiteral("~/.cursor"), QStringLiteral("~/.config/cursor") };
     if (agent == QLatin1String("copilot"))
         return { QStringLiteral("~/.copilot"), QStringLiteral("~/.config/github-copilot") };
+    if (agent == QLatin1String("mistral"))
+        return { QStringLiteral("~/.vibe") };
+    if (agent == QLatin1String("cline"))
+        return { QStringLiteral("~/.cline") };
+    if (agent == QLatin1String("grok"))
+        return { QStringLiteral("~/.grok") };
+    if (agent == QLatin1String("kimi"))
+        return { QStringLiteral("~/.kimi"), QStringLiteral("~/.kimi-code") };
+    if (agent == QLatin1String("devin"))
+        return { QStringLiteral("~/.config/devin"), QStringLiteral("~/.local/share/devin"), QStringLiteral("~/.local/state/devin") };
     return {};
 }
 
@@ -256,7 +266,9 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
         if (QFileInfo::exists(path))
             a << QStringLiteral("--tmpfs") << path;
     }
-    for (const QString &v : scrubbedVariables())
+    for (const QString &g : p.guarded)
+        addRo(a, expandHome(g));
+    for (const QString &v : scrubbedVariables() + p.removedVariables)
         a << QStringLiteral("--unsetenv") << v;
     if (!p.proxyUrl.isEmpty() && !unshareNet) {
         a << QStringLiteral("--setenv") << QStringLiteral("HTTP_PROXY") << p.proxyUrl
@@ -283,6 +295,11 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
           << QStringLiteral("--rw") << QStringLiteral("/dev")
           << QStringLiteral("--rw") << QStringLiteral("/tmp")
           << QStringLiteral("--rw") << QStringLiteral("/var/tmp");
+        // The list of name servers is usually a link to a folder of the system's resolver. A program that reads it by
+        // itself (Codex) has no network without it. The folder, not the file: the file is replaced when the network changes.
+        const QString names = QFileInfo(QStringLiteral("/etc/resolv.conf")).canonicalPath();
+        if (!unshareNet && !names.isEmpty() && names != QLatin1String("/etc"))
+            a << QStringLiteral("--ro") << names;
         for (const QString &r : llRoPaths)
             a << QStringLiteral("--ro") << r;
         for (const QString &w : p.writable)

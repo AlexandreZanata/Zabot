@@ -1,6 +1,7 @@
 #include "Bots.h"
 #include "Util.h"
 #include "AcpClient.h"
+#include "accounts/AccountEnv.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -103,9 +104,10 @@ void BotsViewModel::buildCatalog()
         "", "hermes", "",
         { "hermes" }, "hermes", {}, "",
         "OPENROUTER_API_KEY", "");
-    add("antigravity", "Antigravity", "Agente Antigravity.", "antigravity",
+    add("antigravity", "Antigravity", "Agente Antigravity.", "agy",
         "", "agent", "",
         { "default" }, "default", {}, "", "", "");
+    m_catalog.last().launchJson = QJsonObject{ { "command", "agy" }, { "args", QJsonArray{ "acp" } } };
     add("freebuff", "Freebuff", "Agente Freebuff.", "freebuff",
         "", "agent", "",
         { "default" }, "default", {}, "",
@@ -1190,16 +1192,14 @@ QVariantMap BotsViewModel::launchFor(const QString &agent, const QString &botId)
     if (program.isEmpty())
         return out;
 
-    // Account directory: bot's chosen account, else the default in ag_accounts, else first dir.
-    QString account;
-    if (botId.size() > 0) {
-        const Bot *b = findBot(botId);
-        if (b)
-            account = b->raw.value("account").toString();
+    // Account: the bot's choice, else the default shown in Setup, else the computer's login (ADR-0026).
+    QString chosen;
+    if (!botId.isEmpty()) {
+        if (const Bot *b = findBot(botId))
+            chosen = b->raw.value("account").toString();
     }
-    QDir accRoot(dataDir() + "/accounts/" + agent);
-    const QStringList accDirs = accRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    if (account.isEmpty() && QFileInfo::exists(dbPath())) {
+    QString defaultAccount;
+    if (chosen.isEmpty() && QFileInfo::exists(dbPath())) {
         const QString conn = QStringLiteral("zabot-acc");
         {
             QSqlDatabase db = QSqlDatabase::contains(conn) ? QSqlDatabase::database(conn) : QSqlDatabase::addDatabase("QSQLITE", conn);
@@ -1210,21 +1210,17 @@ QVariantMap BotsViewModel::launchFor(const QString &agent, const QString &botId)
                 q.prepare("SELECT account_id FROM ag_accounts WHERE agent_id = ? AND is_default = 1 LIMIT 1");
                 q.addBindValue(agent);
                 if (q.exec() && q.next())
-                    account = q.value(0).toString();
+                    defaultAccount = q.value(0).toString();
             }
         }
         QSqlDatabase::removeDatabase(conn);
     }
-    if (account.isEmpty() && accDirs.size() == 1)
-        account = accDirs.first();
-    QString envName, envValue;
-    if (!account.isEmpty()) {
-        const QString dir = accRoot.filePath(account);
-        if (agent == QLatin1String("claude-code")) { envName = "CLAUDE_CONFIG_DIR"; envValue = dir; }
-        else if (agent == QLatin1String("codex")) { envName = "CODEX_HOME"; envValue = dir; }
-        else if (agent == QLatin1String("gemini")) { envName = "GEMINI_CLI_HOME"; envValue = dir; }
-        else if (agent == QLatin1String("qwen")) { envName = "QWEN_HOME"; envValue = dir; }
-    }
+    if (chosen.isEmpty() && defaultAccount.isEmpty())
+        defaultAccount = readJsonFile(dataDir() + "/accounts.json").object().value("defaults").toObject().value(agent).toString();
+    const accounts::Environment accountEnv =
+            accounts::environmentFor(agent, dataDir() + "/accounts/" + agent, accounts::resolve(chosen, defaultAccount));
+    const QString envName = accountEnv.name;
+    const QString envValue = accountEnv.value;
     out.insert("program", program);
     out.insert("args", args);
     out.insert("cwd", workdirPath(botId));

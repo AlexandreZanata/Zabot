@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 project(Zabot VERSION 0.6.4 LANGUAGES CXX)
 
+# Installed programs look for the libraries that come with them (packaging/user/install.sh).
+if(NOT DEFINED CMAKE_INSTALL_RPATH)
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -25,6 +30,13 @@ qt_standard_project_setup(REQUIRES 6.5)
 qt_add_library(zabotgoals STATIC
     src/core/AcpClient.h
     src/core/AcpClient.cpp
+    src/core/accounts/AccountEnv.h
+    src/core/accounts/AccountEnv.cpp
+    src/core/accounts/AgentLaunch.h
+    src/core/accounts/AgentLaunch.cpp
+    src/core/util/Async.h
+    src/core/util/Command.h
+    src/core/util/Command.cpp
     src/core/goals/AgentSlot.h
     src/core/goals/AgentSlot.cpp
     src/core/goals/Git.h
@@ -75,6 +87,12 @@ qt_add_library(zabotorch STATIC
     src/core/router/QuotaFeed.cpp
     src/core/workspace/WorkspaceManager.h
     src/core/workspace/WorkspaceManager.cpp
+    src/core/workspace/FolderSync.h
+    src/core/workspace/FolderSync.cpp
+    src/core/workspace/Slots.h
+    src/core/workspace/Slots.cpp
+    src/core/workspace/Cleanup.h
+    src/core/workspace/Cleanup.cpp
 )
 target_include_directories(zabotorch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotorch PUBLIC zabotgoals Qt6::Core)
@@ -115,8 +133,24 @@ qt_add_library(zabotcore STATIC
     src/core/router/CatalogSignature.cpp
     src/core/scm/ScmProvider.h
     src/core/scm/ScmProvider.cpp
+    src/core/dev/DevStore.h
+    src/core/dev/DevStore.cpp
+    src/core/dev/Delivery.h
+    src/core/dev/Delivery.cpp
+    src/core/dev/DevService.h
+    src/core/dev/DevService.cpp
+    src/core/dev/DevSession.h
+    src/core/dev/DevSession.cpp
+    src/core/dev/Github.h
+    src/core/dev/Github.cpp
+    src/core/dev/MemoryClient.h
+    src/core/dev/MemoryClient.cpp
+    src/core/dev/Offer.h
+    src/core/dev/Offer.cpp
     src/client/ClientStore.h
     src/client/ClientStore.cpp
+    src/client/LocalCore.h
+    src/client/LocalCore.cpp
     src/client/RemoteCore.h
     src/client/RemoteCore.cpp
     src/client/SshTunnel.h
@@ -150,6 +184,8 @@ qt_add_executable(zabotctl
     src/tools/zabotctl/AcpServer.cpp
     src/tools/zabotctl/CatalogCommands.h
     src/tools/zabotctl/CatalogCommands.cpp
+    src/tools/zabotctl/DevCommands.h
+    src/tools/zabotctl/DevCommands.cpp
     src/tools/zabotctl/EnterpriseCommands.h
     src/tools/zabotctl/EnterpriseCommands.cpp
     src/tools/zabotctl/HubBridge.h
@@ -162,6 +198,9 @@ install(TARGETS zabotctl RUNTIME DESTINATION bin)
 # the monolith and AcpClient.cpp are not covered. Set per source file so moc output and other sources keep the defaults.
 if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     file(GLOB ZABOT_STRICT_SOURCES CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/accounts/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/dev/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/util/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/goals/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/bus/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/hub/*.cpp
@@ -181,17 +220,20 @@ if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/client/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewmodels/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/dev/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/*/*.cpp)
     set_source_files_properties(${ZABOT_STRICT_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic;-Werror")
 endif()
 
+# The programs look for the model catalog in share/zabot-orq, next to bin/ when installed and in the build folder here.
+configure_file(docs/benchmarks/model-catalog.json ${CMAKE_CURRENT_BINARY_DIR}/share/zabot-orq/model-catalog.json COPYONLY)
+install(FILES docs/benchmarks/model-catalog.json DESTINATION share/zabot-orq)
+
 if(ZABOT_BUILD_APP)
 
 set(ZABOT_SOURCES
     src/main.cpp
-    src/core/AcpClient.h
-    src/core/AcpClient.cpp
     src/core/AppItems.h
     src/core/AppItems.cpp
     src/core/Bots.h
@@ -205,10 +247,10 @@ set(ZABOT_SOURCES
     src/core/MarkdownSupport.h
     src/core/MarkdownSupport.cpp
     src/core/Util.h
-    src/core/goals/GoalControl.h
-    src/core/goals/GoalControl.cpp
-    src/core/goals/RunStore.h
-    src/core/goals/RunStore.cpp
+    src/ui/dev/DevViewModel.h
+    src/ui/dev/DevViewModel.cpp
+    src/ui/dev/DevSessionModel.h
+    src/ui/dev/DevSessionModel.cpp
 )
 
 qt_add_executable(zabot ${ZABOT_SOURCES})
@@ -284,6 +326,25 @@ if(ZABOT_BUILD_TESTS)
     add_test(NAME connector_gate_unit COMMAND tst_connector_gate)
     set_tests_properties(connector_gate_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    qt_add_executable(tst_dev tests/dev/tst_dev.cpp)
+    target_link_libraries(tst_dev PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    add_test(NAME dev_unit COMMAND tst_dev)
+    set_tests_properties(dev_unit PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    qt_add_executable(tst_workspace tests/dev/tst_workspace.cpp tests/dev/TestRepo.h)
+    target_link_libraries(tst_workspace PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    add_test(NAME workspace_unit COMMAND tst_workspace)
+    set_tests_properties(workspace_unit PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    qt_add_executable(tst_session tests/dev/tst_session.cpp tests/dev/TestRepo.h)
+    target_link_libraries(tst_session PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    target_compile_definitions(tst_session PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_dependencies(tst_session zabotctl)
+    foreach(part RANGE 1 3)
+        add_test(NAME dev_sessions_${part} COMMAND tst_session --part ${part}/3)
+        set_tests_properties(dev_sessions_${part} PROPERTIES TIMEOUT 400 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+
     find_package(Python3 COMPONENTS Interpreter)
 
     # The chat view model with a fake agent and a fake app. Needs the Qt modules of the UI, but not WebEngine.
@@ -312,19 +373,52 @@ if(ZABOT_BUILD_TESTS)
         add_dependencies(tst_connector_chat zabotctl)
         add_test(NAME connector_chat COMMAND tst_connector_chat)
         set_tests_properties(connector_chat PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+        # Dev screen (ADR-0022): its view models on a real core with fake agents.
+        qt_add_executable(tst_dev_view
+            tests/dev/tst_dev_view.cpp
+            src/ui/dev/DevViewModel.h
+            src/ui/dev/DevViewModel.cpp
+            src/ui/dev/DevSessionModel.h
+            src/ui/dev/DevSessionModel.cpp
+        )
+        target_link_libraries(tst_dev_view PRIVATE zabotcore zabotorch zabotgoals Qt6::Gui Qt6::Qml Qt6::Test)
+        target_compile_definitions(tst_dev_view PRIVATE ZABOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        add_dependencies(tst_dev_view zabotctl zabot-sandbox)
+        add_test(NAME dev_view COMMAND tst_dev_view)
+        set_tests_properties(dev_view PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+        # The planets and logos as Qt draws them.
+        qt_add_executable(tst_icons tests/ui/tst_icons.cpp src/core/ImageProviders.h src/core/ImageProviders.cpp src/core/Util.h)
+        file(GLOB ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" ui/assets/icons/*.svg ui/assets/logos/*.svg)
+        qt_add_resources(tst_icons "icons" PREFIX "/" BASE ui FILES ${ICON_FILES})
+        target_link_libraries(tst_icons PRIVATE Qt6::Quick Qt6::Svg Qt6::Test)
+        add_test(NAME icons_unit COMMAND tst_icons)
+        set_tests_properties(icons_unit PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     else()
         message(STATUS "connector_chat not built: it needs Python 3 and Qt Quick, QuickControls2, Svg and Sql")
     endif()
 
     if(Python3_FOUND)
-        add_test(NAME goals_e2e
-                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
-                         --zabotctl $<TARGET_FILE:zabotctl>)
-        set_tests_properties(goals_e2e PROPERTIES TIMEOUT 600)
+        add_test(NAME dev_kill
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dev/test_dev_kill.py
+                         --zabotctl $<TARGET_FILE:zabotctl> --zabotd $<TARGET_FILE:zabotd>)
+        set_tests_properties(dev_kill PROPERTIES TIMEOUT 300)
+        # The cases do not depend on each other: `ctest -j` runs the parts side by side.
+        foreach(part RANGE 1 4)
+            add_test(NAME goals_e2e_${part}
+                     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_goal_loop.py
+                             --zabotctl $<TARGET_FILE:zabotctl> --part ${part}/4)
+            set_tests_properties(goals_e2e_${part} PROPERTIES TIMEOUT 600)
+        endforeach()
         add_test(NAME orchestrator_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_orchestrator_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(orchestrator_e2e PROPERTIES TIMEOUT 300)
+        add_test(NAME rsi_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_rsi_e2e.py
+                         --zabotctl $<TARGET_FILE:zabotctl>)
+        set_tests_properties(rsi_e2e PROPERTIES TIMEOUT 300)
         add_test(NAME enterprise_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/enterprise/test_sandbox_and_daemon_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>
@@ -338,5 +432,8 @@ if(ZABOT_BUILD_TESTS)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
         set_tests_properties(bench_probe PROPERTIES TIMEOUT 120)
+        add_test(NAME self_evolve_unit
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/self_evolve.py self-test)
+        set_tests_properties(self_evolve_unit PROPERTIES TIMEOUT 30)
     endif()
 endif()

@@ -8,12 +8,6 @@
 
 namespace zabot::workspace {
 
-struct WorktreeInfo {
-    QString path;
-    QString branch;      // full ref, e.g. refs/heads/zabot/run/<run>/<task>
-    QString baseRev;
-};
-
 struct MergeResult {
     enum class Status { Merged, Conflict, CasConflict, Error };
     Status status = Status::Error;
@@ -28,13 +22,6 @@ class WorktreeManager
 public:
     static void resolveRepo(QObject *ctx, const QString &path,
                             std::function<void(bool ok, const QString &repoRoot, const QString &headRev, const QString &err)> done);
-
-    static void ensureWorktree(QObject *ctx, const QString &repoRoot, const QString &worktreePath,
-                               const QString &branchName, const QString &baseRev,
-                               std::function<void(bool ok, const WorktreeInfo &info, const QString &err)> done);
-
-    static void removeWorktree(QObject *ctx, const QString &repoRoot, const QString &worktreePath,
-                               std::function<void(bool ok, const QString &err)> done);
 
     static void verifyGitLink(const QString &repoRoot, const QString &worktreePath, bool *repaired = nullptr);
 

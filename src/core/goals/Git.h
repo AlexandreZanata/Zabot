@@ -15,6 +15,9 @@ namespace git {
 
 QProcessEnvironment environment();
 
+// The given git arguments, preceded by the settings that every git call of the engine uses.
+QStringList hardened(const QStringList &args);
+
 ProcessTask *run(QObject *context, const QString &cwd, const QStringList &args,
                  ProcessTask::Done done, int timeoutMs = 300000);
 

@@ -2,7 +2,7 @@
 # Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
 # state: exists | partial | planned. Cited lines checked on 2026-12-18.
 version: 1
-updated: "2026-12-20"
+updated: "2026-12-22"
 
 processes:
   zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
@@ -19,7 +19,7 @@ modules:
     responsibility: paths (from the manifest), JSON, ULID, logging, NDJSON JSON-RPC framing shared with ACP
     target_classes: [Paths, Ulid, JsonRpcFramer, LogCategories]
     phase: F0
-    notes: dataDir() switches to the manifest's identity.data (ADR-0002); ZABOT_DATA_DIR still applies.
+    notes: "dataDir() is identity.app_data and coreDataDir() is identity.data (ADR-0002, since 2026-12-22); ZABOT_DATA_DIR still applies. oldDataDir() is only read (INV-12)."
 
   - id: store
     process: zabotd
@@ -108,12 +108,12 @@ modules:
       - "docs/protocol/schemas/model-catalog.schema.json"
       - "ui/qml/features/bots/panels/settings/FallbackPage.qml: bot.fallback (fallback order already configurable)"
       - "src/core/Features.cpp: UsageViewModel (quota windows per account)"
-    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, Strategy::Auto benchmark scoring, diversity, failover, circuit breaker, economic cascade escalation, quota feed, TTL/connector catalog sync, Ed25519 signing)
+    responsibility: AgentRouter (candidates, filters, affinity, rotation strategies, Strategy::Auto benchmark scoring, busy-load pool spreading, diversity, failover, circuit breaker, economic cascade escalation, quota feed, TTL/connector catalog sync, Ed25519 signing)
     target_classes: [AgentRouter, CatalogSync, CatalogSignature, ModelCatalog, ModelScoringEngine, QuotaFeed, ProfileEntry, CandidateInfo, AgentStats]
     tables: [bt_bots, te_turn_metrics, te_task_usage, te_model_outcomes, te_model_effort_outcomes]
     events: [agents.failed_over, router.decision_recorded, router.escalated, router.quota_updated]
-    phase: "exists (ADR-0005, ADR-0015, ADR-0017, ADR-0020)"
-    adr: [ADR-0005, ADR-0015, ADR-0017, ADR-0020]
+    phase: "exists (ADR-0005, ADR-0015, ADR-0017, ADR-0020, ADR-0027)"
+    adr: [ADR-0005, ADR-0015, ADR-0017, ADR-0020, ADR-0027]
 
   - id: hub
     process: zabotd
@@ -137,13 +137,13 @@ modules:
     source:
       - "src/core/orchestrator/TaskGraph.*, OrchestratorStore.*, OrchestratorConfig.*, OrchestratorEngine.*"
       - "src/core/Features.cpp: ActivityViewModel (view of the active sessions)"
-    responsibility: dynamic task DAG (cycle detection, depth <= 3, idempotency), Scheduler, ResumeManager (boot_epoch), verification fix loop, CAS integration, JSON/JSONL persistence in <data>/runs/<run_id>/
+    responsibility: dynamic task DAG (cycle detection, depth <= 3, idempotency), declarative multi-provider pool, RSI metric-seeking wave loop (baseline, protected-path guard/scrub, best_candidate & wave_integrate rollback, results.tsv, stall pivots, cooldown timers), Scheduler, ResumeManager (boot_epoch), verification fix loop, CAS integration, JSON/JSONL persistence in <data>/runs/<run_id>/
     target_classes: [TaskGraph, OrchestratorStore, OrchestratorConfig, OrchestratorEngine]
     tables: [or_runs, or_run_board, or_task_specs, or_task_deps, or_idempotency, id_principals, me_board, me_artifacts, me_results]
     events: [orchestration.*, identity.*]
     qml_contracts: [Activity]
-    phase: "early (ADR-0015, headless zabotorch); SQLite store in F0/F1"
-    adr: [ADR-0015]
+    phase: "early (ADR-0015, ADR-0027, headless zabotorch); SQLite store in F0/F1"
+    adr: [ADR-0015, ADR-0027]
 
   - id: workspace
     process: zabotd
@@ -151,13 +151,16 @@ modules:
     state: exists
     source:
       - "src/core/workspace/WorkspaceManager.h, src/core/workspace/WorkspaceManager.cpp"
+      - "src/core/workspace/Slots.*: reusable detached copies, one owner each (kernel lock)"
+      - "src/core/workspace/Cleanup.*: snapshot, delivery commit, push and remote check, receipt checks, holding area, disk scan"
+      - "src/core/workspace/FolderSync.*: bring the work of a copy back to the project folder, undo by file"
     responsibility: hardened git worktrees per task, per-turn checkpoints (temporary GIT_INDEX_FILE), CAS three-way merge (merge-tree + update-ref)
     target_classes: [WorktreeManager, CheckpointService, MergeService]
-    tables: [pj_projects, ws_workspaces, ws_checkpoints, ws_merge_ops]
+    tables: [pj_projects, ws_workspaces, ws_checkpoints, ws_merge_ops, ws_receipts]
     events: [workspaces.*]
     qml_contracts: [EXT-2]
     phase: "early (ADR-0015, headless zabotorch); EXT-2 UI in F1"
-    adr: [ADR-0008, ADR-0015]
+    adr: [ADR-0008, ADR-0015, ADR-0023]
 
   - id: scm
     process: zabotd
@@ -253,6 +256,44 @@ modules:
     tables: [me_facts, me_notes, me_board, me_artifacts, me_results]
     qml_contracts: [Knowledge, Store]
     phase: F1
+    notes: "project memory of dev mode is not here: ai-memory, in the dev module (ADR-0024)"
+
+  - id: dev
+    process: zabotd
+    target: src/core/dev/
+    state: exists
+    source:
+      - "src/core/dev/DevService.*: core-rpc methods of dev mode; projects, team, spaces, approvals, disk, settings"
+      - "src/core/dev/DevSession.*: one session: orchestrator engine, lease or copy, checkpoints, delivery, receipt, cleanup"
+      - "src/core/dev/Delivery.*: commit, push, confirmation by the remote, pull request"
+      - "src/core/dev/Github.*: gh accounts, repository list, clone, PR, classification of gh commands and MCP tools"
+      - "src/core/dev/MemoryClient.*: private ai-memory process over stdio"
+      - "src/core/dev/Offer.*: which models an agent offers in one account, with the efforts and ultracode of each"
+      - "src/core/dev/DevStore.*: reads and event + projection writes through StoreWriter"
+    responsibility: dev mode without bots (projects, sessions, team of models, GitHub, project memory, cleanup after a verified delivery)
+    target_classes: [DevService, DevSession, DevStore, MemoryClient]
+    tables: [dv_sessions, dv_messages, dv_teams, dv_approvals, dv_settings, me_outbox, sp_spaces, sp_accounts]
+    events: [projects.*, dev.*, spaces.*, memory.page_recorded, workspaces.*]
+    qml_contracts: [Dev]
+    phase: "exists (ADR-0022 to ADR-0025); runs inside the app until the UI uses zabotd (F2)"
+    adr: [ADR-0022, ADR-0023, ADR-0024, ADR-0025, ADR-0026]
+
+  - id: accounts
+    process: common
+    target: src/core/accounts/
+    state: exists
+    source: ["src/core/accounts/{AccountEnv,AgentLaunch}.{h,cpp}"]
+    responsibility: how each agent separates two logins, which account a launch uses, how to start an agent and its login
+    phase: "exists (ADR-0026); also used by src/core/Bots.cpp"
+    adr: [ADR-0026]
+
+  - id: util
+    process: common
+    target: src/core/util/
+    state: exists
+    source: ["src/core/util/Async.h", "src/core/util/Command.{h,cpp}"]
+    responsibility: work in a thread pool with the answer in the caller's thread; one external command with limits of time and output
+    phase: exists
 
   - id: rooms
     process: zabotd
@@ -357,9 +398,9 @@ modules:
     process: ui
     target: src/client/
     state: exists
-    source: ["src/client/{ClientStore,RemoteCore}.{h,cpp}"]
-    responsibility: non-blocking RemoteCore (AF_UNIX + QSocketNotifier + seq reconnect) and bounded-ring ClientStore (zero SQLite, flat RSS)
-    target_classes: [RemoteCore, ClientStore]
+    source: ["src/client/{ClientStore,RemoteCore,LocalCore}.{h,cpp}"]
+    responsibility: non-blocking RemoteCore (AF_UNIX + QSocketNotifier + seq reconnect) and bounded-ring ClientStore (zero SQLite, flat RSS); LocalCore, the core in a thread of the app or of zabotctl, one per data directory
+    target_classes: [RemoteCore, ClientStore, LocalCore]
     phase: "exists (ADR-0016)"
     adr: [ADR-0016]
 
@@ -371,6 +412,16 @@ modules:
     responsibility: the 28 context objects as proxies (same surface, INV-03)
     qml_contracts: [App, Ui, Background, Updates, Attention, AgentFolders, Actions, Avatars, Markdown, Bots, Chat, Connectors, Setup, Routines, Drafts, Usage, Approvals, Rooms, Runtimes, Knowledge, Store, Search, Activity, Consoles, Browsers, WhatsApp, Telegram, Discord]
     phase: F0
+
+  - id: ui-dev
+    process: ui
+    target: src/ui/dev/
+    state: exists
+    source: ["src/ui/dev/{DevViewModel,DevSessionModel}.{h,cpp}", "ui/qml/features/dev/"]
+    responsibility: context object Dev and the model of each open session; no disk, no network, no database (INV-04, INV-05)
+    qml_contracts: [Dev]
+    phase: "exists (ADR-0022, EXT-1)"
+    adr: [ADR-0022]
 
   - id: ui-render
     process: ui
@@ -384,8 +435,8 @@ modules:
     process: ui
     target: ui/qml/
     state: exists
-    responsibility: 140 frozen QML/JS files (INV-02) + ui/qml/features/tasks/ (new)
-    phase: "EXT-2 in F1, EXT-1 in F2"
+    responsibility: 140 frozen QML/JS files (INV-02) + ui/qml/features/dev/ (exists) + ui/qml/features/tasks/ (planned)
+    phase: "EXT-1 in use by dev mode (2026-12-22); tasks area in F2, EXT-2 in F1"
 
   - id: zabotctl
     process: helper
@@ -396,6 +447,7 @@ modules:
       - "src/tools/zabotctl/AcpServer.*: single-agent ACP v1 facade over OrchestratorEngine"
       - "src/tools/zabotctl/EnterpriseCommands.*: enterprise store, audit, policy, secret, sandbox, and daemon CLI commands"
       - "src/tools/zabotctl/HubBridge.*: stdio MCP bridge to hub.sock"
+      - "src/tools/zabotctl/DevCommands.*: project, session, team, space, memory, disk, dev; helpers of the sessions (gh, keyring-exec)"
     responsibility: CLI (continuous goals, dynamic orchestrator runs, daemon, audit, backup/restore, import-legacy, policy, secret, sandbox-test), ACP bridge for editors, stdio MCP hub bridge
     phase: "exists (ADR-0010, ADR-0015, ADR-0016)"
 

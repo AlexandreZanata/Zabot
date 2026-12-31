@@ -1,5 +1,6 @@
 #include "InProcessCore.h"
 
+#include "dev/DevService.h"
 #include "goals/GoalControl.h"
 #include "i18n/Translator.h"
 #include "router/AgentRouter.h"
@@ -55,6 +56,9 @@ bool InProcessCore::init(const QString &dataDir, const QString &projectRoot,
     if (openReadDb(ro, nullptr))
         m_policy.reloadFromDb(ro);
 
+    m_dev = std::make_unique<dev::DevService>(m_writer, m_policy, m_vault.get(), m_dataDir);
+    connect(m_dev.get(), &dev::DevService::ephemeral, this, &InProcessCore::eventReceived);
+
     m_initialized = true;
     emit connectionStateChanged(true);
     return true;
@@ -64,6 +68,7 @@ void InProcessCore::shutdown()
 {
     if (!m_initialized)
         return;
+    m_dev.reset(); // ends the agents of the sessions first
     m_writer.flush(3000);
     m_writer.close();
     m_initialized = false;
@@ -469,6 +474,9 @@ void InProcessCore::call(const QString &method, const QJsonObject &params, Callb
         ok(router::QuotaFeed::toJson(wins));
         return;
     }
+
+    if (m_dev && m_dev->call(method, params, cb ? cb : [](bool, const QJsonObject &, int, const QString &) {}))
+        return;
 
     fail(-32601, i18n::tr("acp.method_unsupported", { method }));
 }

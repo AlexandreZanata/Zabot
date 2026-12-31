@@ -9,6 +9,8 @@
 
 #include <QString>
 
+namespace zabot::dev { class DevService; }
+
 namespace zabot::core {
 
 // Concrete in-process CoreApi used by zabotd (and tests / standalone CLI).
@@ -47,6 +49,7 @@ private:
     policy::PolicyEngine m_policy;
     std::unique_ptr<store::BlobStore> m_blobs;
     std::unique_ptr<secrets::SecretVault> m_vault;
+    std::unique_ptr<dev::DevService> m_dev;
     bool m_draining = false;
     bool m_initialized = false;
 };

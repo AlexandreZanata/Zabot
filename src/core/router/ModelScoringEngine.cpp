@@ -596,6 +596,8 @@ CandidateScore ModelScoringEngine::evaluateEntry(const ProfileEntry &entry, cons
         s += w.divBonus;
     if (cs.billingMode == QLatin1String("free") && cs.passedMinQuality && cs.quotaHeadroom >= 0.10)
         s += w.freeBonus;
+    if (cfg.spreadBusyLoad && rt.busySessions > 0)
+        s -= 0.45 * double(rt.busySessions);
     if (!cs.passedMinQuality)
         s -= 10.0;
     cs.score = s;

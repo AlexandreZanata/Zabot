@@ -113,6 +113,11 @@ public:
                                      qint64 nowMs = 0,
                                      const QString &currentEffort = QString()) const;
     qint64 earliestAvailabilityMs(const QString &role, qint64 nowMs = 0) const;
+    // True if at least one non-excluded, non-cooling-down profile exists for role that is only blocked by maxConcurrent.
+    bool hasBusyEnabledProfile(const QString &role,
+                               const QSet<QString> &excludeProviders = {},
+                               const QSet<QString> &excludeProfiles = {},
+                               qint64 nowMs = 0) const;
 
     // Health, quota, latency, warm state and concurrency updates.
     void setWarm(const QString &profileId, bool warm);

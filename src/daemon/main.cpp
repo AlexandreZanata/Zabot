@@ -120,13 +120,13 @@ int main(int argc, char **argv)
 
     zabot::core::InProcessCore core;
     QString err;
-    if (!core.init(dataDir, parser.value(projectOpt), parser.value(managedOpt), &err)) {
+    // The lock of the data folder comes first: opening the core settles sessions that a running core may still be using.
+    zabot::daemon::RpcServer server(&core);
+    if (!server.start(socketPath, dataDir + QStringLiteral("/core.lock"), &err)) {
         fprintf(stderr, "%s\n", qPrintable(err));
         return 1;
     }
-
-    zabot::daemon::RpcServer server(&core);
-    if (!server.start(socketPath, dataDir + QStringLiteral("/core.lock"), &err)) {
+    if (!core.init(dataDir, parser.value(projectOpt), parser.value(managedOpt), &err)) {
         fprintf(stderr, "%s\n", qPrintable(err));
         return 1;
     }

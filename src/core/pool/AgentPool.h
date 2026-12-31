@@ -46,7 +46,10 @@ struct SessionConfig {
     QString logPath;
     QString systemPrompt;
     QString resumeSessionId;
+    QString newSessionNote;         // put before the prompt when the agent starts without the earlier conversation
     bool allowPermissions = true;
+    // Files that the agent asks Zabot to write (fs/write_text_file) do not pass through the sandbox (INV-08).
+    std::function<bool(const QString &path, QString *reason)> mayWrite;
     goals::SandboxPolicy sandbox;
     QJsonArray mcpTools;            // exposed via MCP-over-ACP when supported
     QString mcpServerName = QStringLiteral("hub");
@@ -94,12 +97,14 @@ public:
     void cancelTurn(const QString &key);
     void renewSession(const QString &key);
     void evict(const QString &key);
+    void evictPrefix(const QString &prefix);
     void shutdownAll();
 
 signals:
     void sessionOpened(const QString &key, const QString &profileId, bool resumed);
     void sessionClosed(const QString &key, const QString &reason);
     void initRetried(const QString &key, int attempt, const QString &reason);
+    void turnMeasured(const QString &profileId, const QJsonObject &metrics); // every turn that ended, whatever its result
 
 private:
     struct Entry {

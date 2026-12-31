@@ -218,6 +218,20 @@ constexpr Entry kCatalog[] = {
       "SSH tunnel to %1 failed: %2." },
     { "ssh.tunnel_ready", "Túnel SSH ativo: %1 -> %2.",
       "SSH tunnel active: %1 -> %2." },
+
+    // RSI dynamic orchestration & model pool (ADR-0027)
+    { "rsi.baseline_measured", "Baseline medida em %1: %2 (alvo: %3).",
+      "Baseline measured at %1: %2 (target: %3)." },
+    { "rsi.candidate_kept", "Candidata %1 aceita (%2): métrica %3 -> %4.",
+      "Candidate %1 kept (%2): metric %3 -> %4." },
+    { "rsi.candidate_discarded", "Candidata %1 descartada: métrica %2 (melhor atual: %3).",
+      "Candidate %1 discarded: metric %2 (current best: %3)." },
+    { "rsi.wave_finished", "Onda RSI %1 concluída (melhor=%2, sem_melhora=%3, aceitas=%4, descartadas=%5).",
+      "RSI wave %1 finished (best=%2, stalled=%3, kept=%4, discarded=%5)." },
+    { "rsi.stalled", "Aviso RSI: %1 ondas sem melhora; renovando sessão e escalando estratégia.",
+      "RSI warning: %1 waves without improvement; renewing session and escalating strategy." },
+    { "rsi.pool_empty", "Pool de modelos vazia; informe --pool ou \"pool\" na configuração.",
+      "Model pool is empty; specify --pool or \"pool\" in configuration." },
 };
 
 std::atomic<int> g_lang{ -1 };

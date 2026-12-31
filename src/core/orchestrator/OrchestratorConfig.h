@@ -12,6 +12,23 @@
 
 namespace zabot::orchestrator {
 
+struct RsiConfig {
+    bool enabled = false;
+    double minDelta = 0.0;
+    int samples = 1;
+    goals::MetricSpec::Aggregate aggregate = goals::MetricSpec::Aggregate::Median;
+    int confirmSamples = 0;
+    bool baselineRequired = true;
+    bool stopOnGoal = true;
+    int maxWaves = 0;           // 0 = unlimited (until goal_met, max_hours, or stop)
+    int sessionMaxTurns = 8;    // renew orchestrator session every N waves to keep context crisp
+    int stallThreshold = 3;     // emit rsi_stalled & pivot/escalate at stallThreshold * 2^k waves without improvement
+    QStringList protectedPaths{ QStringLiteral(".zabot/") };
+    bool rejectBinaryFiles = true;
+    QString selectionMode = QStringLiteral("best_candidate"); // "best_candidate" | "wave_integrate"
+    int pauseS = 0;             // optional pause between waves (0 = immediate, event-driven QTimer)
+};
+
 struct OrchestratorConfig {
     QString configPath;
     QString configDir;
@@ -25,11 +42,12 @@ struct OrchestratorConfig {
     QHash<QString, QStringList> roleOrder;
     QHash<QString, router::Strategy> roleStrategy;
     QString orchestratorRole = QStringLiteral("orchestrator");
+    bool fromPool = false;
 
     int maxConcurrent = 3;
-    int maxTasks = 32;
+    int maxTasks = 32;               // 0 = unlimited (allowed in RSI mode)
     int maxDepth = 3;
-    int maxOrchestratorTurns = 24;
+    int maxOrchestratorTurns = 24;   // 0 = unlimited (allowed in RSI mode)
     double maxHours = 0.0;           // 0 = no limit
     int turnTimeoutS = 900;
     int maxToolCalls = 0;            // 0 = unlimited (ADR-0015 step budget)
@@ -54,9 +72,25 @@ struct OrchestratorConfig {
     std::optional<double> metricTarget;
     int metricTimeoutS = 600;
 
+    RsiConfig rsi;
+
     goals::SandboxSpec sandbox;
     bool sandboxEnabled() const;
+
+    // Parses a single shorthand pool entry:
+    //   "opencode-go/deepseek-v4.1-flash[@effort][#max_concurrent]"
+    //   "opencode/deepseek-v4.1-flash-free[@effort][#max_concurrent]"
+    //   "provider:model[@effort][#max_concurrent]"
+    // Resolves CLI launch command/args automatically via accounts::launchFor().
+    static bool parsePoolSpec(const QString &spec, router::ProfileEntry *out, QString *error,
+                              const QStringList &defaultRoles = {}, int defaultMaxConcurrent = 0);
 };
+
+// Loads and validates an orchestrator config from a JSON object. Errors are in PT-BR (INV-13).
+std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObject &o,
+                                                                 const QString &configDir,
+                                                                 const QString &configPath,
+                                                                 QStringList *errors);
 
 // Loads and validates an orchestrator JSON config file. Errors are in PT-BR (INV-13).
 std::optional<OrchestratorConfig> loadOrchestratorConfig(const QString &path, QStringList *errors);

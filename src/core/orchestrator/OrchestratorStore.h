@@ -34,6 +34,22 @@ struct ArtifactRecord {
     static ArtifactRecord fromJson(const QJsonObject &o);
 };
 
+struct RsiRecord {
+    int wave = 0;
+    QString taskId;
+    QString rev;
+    QString profile;
+    QString effort;
+    std::optional<double> metric;
+    std::optional<double> bestAfter;
+    QString outcome; // baseline | kept | discarded | metric_failed | binary_rejected | no_changes | unconfirmed
+    QString via;     // direct | rebased | replaced | wave
+    QString reason;
+    qint64 timestampMs = 0;
+    QJsonObject toJson() const;
+    static RsiRecord fromJson(const QJsonObject &o);
+};
+
 struct OrchestratorState {
     QString runId;
     QString configPath;
@@ -51,6 +67,13 @@ struct OrchestratorState {
     int handoffs = 0;
     int warmHandoffs = 0;
     std::optional<double> bestMetric;
+    std::optional<double> baselineMetric;
+    QString bestRev;
+    int rsiWave = 0;
+    int wavesWithoutImprovement = 0;
+    int rsiKept = 0;
+    int rsiDiscarded = 0;
+    QList<RsiRecord> rsiHistory;
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 
@@ -76,6 +99,7 @@ public:
     static std::optional<OrchestratorState> loadState(const QString &runDir);
 
     void appendEvent(const QString &type, const QString &stream, const QJsonObject &payload);
+    void appendResultTsv(const RsiRecord &rec);
 
     // Content-addressed blob storage (blobs/<aa>/<sha256>, ADR-0007).
     ArtifactRecord putArtifact(OrchestratorState &state, const QByteArray &data,

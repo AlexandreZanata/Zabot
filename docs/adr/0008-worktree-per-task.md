@@ -40,3 +40,9 @@ supersedes: null
 ## Verification
 - AC-F1-01: 3 parallel tasks in 3 worktrees → CAS merge → draft PR.
 - AC-F1-03: per-turn undo restores the checkpoint exactly.
+
+## Amendments
+- **2026-12-22, [ADR-0023](0023-disposable-workspaces-and-cleanup.md):** item 1 is no longer the only way to isolate. In dev
+  mode a task works in the project folder under a write lease, or in a reusable detached copy; no local branch is created.
+  Checkpoints (item 2) go to `<prefix>/cp/<task>/<turn>`, where the prefix belongs to the run (`refs/zabot/run/<run>`) or to
+  the session (`refs/zabot/dev/<session>`), so that cleaning one removes all of them. The CAS merge (item 3) stays.
