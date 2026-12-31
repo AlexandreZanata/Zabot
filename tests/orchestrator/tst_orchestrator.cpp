@@ -124,6 +124,26 @@ private slots:
         QVERIFY(res.cancelled);
     }
 
+    void taskGraphTrimsIdempotencyKey()
+    {
+        orchestrator::TaskGraph g;
+        orchestrator::TaskRecord t;
+        t.title = QStringLiteral("Trim");
+        t.prompt = QStringLiteral("x");
+        t.idempotencyKey = QStringLiteral("  key-trim-1  ");
+        const auto r = g.addTask(t);
+        QVERIFY(r.ok);
+        QCOMPARE(g.find(r.taskId)->idempotencyKey, QStringLiteral("key-trim-1"));
+        orchestrator::TaskRecord dup;
+        dup.title = QStringLiteral("Trim dup");
+        dup.prompt = QStringLiteral("x");
+        dup.idempotencyKey = QStringLiteral("key-trim-1");
+        const auto r2 = g.addTask(dup);
+        QVERIFY(r2.ok);
+        QVERIFY(r2.deduplicated);
+        QCOMPARE(r2.taskId, r.taskId);
+    }
+
     void taskGraphRejectsOversizedText()
     {
         orchestrator::TaskGraph g;

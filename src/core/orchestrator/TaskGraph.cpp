@@ -158,7 +158,8 @@ TaskGraph::AddResult TaskGraph::addTask(TaskRecord task, int maxTasks)
         return { false, false, {}, QStringLiteral("title excede 120 caracteres.") };
     if (task.prompt.size() > 32768)
         return { false, false, {}, QStringLiteral("prompt excede 32768 caracteres.") };
-    if (task.idempotencyKey.trimmed().size() < 8)
+    task.idempotencyKey = task.idempotencyKey.trimmed();
+    if (task.idempotencyKey.size() < 8)
         return { false, false, {}, QStringLiteral("idempotency_key deve ter pelo menos 8 caracteres.") };
     if (task.workspaceMode != QLatin1String("new") && task.workspaceMode != QLatin1String("inherit")
         && task.workspaceMode != QLatin1String("readonly"))
