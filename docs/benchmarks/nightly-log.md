@@ -215,3 +215,12 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** schema `maximum: 300`, docs updated to `≤ 300 s`; added `test_task_wait_timeout_contract` in `tests/orchestrator/test_orchestrator_e2e.py` checking the schema cap (fails before, passes after).
 - **Commit:** `9538e46` (`docs(hub): align task_wait timeout contract with 300 s cap`); GitHub Actions run `52912429523` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 19 — 2026-12-31 02:08-04
+
+- **Scenarios:** `primes-hard` (`--auto-profile performance`)
+- **Result:** `status=stopped` (`rc=3`) at the `900 s` scenario timeout, baseline `728.077` → best `0.899`, independent `0.927` vs target `0.78` (`verified=False`), 1 wave, 2 kept (`0.899`, `1.058`), 25% warm, `587924` tokens, `900.31 s`, fitness `280/1000` (`timeout_or_hang`, `cooldown_or_quota`). Graceful stop exited cleanly (`stopped`) with no `slot_or_worktree_leak` (Cycle 10 fix verified on a real 900 s timeout).
+- **Defect found (INV-14 contract drift inspection):** `task_create.role` schema enum listed only `implement`, `review`, `test`, `research`, `integrate`, while the standard pool roles and the RSI orchestrator prompt also use `algorithm`, `heavy` and `repair`; schema validation would reject valid RSI tasks.
+- **Fix:** added `algorithm`, `heavy`, `repair` to the schema enum and extended `test_task_wait_timeout_contract` to assert all standard task roles (failed before, passes after).
+- **Commit:** `bd71622` (`docs(hub): allow algorithm heavy and repair task roles in schema`); GitHub Actions run `52913179086` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
