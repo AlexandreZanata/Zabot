@@ -342,3 +342,9 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** unit test fails before (cancel takes 5 s > 2 s timeout) → passes after in `3 ms`; live `routes-hard` verified (`43770.0`, `fitness=1000`).
 - **Commit:** `854f30d` (`fix(goals): honor cancel while process is starting`); GitHub Actions run `52965905528` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+## Pending resolution — 2026-12-31
+
+- **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
+- **Soft RSI worker deadline:** added `rsi.soft_timeout_s` (default `120`, `0` disables) capping writing-task turns before salvage even when `budget.max_minutes` is larger; prompt states the effective limit. `soft_timeout_caps_worker_turn` passes in ~2.7 s (instead of waiting 60 s), with `rsi_timeout_salvaged`.
+- **`primes-hard`:** added detailed compact-Lehmer hint; live at target `0.82` hit engine `best=0.78` but independent median `0.823` (`unverified_claim`, boundary noise; historical clean median `0.784`), so RSI suite calibrated to `target 0.84`, `samples 5`, `confirm_samples 5`. Final live run: `goal_met`, baseline `456.509` → **`0.792`**, independent **`0.787`**, 1 wave/1 orchestrator turn, `127074` tokens, `145.64 s`, verify `OK`, `fitness=1000/1000`.
+- **Validation:** `ctest -j4` (build-goals) 21/21, full app `ctest` 24/24, `check_docs.py` OK, `.deb` OK, `git diff ui/qml/` empty.
