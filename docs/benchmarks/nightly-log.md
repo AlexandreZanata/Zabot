@@ -320,3 +320,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** parity test failed before → passes after; live battery verified `2/2` (`refactor-hard 20`, `steps 15`, `fitness=1000`).
 - **Commit:** `45ae8f8` (`fix(hub): align docs schema with runtime contracts`); GitHub Actions run `52961905808` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 27 — 2026-12-31 08:09-04
+
+- **Scenarios:** `compression-random` (`--auto-profile value`).
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`; `cooldown_or_quota`)
+  - `compression-random`: baseline `1` → best `5.9187` (independent `5.6002` vs target `4.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `612424` tokens, `280.86 s`, verify `OK`.
+- **Defect found (inspection of task budget handling):** `TaskBudget::fromJson()` copied negative token/cost values and unbounded `max_minutes`; `runTaskAgent()` computed `(maxMinutes * 60) * 1000` in `int`, so a large `max_minutes` (schema minimum only, no maximum) overflowed negative and `AgentPool::runTurn()` clamped it to a 1 s timer, timing out valid tasks. `limits.turn_timeout_s` was also unbounded above.
+- **Fix:** `TaskBudget::fromJson()` clamps tokens/cost to `>= 0` and `max_minutes` to `35791` (QTimer int ms range); `turn_timeout_s` is bounded `10..86400`; `runTaskAgent()` computes the timeout in `qint64` and clamps to `int`. Added `taskBudgetClampsOverflow` in `orchestrator_unit` (fails before: `maxMinutes=999999999`, negative tokens/cost preserved).
+- **Numbers before → after:** deterministic unit fails before on huge/negative budget → passes after; live `compression-random` verified (`5.6002` independent vs `4.0`, `fitness=1000`).
+- **Commit:** `601c398` (`fix(orchestrator): clamp task budget and turn timeouts`); GitHub Actions run `52963790192` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
