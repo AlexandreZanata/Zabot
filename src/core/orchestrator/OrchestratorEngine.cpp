@@ -1853,7 +1853,13 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
 
     const QString profileId = t->assignedProfile;
     const int timeoutMs = (t->budget.maxMinutes > 0 ? t->budget.maxMinutes * 60 : m_cfg.turnTimeoutS) * 1000;
-    m_pool.runTurn(sc, prompt, timeoutMs, m_cfg.maxToolCalls,
+    int stepBudget = m_cfg.maxToolCalls;
+    if (m_cfg.rsi.enabled && !m_opts.conversation && t->role != QLatin1String("review")
+        && t->workspaceMode == QLatin1String("new") && m_cfg.rsi.workerMaxToolCalls > 0) {
+        stepBudget = stepBudget > 0 ? qMin(stepBudget, m_cfg.rsi.workerMaxToolCalls)
+                                    : m_cfg.rsi.workerMaxToolCalls;
+    }
+    m_pool.runTurn(sc, prompt, timeoutMs, stepBudget,
                    [this, taskId, profileId](const pool::TurnResult &r) {
         if (r.ok()) {
             m_router.recordSuccess(profileId, r.firstTextMs, r.durationMs);

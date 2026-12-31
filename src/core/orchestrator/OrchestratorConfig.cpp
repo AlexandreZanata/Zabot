@@ -391,6 +391,7 @@ std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObje
         cfg.rsi.serializeMetrics = rsiObj.value("serialize_metrics").toBool(true);
         cfg.rsi.warmSlots = rsiObj.value("warm_slots").toBool(true);
         cfg.rsi.pauseS = qMax(0, rsiObj.value("pause_s").toInt(0));
+        cfg.rsi.workerMaxToolCalls = qBound(0, rsiObj.value("worker_max_tool_calls").toInt(20), 1000);
         const QString sel = rsiObj.value("selection_mode").toString(QStringLiteral("best_candidate")).trimmed().toLower();
         if (sel == QLatin1String("best_candidate") || sel == QLatin1String("wave_integrate"))
             cfg.rsi.selectionMode = sel;

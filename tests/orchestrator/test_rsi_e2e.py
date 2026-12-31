@@ -449,6 +449,35 @@ def test_goal_met_cancels_slot_commands(zabotctl):
         assert elapsed < 30, f"goal_met took {elapsed:.1f}s waiting for cancelled verify"
 
 
+def test_worker_tool_budget_caps_microbenchmark_loop(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "worker_tool_budget", max_waves=1)
+        cfg["limits"]["turn_timeout_s"] = 60
+        cfg["rsi"]["worker_max_tool_calls"] = 3
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        t0 = time.monotonic()
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "toolbudget-1"])
+        elapsed = time.monotonic() - t0
+        assert_eq(r.returncode, 0, f"worker_tool_budget rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "toolbudget-1")
+        assert_eq(st["status"], "goal_met", "worker_tool_budget status")
+        assert_eq(st["best_metric"], 40, "worker_tool_budget best_metric")
+        salvaged = []
+        with open(os.path.join(data, "runs", "toolbudget-1", "journal.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                ev = json.loads(line)
+                if ev.get("type") == "orchestration.rsi_timeout_salvaged":
+                    salvaged.append(ev.get("payload", {}))
+        assert salvaged and salvaged[0].get("step_budget_exceeded") is True, salvaged
+        task = st["graph"]["tasks"][0]
+        assert task["usage"]["tool_calls"] >= 3, task["usage"]
+        assert elapsed < 20, f"worker step budget took {elapsed:.1f}s"
+
+
 def test_timeout_salvage(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -486,13 +515,14 @@ def main():
         lambda: test_head1_repair_collapses_commit(z),
         lambda: test_measurement_budget(z),
         lambda: test_goal_met_cancels_slot_commands(z),
+        lambda: test_worker_tool_budget_caps_microbenchmark_loop(z),
         lambda: test_timeout_salvage(z),
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
         lambda: test_task_budget_is_persisted_from_hub_args(z),
     ):
         fn()
-    print("rsi_e2e: OK (14/14 scenarios)")
+    print("rsi_e2e: OK (15/15 scenarios)")
 
 
 if __name__ == "__main__":

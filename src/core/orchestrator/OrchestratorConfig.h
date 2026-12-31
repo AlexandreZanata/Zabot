@@ -29,6 +29,7 @@ struct RsiConfig {
     bool warmSlots = true;        // reuse running ACP processes across waves via session/new on disposable slots
     QString selectionMode = QStringLiteral("best_candidate"); // "best_candidate" | "wave_integrate"
     int pauseS = 0;             // optional pause between waves (0 = immediate, event-driven QTimer)
+    int workerMaxToolCalls = 20; // step budget for RSI writing workers (0 = unlimited)
 };
 
 struct OrchestratorConfig {
