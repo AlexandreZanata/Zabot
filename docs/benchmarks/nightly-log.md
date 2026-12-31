@@ -205,3 +205,13 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** reuse `prevKey` only when its profile segment matches `t->assignedProfile`; otherwise build the key for the new profile. Added deterministic `worker_quota_failover` test in `rsi_e2e` (before: `worker2` session opened as `slot-1|worker1`; after: ends with `|worker2`, goal `40` in 1 wave).
 - **Commit:** `83f19a9` (`fix(orchestrator): use profile-matching pool key after worker failover`); GitHub Actions run `52911291708` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 18 — 2026-12-31 02:02-04
+
+- **Scenarios:** `routes-hard` (`--auto-profile balanced`)
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`, `0` anomalies)
+  - `routes-hard`: baseline `434258` → best `44040` (independent `44040.0` vs target `44800`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `60243` tokens, `71.55 s`, verify `OK`.
+- **Defect found (INV-14 contract drift inspection):** `OrchestratorEngine::toolTaskWait()` accepts `timeout_s` up to `300` (raised from 60 in Cycle 3), but `docs/protocol/schemas/hub-tools.schema.json` still capped it at `60`, and `docs/protocol/hub-tools.md` / `docs/architecture/native-agents-and-rotation.md` still documented `≤ 60 s`. A valid 300 s wait failed schema validation.
+- **Fix:** schema `maximum: 300`, docs updated to `≤ 300 s`; added `test_task_wait_timeout_contract` in `tests/orchestrator/test_orchestrator_e2e.py` checking the schema cap (fails before, passes after).
+- **Commit:** `9538e46` (`docs(hub): align task_wait timeout contract with 300 s cap`); GitHub Actions run `52912429523` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
