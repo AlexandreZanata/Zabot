@@ -140,6 +140,10 @@ Second nightly loop run in parallel with the active development session, using t
 `72af66f`, `40747b5`, `658d41b`, `ec9a927`, `1156ca5`, `45ae8f8`, `601c398`, `854f30d`, `8eebcec`, `13517f0`,
 `fb03786`, `a03fa72`, `99b1994`, `172f30c`, `c90b820`, `710cebc`, `11bc101`, `ad6c306`, `d6a0d51`, `8ba9bc3`, `fe2339f`.
 
+### Research Round 4 — 20 live runs (2026-12-31)
+
+20 new paired live runs focused on the DeepMind-grounded RSI Research module (5 scenarios × 2 reps × control/research): Research **10/10** counterproof vs Control **9/10** (`research prove`: `proven_improvement` on counterproof reliability, +11.11%); progress/wall/tokens `no_significant_change` at n=10 (research 9/10 `verified_proven`, one frontier-sorting timeout gracefully stopped at 600 s). Fixes: explicit unpaired `ProofEngine` default (`5446ef3`), graceful timeout + proof arms/tokens (`64b3ac7`), unknown paper validation + defensive counterproof skip (`d29c28c`, `fa178f3`). Deterministic old-vs-new proofs: orphan children `[1×5] → [0×5]` (`proven_improvement`, p=0.0043) and false paired significance `p=0.0333 → p=0.4177 no_significant_change`. Details: [2026-12-31-rsi-research-round4-20-runs-report.md](2026-12-31-rsi-research-round4-20-runs-report.md).
+
 ### Remaining / Pending (Cycles 21–40)
 
 - Local full `ctest -j4` remains sensitive to extreme host load from other workspaces: `goals_e2e_3` (async-lane timing, stabilized in `13517f0`), `dev_sessions_2` (`restartKeepsTheWork` checkpoint race under load) and `rsi_e2e` `parallel_competing_pool` flaked once each and passed isolated/repeated; CI runs isolated and green.

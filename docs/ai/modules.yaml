@@ -488,7 +488,7 @@ modules:
     events: [research.*]
     phase: "exists (ADR-0028)"
     adr: [ADR-0027, ADR-0028]
-    notes: "Linked into zabotorch; verified by research_unit, research_e2e, research_evolve_unit, and 20 live OpenCode runs."
+    notes: "Linked into zabotorch; verified by research_unit, research_e2e, research_evolve_unit, and 71 live OpenCode runs (Rounds 1-4)."
 
   - id: zabot-sandbox
     process: helper

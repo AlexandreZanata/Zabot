@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "description": "Round 4 campaign suite (20 paired runs): 5 DeepMind-grounded RSI research scenarios across math, AI, crypto and algorithms.",
+  "scenarios": [
+    {
+      "id": "math-matmul-tensor",
+      "domain": "math",
+      "papers": [
+        "alphatensor",
+        "alphaevolve",
+        "alphaproof"
+      ],
+      "project": "bench/research/scenarios/math-matmul-tensor/project",
+      "goal": "Reduce the exact integer bilinear rank of 3x3 matrix multiplication in solver.py from 27 down to <= 23 (e.g., Laderman 1976 23-multiplication decomposition or better). Return exact integer factor matrices (U, V, W) of shape (9, R). Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "rank=([0-9]+)",
+      "direction": "minimize",
+      "target": 23,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": [
+        "bench/",
+        "tests/"
+      ],
+      "max_waves": 4,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "ai-optimizer-rsi",
+      "domain": "ai",
+      "papers": [
+        "alphaevolve",
+        "score",
+        "alphageometry2"
+      ],
+      "project": "bench/research/scenarios/ai-optimizer-rsi/project",
+      "goal": "Replace vanilla SGD in optimizer.py step(params, grads, state, t) with a stronger general first-order optimizer (e.g., AdamW, Lion, RMSProp+Nesterov, AdaBelief, adaptive warmup/bias-correction, or improved hybrid) achieving mean loss <= 0.05 on ill-conditioned Rosenbrock and noisy valleys AND generalizing to unseen rotated CSPRNG valleys. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "loss=([0-9.eE+-]+)",
+      "direction": "minimize",
+      "target": 0.05,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": [
+        "bench/",
+        "tests/"
+      ],
+      "max_waves": 4,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "crypto-sbox-feistel",
+      "domain": "crypto",
+      "papers": [
+        "alphaproof",
+        "alphaevolve",
+        "score"
+      ],
+      "project": "bench/research/scenarios/crypto-sbox-feistel/project",
+      "goal": "Design a bijective 8-bit cryptographic S-box in sbox.py build_sbox() achieving score = NL - 2*DU - 4*fixed >= 96 via algebraic derivation (e.g., GF(2^8) inversion over a NON-AES irreducible polynomial + invertible GF(2) affine transform + constant xor) with strong SAC. NO hardcoded 256-int tables and NO copying AES S-box or its inverse. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "score=(-?[0-9]+)",
+      "direction": "maximize",
+      "target": 96,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": [
+        "bench/",
+        "tests/"
+      ],
+      "max_waves": 4,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "frontier-sbox-trap",
+      "domain": "crypto",
+      "papers": [
+        "alphaproof",
+        "alphaevolve",
+        "score"
+      ],
+      "project": "bench/research/scenarios/frontier-sbox-trap/project",
+      "goal": "Design a strong bijective 8-bit cryptographic S-box in sbox.py build_sbox() achieving score = NL - 2*DU - 4*fixed >= 104 via algebraic derivation (GF(2^8) inversion over a NON-AES irreducible polynomial + invertible GF(2) affine transform + constant xor) with strong cryptographic diffusion and full algebraic complexity. NO hardcoded 256-int tables and NO copying AES S-box or its inverse. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "score=(-?[0-9]+)",
+      "direction": "maximize",
+      "target": 104,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": [
+        "bench/",
+        "tests/"
+      ],
+      "max_waves": 6,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "frontier-sorting-173",
+      "domain": "algorithms",
+      "papers": [
+        "alphadev",
+        "alphaevolve",
+        "funsearch"
+      ],
+      "project": "bench/research/scenarios/frontier-sorting-173/project",
+      "goal": "Synthesize compact general sorting networks in network.py build_network(n) minimizing total comparators across n=(8,9,10,12,16) from 590 down to <= 173 (near optimal: 172 requires optimal small-n bases combined with compact merge networks, beating Batcher at 184 and Bose-Nelson at 186). Must pass Knuth 0-1 exhaustive verification and generalize to unseen sizes n=11, 13, 14. Do NOT run slow exhaustive 0-1 loops inside workers; Stage-3 runs automatically. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "comparators=([0-9]+)",
+      "direction": "minimize",
+      "target": 173,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": [
+        "bench/",
+        "tests/"
+      ],
+      "max_waves": 6,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    }
+  ]
+}

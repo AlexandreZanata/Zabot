@@ -485,6 +485,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** padded/trimmed duplicate accepted as two tasks before → deduplicated after; live battery verified `3/3`, `fitness=1000`.
 - **Commit:** `fe2339f` (`fix(orchestrator): trim idempotency keys before dedupe`); GitHub Actions run `52994734426` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+## Research Round 4 — cycles 41–44 + 20 live runs — 2026-12-31
+
+- **Focus:** DeepMind-grounded RSI Scientific Research module (`zabotctl research`, ADR-0028) — math, AI, crypto and algorithms scenarios with Stage-3 counterproof and formal `ProofEngine`.
+- **Fixes:** `5446ef3` explicit unpaired `ProofEngine` default (`--paired` opt-in); `64b3ac7` `research_evolve.py` graceful stop + proof arm/tokens validation; `d29c28c` reject unknown paper IDs + defensive counterproof-skip guard; `fa178f3` e2e regression + docs.
+- **Live campaign (20 runs = 5 scenarios × 2 reps × control/research, `opencode-go/deepseek-v4.1-flash` + free pool, `bwrap`+`zabot-sandbox`):** research **10/10** counterproof vs control **9/10** → `research prove` **`proven_improvement`** on counterproof reliability (`+11.11%`); progress/wall/tokens `no_significant_change` at n=10 (research 9/10 `verified_proven`, one frontier-sorting 600 s timeout gracefully stopped, independent 177 vs 173).
+- **Deterministic old-vs-new proofs (`e8dce7f` vs `fa178f3`):** harness timeout orphan children old `[1,1,1,1,1]` vs new `[0,0,0,0,0]` (`proven_improvement`, p=0.0043); independent equal-`n` pairing false positive old p=0.0333 `proven_improvement` vs new p=0.4177 `no_significant_change`.
+- **Report:** [2026-12-31-rsi-research-round4-20-runs-report.md](2026-12-31-rsi-research-round4-20-runs-report.md); suite `bench/research/round4-suite.json`.
+- **Validation:** `ctest -j4` 24/24, `check_docs.py` OK, `.deb` built, `ui/qml/` empty.
+
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.

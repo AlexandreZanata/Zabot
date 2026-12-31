@@ -26,7 +26,8 @@ zabotctl research start
         └─ git archive snapshot -> bwrap --unshare-net + zabot-sandbox (read-only protected paths)
                 │
                 ▼
-         ProofEngine     ── 10,000-iter permutation test, 95% bootstrap CI, Cliff's d, Cohen's d,
+         ProofEngine     ── 10,000-iter unpaired permutation test by default (--paired opt-in),
+                            95% bootstrap CI, Cliff's d, Cohen's d,
                             counterproof falsification gate (zabotctl research prove)
 ```
 
@@ -36,8 +37,8 @@ zabotctl research start
 |---|---|
 | `src/core/research/PaperCatalog.{h,cpp}` | Built-in catalog of 7 verified Google DeepMind papers (`funsearch`, `alphaevolve`, `alphatensor`, `alphadev`, `alphageometry2`, `alphaproof`, `score`), domain filtering, custom JSON loader, PT-BR prompt renderer. |
 | `src/core/research/ProgramArchive.{h,cpp}` | Multi-island population database, MAP-Elites grid `(island, complexityBucket, tacticFamily)`, softmax elite sampling, SKEST cross-island sharing, failure memory (`recordFailure()` for `verify`, `metric`, `counterproof`, `worker_timeout`, `worker_failed`), weak-island reset, atomic `QSaveFile` JSON persistence. |
-| `src/core/research/ProofEngine.{h,cpp}` | Deterministic seeded statistical comparison (`std::mt19937_64`) returning `proven_improvement`, `no_significant_change`, `regression`, or `counterproof_falsified`. |
-| `src/core/research/ResearchLoop.{h,cpp}` | Event-driven epoch/island loop wrapping `OrchestratorEngine` and asynchronous Stage-3 Counterproof (`goals::ProcessTask`), persisting `research-state.json`, `archive.json`, `research-journal.jsonl`, and watching `control/stop`. |
+| `src/core/research/ProofEngine.{h,cpp}` | Deterministic seeded statistical comparison (`std::mt19937_64`): unpaired pooled permutation by default, explicit `paired=true`/`--paired` opt-in, returning `proven_improvement`, `no_significant_change`, `regression`, or `counterproof_falsified`. |
+| `src/core/research/ResearchLoop.{h,cpp}` | Event-driven epoch/island loop wrapping `OrchestratorEngine` and asynchronous Stage-3 Counterproof (`goals::ProcessTask`), skipping redundant counterproof for candidates that do not improve the island's proven best, persisting `research-state.json`, `archive.json`, `research-journal.jsonl`, and watching `control/stop`. |
 | `src/tools/zabotctl/ResearchCommands.{h,cpp}` | CLI subcommands: `papers`, `start`, `status`, `archive`, `stop`, `prove`. |
 
 ## CLI Usage
@@ -87,4 +88,4 @@ zabotctl research prove --baseline 100,98,102 --candidate 40,42,38 --direction m
 | `frontier-sorting-173` | `algorithms` | `comparators` (`590 → ≤ 173`) | 1 comparator from known optimum `172` |
 | `frontier-sbox-trap` | `crypto` | `score` (`-512 → ≥ 104`) | Hidden Stage-3 trap: `opp_fixed == 0`, `min_deg == 7`, strict SAC `[0.47, 0.53]` |
 
-See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs) and [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs; **51 runs total**).
+See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs), [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs) and [`docs/benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md) (Round 4 paired campaign + deterministic efficiency A/B, 20 runs; **71 runs total**).
