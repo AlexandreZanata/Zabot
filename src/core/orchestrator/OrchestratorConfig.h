@@ -30,6 +30,7 @@ struct RsiConfig {
     QString selectionMode = QStringLiteral("best_candidate"); // "best_candidate" | "wave_integrate"
     int pauseS = 0;             // optional pause between waves (0 = immediate, event-driven QTimer)
     int workerMaxToolCalls = 20; // step budget for RSI writing workers (0 = unlimited)
+    int softTimeoutS = 120;     // soft cap for RSI worker turns (0 = use limits.turn_timeout_s as is)
 };
 
 struct OrchestratorConfig {

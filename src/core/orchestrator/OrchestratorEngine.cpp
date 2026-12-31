@@ -1754,10 +1754,15 @@ QString OrchestratorEngine::taskUserPrompt(const TaskRecord &t) const
         }
     }
     if (m_cfg.rsi.enabled && !m_opts.conversation && t.role != QLatin1String("review")) {
+        int softS = m_cfg.rsi.softTimeoutS > 0
+                ? qMin(m_cfg.turnTimeoutS, m_cfg.rsi.softTimeoutS) : m_cfg.turnTimeoutS;
+        if (t.budget.maxMinutes > 0)
+            softS = qMin(softS, t.budget.maxMinutes * 60);
         s += QStringLiteral("\n## Orçamento de medição RSI (obrigatório)\n"
                             "Rode o comando de métrica no máximo 2 vezes e encerre o turno assim que tiver uma solução correta e válida; "
                             "não continue microbenchmarkando nem iterando micro-otimizações depois disso. "
-                            "O Zabot mede e verifica de novo após o seu turno.\n");
+                            "O Zabot mede e verifica de novo após o seu turno. "
+                            "Limite efetivo deste turno: %1 s; entregue uma solução válida antes desse prazo.\n").arg(softS);
     }
     return s;
 }
@@ -1852,8 +1857,10 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     };
 
     const QString profileId = t->assignedProfile;
-    const qint64 timeoutMs64 = (t->budget.maxMinutes > 0 ? qint64(t->budget.maxMinutes) * 60
-                                                         : qint64(m_cfg.turnTimeoutS)) * 1000;
+    qint64 timeoutS = t->budget.maxMinutes > 0 ? qint64(t->budget.maxMinutes) * 60 : qint64(m_cfg.turnTimeoutS);
+    if (m_cfg.rsi.enabled && m_cfg.rsi.softTimeoutS > 0)
+        timeoutS = qMin<qint64>(timeoutS, m_cfg.rsi.softTimeoutS);
+    const qint64 timeoutMs64 = timeoutS * 1000;
     const int timeoutMs = int(qBound<qint64>(1000, timeoutMs64, 2147483647LL));
     int stepBudget = m_cfg.maxToolCalls;
     if (m_cfg.rsi.enabled && !m_opts.conversation && t->role != QLatin1String("review")

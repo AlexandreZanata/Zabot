@@ -325,6 +325,27 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
 
 
+def test_soft_timeout_caps_worker_turn(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "timeout_salvage", max_waves=1)
+        cfg["limits"]["turn_timeout_s"] = 60
+        cfg["rsi"]["soft_timeout_s"] = 2
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "soft-1"])
+        assert_eq(r.returncode, 0, f"soft_timeout rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "soft-1")
+        assert_eq(st["status"], "goal_met", "soft_timeout status")
+        assert_eq(st["best_metric"], 40, "soft_timeout best_metric")
+        task = st["graph"]["tasks"][0]
+        assert task["usage"]["duration_ms"] < 5000, task["usage"]
+        events = load_journal_types(data, "soft-1")
+        assert "orchestration.rsi_timeout_salvaged" in events, events
+
+
 def test_task_budget_is_persisted_from_hub_args(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -520,9 +541,10 @@ def main():
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
         lambda: test_task_budget_is_persisted_from_hub_args(z),
+        lambda: test_soft_timeout_caps_worker_turn(z),
     ):
         fn()
-    print("rsi_e2e: OK (15/15 scenarios)")
+    print("rsi_e2e: OK (16/16 scenarios)")
 
 
 if __name__ == "__main__":
