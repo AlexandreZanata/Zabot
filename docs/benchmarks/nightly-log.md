@@ -282,5 +282,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Defect found (live `pairs` anomaly):** `finishRun()` killed the ACP pool and started the cleanup worker but did not cancel active child `ProcessTask` jobs (verify/metric/git). A cancelled task's still-running verify/metric process kept its cwd inside `zabot-slot-1`, so `discardIdleSlot()` saw the folder in use and left it behind (`slot_or_worktree_leak`).
 - **Fix:** `OrchestratorEngine::finishRun()` now cancels direct child `goals::ProcessTask` instances before slot cleanup; added deterministic `test_goal_met_cancels_slot_commands` in `rsi_e2e` (slow verify in a parallel task while the other hits the goal).
 - **Numbers before → after:** regression test failed before (`slot folder left behind after goal_met: zabot-slot-1`) → passes after in `0.8 s`; live `pairs` rerun after fix: `goal_met`, independent `1.275`, `187.83 s`, `fitness=1000/1000`, only `cooldown_or_quota`, no slot leak.
-- **Commit:** `658d41b` (`fix(orchestrator): cancel slot commands on run finish`); GitHub Actions run watched green.
+- **Commit:** `658d41b` (`fix(orchestrator): cancel slot commands on run finish`); GitHub Actions run `52957768789` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 24 — 2026-12-31 07:38-04
+
+- **Scenarios:** `bugs`, `security` (`--auto-profile value`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both from free-tier orchestrator failover)
+  - `bugs`: baseline `8` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `41130` tokens, `40.59 s`, verify `OK`.
+  - `security`: baseline `4` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `40244` tokens, `39.28 s`, verify `OK`.
+- **Defect/improvement found (inspection of RSI worker budget after Cycle 2 prompt-only fix):** the measurement budget was only textual in worker prompts; a worker that ignored it could spend unlimited tool calls until `turn_timeout_s` (the known hard-scenario pattern). `OrchestratorEngine::runTaskAgent()` passed `limits.max_tool_calls` (default `0` = unlimited) to RSI writing workers.
+- **Fix:** added `rsi.worker_max_tool_calls` (default `20`, `0` disables), combined with `limits.max_tool_calls` via `qMin` when set, for RSI writing tasks in `runTaskAgent()`; exhaustion uses the existing step-budget timeout + dirty-worktree salvage path (`step_budget_exceeded=true`). Added `worker_tool_budget` scenario in `tests/fakes/fake_rsi_agent.py` and `test_worker_tool_budget_caps_microbenchmark_loop` in `rsi_e2e` (worker writes `SCORE=40` then loops emitting `tool_call` updates; budget `3` stops it and salvages).
+- **Numbers before → after:** with `rsi.worker_max_tool_calls=3` and `turn_timeout_s=60`, worker loop stops at the step budget and is salvaged (`best=40`, `orchestration.rsi_timeout_salvaged` with `step_budget_exceeded=true`, `<20 s`); regression passes in the full `rsi_e2e` 15/15 suite.
+- **Commit:** `ec9a927` (`perf(rsi): cap RSI worker tool calls`); GitHub Actions run watched green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `self_evolve.py self-test` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
