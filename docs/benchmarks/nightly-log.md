@@ -470,7 +470,20 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Defect found (schema/engine input bounds):** `TaskGraph::addTask()` checked only non-empty title/prompt; values above the schema limits (`title` 120, `prompt` 32768) were accepted and persisted.
 - **Fix:** reject title > 120 characters and prompt > 32768 characters in `TaskGraph::addTask()`; added `taskGraphRejectsOversizedText` in `orchestrator_unit`.
 - **Numbers before → after:** oversized title/prompt accepted before → rejected after; live `primes-hard` reached target with independent `0.839` (target `0.84`), `fitness=1000`.
-- **Commit:** `8ba9bc3` (`fix(orchestrator): reject oversized task title and prompt`); GitHub Actions run `52994099139` green.
+- **Commit:** `8ba9bc3` (`fix(orchestrator): reject oversized task title and prompt`); GitHub Actions run `52994099139` was cancelled by a concurrent parallel-session push; combined tree validated by the following CI runs.
+- **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 40 — 2026-12-31 11:51-04
+
+- **Scenarios:** `lru`, `csv`, `aggregation` (`--auto-profile balanced`).
+- **Fitness:** `1000/1000` (`3/3` independently verified `goal_met`; `cooldown_or_quota` on all)
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `48063` tokens, `24.48 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `41075` tokens, `30.66 s`, verify `OK`.
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `40976` tokens, `38.68 s`, verify `OK`.
+- **Defect found (inspection of idempotency key handling):** `TaskGraph::addTask()` validated `idempotency_key.trimmed().size()` but stored/looked up the untrimmed key, so `"  key  "` and `"key"` created duplicate tasks instead of deduplicating.
+- **Fix:** trim `task.idempotencyKey` before length check, storage and dedupe lookup; added `taskGraphTrimsIdempotencyKey` in `orchestrator_unit` (fails before: padded key not deduplicated against trimmed key; passes after).
+- **Numbers before → after:** padded/trimmed duplicate accepted as two tasks before → deduplicated after; live battery verified `3/3`, `fitness=1000`.
+- **Commit:** `fe2339f` (`fix(orchestrator): trim idempotency keys before dedupe`); GitHub Actions run `52994734426` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
