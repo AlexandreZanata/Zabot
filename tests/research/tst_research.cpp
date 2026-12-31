@@ -243,6 +243,16 @@ private slots:
         QCOMPARE(pack.failures.first().stage, QStringLiteral("worker_timeout"));
         QVERIFY(pack.failures.first().reason.contains(QStringLiteral("timeout")));
     }
+
+    void alphaDevTacticsAvoidExhaustiveWorkerSearch()
+    {
+        const QList<ResearchPaper> picked = PaperCatalog::selectPapers(
+            PaperCatalog::builtinPapers(), { QStringLiteral("alphadev") }, QStringLiteral("algorithms"));
+        QCOMPARE(picked.size(), 1);
+        const QString joined = picked.first().promptTactics.join(QLatin1Char(' '));
+        QVERIFY(!joined.contains(QStringLiteral("Valide exaustivamente")));
+        QVERIFY(joined.contains(QStringLiteral("Estagio 3")));
+    }
 };
 
 QTEST_MAIN(TstResearch)

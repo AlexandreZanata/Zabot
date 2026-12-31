@@ -115,8 +115,8 @@ QList<ResearchPaper> PaperCatalog::builtinPapers()
             { QStringLiteral("algorithms"), QStringLiteral("math"), QStringLiteral("crypto") },
             { QStringLiteral("minimal_instruction_kernels"), QStringLiteral("exhaustive_boundary_verification"), QStringLiteral("branchless_symmetry") },
             {
-                QStringLiteral("AlphaDev (Nature 2023): elimine comparadores/operacoes redundantes usando redes de ordenacao otimas conhecidas (Bose-Nelson, Green, Batcher odd-even/bitonic, busca local e poda por principio 0-1 de Knuth)."),
-                QStringLiteral("Valide exaustivamente em entradas binarias 0-1 e casos extremos; prefira redes simetricas e generalizaveis."),
+                QStringLiteral("AlphaDev (Nature 2023): combine bases otimas conhecidas para n pequeno (Knuth/Green/Van Voorhis) com recursao odd-even merge ou Bose-Nelson; elimine comparadores redundantes de forma construtiva."),
+                QStringLiteral("Nos workers faca apenas checagens rapidas aleatorias (sem busca exaustiva 0-1 nem forca bruta lenta); a verificacao exaustiva de Knuth roda no Estagio 3 do Zabot."),
             },
         },
         {

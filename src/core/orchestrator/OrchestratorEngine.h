@@ -57,6 +57,8 @@ public:
         QStringList removedVariables;
         QString toolsFolder;                       // programs that come first in the PATH of the agents
         QHash<QString, QString> resumeSessions;    // profile -> ACP session of an earlier run of this conversation
+        std::optional<double> precomputedBaselineMetric; // skip redundant baseline re-measurement when matching targetRev
+        QString precomputedBaselineRev;
     };
 
     // Tools that the owner of the engine adds to the hub. Returns false when it does not know the name.

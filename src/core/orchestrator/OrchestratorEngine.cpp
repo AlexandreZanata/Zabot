@@ -351,6 +351,43 @@ void OrchestratorEngine::prepare()
                     if (m_state.bestRev.isEmpty())
                         m_state.bestRev = m_state.targetRev;
                     if (m_cfg.rsi.enabled && !m_cfg.metricCommand.isEmpty() && !m_state.baselineMetric.has_value()) {
+                        if (m_opts.precomputedBaselineMetric.has_value()
+                            && !m_opts.precomputedBaselineRev.isEmpty()
+                            && m_opts.precomputedBaselineRev == m_state.targetRev) {
+                            const double val = *m_opts.precomputedBaselineMetric;
+                            m_state.baselineMetric = val;
+                            m_state.bestMetric = val;
+                            m_state.bestRev = m_state.targetRev;
+                            RsiRecord rec;
+                            rec.wave = 0;
+                            rec.rev = m_state.bestRev;
+                            rec.metric = val;
+                            rec.bestAfter = val;
+                            rec.outcome = QStringLiteral("baseline");
+                            rec.timestampMs = nowMs();
+                            recordRsiEvent(rec);
+                            event(QStringLiteral("orchestration.rsi_baseline_measured"),
+                                  QStringLiteral("run:%1").arg(m_state.runId),
+                                  QJsonObject{ { "commit", m_state.bestRev }, { "metric", val },
+                                               { "samples", 0 }, { "cached", true } });
+                            persist();
+                            say(QStringLiteral("Baseline em cache em %1: %2 (alvo: %3).")
+                                        .arg(m_state.bestRev.left(12))
+                                        .arg(val, 0, 'g', 10)
+                                        .arg(m_cfg.metricTarget ? QString::number(*m_cfg.metricTarget, 'g', 10) : QStringLiteral("—")));
+                            if (m_cfg.rsi.stopOnGoal && hitsMetricTarget(val)) {
+                                event(QStringLiteral("orchestration.rsi_goal_met"),
+                                      QStringLiteral("run:%1").arg(m_state.runId),
+                                      QJsonObject{ { "wave", 0 }, { "commit", m_state.bestRev }, { "metric", val } });
+                                finishRun(QStringLiteral("goal_met"),
+                                          QStringLiteral("Meta já atingida na baseline (%1 vs alvo %2).")
+                                                  .arg(val, 0, 'g', 10).arg(*m_cfg.metricTarget, 0, 'g', 10),
+                                          ExitCompleted);
+                                return;
+                            }
+                            startOrchestratorTurn(initialOrchestratorPrompt());
+                            return;
+                        }
                         m_rsiBaselineRunning = true;
                         say(QStringLiteral("Medindo baseline em %1 (%2 amostra(s))...")
                                     .arg(m_state.targetRev.left(12)).arg(m_cfg.rsi.samples));

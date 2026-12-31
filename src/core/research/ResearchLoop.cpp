@@ -490,6 +490,16 @@ void ResearchLoop::startNextEpoch()
     eCfg.rsi.maxWaves = m_cfg.wavesPerEpoch;
     // Hand off to Stage-3 counterproof as soon as a wave reaches the target metric.
     eCfg.rsi.stopOnGoal = m_cfg.base.rsi.stopOnGoal;
+    // Adaptive soft-timeout backoff: if prior epochs recorded worker timeouts, grant extra headroom up to turnTimeoutS.
+    bool sawWorkerTimeout = false;
+    for (const FailureLesson &fl : m_archive.failures()) {
+        if (fl.stage == QLatin1String("worker_timeout")) {
+            sawWorkerTimeout = true;
+            break;
+        }
+    }
+    if (sawWorkerTimeout && eCfg.rsi.softTimeoutS > 0)
+        eCfg.rsi.softTimeoutS = qMin(eCfg.turnTimeoutS, qMax(eCfg.rsi.softTimeoutS, 180));
     applyCooldownFilter(eCfg);
 
     const QString epochId = QStringLiteral("epoch-%1").arg(epoch);
@@ -500,6 +510,14 @@ void ResearchLoop::startNextEpoch()
     eOpts.slotsFolder = m_runDir + QStringLiteral("/workspaces");
     eOpts.refPrefix = QStringLiteral("refs/zabot/research/%1/e%2").arg(m_state.runId).arg(epoch);
     eOpts.goalOverride = m_cfg.base.goal;
+    const IslandStats islStats = m_archive.islandStats(island);
+    if (islStats.bestMetric && !islStats.bestRev.isEmpty() && islStats.bestRev == baseRev) {
+        eOpts.precomputedBaselineMetric = islStats.bestMetric;
+        eOpts.precomputedBaselineRev = baseRev;
+    } else if (m_state.baselineMetric && baseRev == m_state.baseRev) {
+        eOpts.precomputedBaselineMetric = m_state.baselineMetric;
+        eOpts.precomputedBaselineRev = baseRev;
+    }
 
     m_epochInFlight = true;
     m_epochStartedMs = nowMs();
@@ -835,11 +853,17 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
             bool globalImproved = false;
             if (pr.ok()) {
                 ++m_state.counterproofPassedCount;
+                const std::optional<double> prevBest = m_state.bestProvenMetric;
                 globalImproved = m_archive.recordCandidate(finalCand);
                 if (globalImproved || (!m_state.bestProvenMetric && finalCand.metric)) {
                     m_state.bestProvenMetric = m_archive.globalBestMetric();
                     m_state.bestProvenRev = m_archive.globalBestRev();
                     util::git(m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, m_state.bestProvenRev });
+                    if (globalImproved && prevBest && m_state.bestProvenMetric) {
+                        say(QStringLiteral("  [progresso RSI] melhor comprovada avancou: %1 -> %2")
+                                .arg(*prevBest, 0, 'g', 10)
+                                .arg(*m_state.bestProvenMetric, 0, 'g', 10));
+                    }
                 }
                 appendEvent(QStringLiteral("research.counterproof_passed"), QJsonObject{
                     { QStringLiteral("epoch"), epoch },

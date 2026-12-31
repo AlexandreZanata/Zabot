@@ -79,4 +79,12 @@ zabotctl research prove --baseline 100,98,102 --candidate 40,42,38 --direction m
 | `crypto-sbox-feistel` | `crypto` | `alphaproof,alphaevolve,score` | `score` (`-512 → ≥ 96`) | Full 256×256 LAT/DDT, SAC, anti-AES/inv-AES, AST anti-256-int table |
 | `algo-sorting-network` | `algorithms` | `alphadev,alphaevolve,funsearch` | `comparators` (`590 → ≤ 180`) | Exhaustive Knuth 0-1 (`n=8,9,10,12`), 5,000 CSPRNG tests (`n=16`), unseen `n=11,13,14` |
 
-See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) for the live 20-run evaluation and formal proof/counterproof findings.
+### Frontier Multi-Epoch Suite (`bench/research/frontier-suite.json`)
+
+| Scenario | Domain | Metric (Baseline → Target) | Purpose |
+|---|---|---|---|
+| `frontier-capset-150` | `math` | `score` (`112 → ≥ 150`) | Beyond 1-wave `136–143` zone (ceiling `177`) |
+| `frontier-sorting-173` | `algorithms` | `comparators` (`590 → ≤ 173`) | 1 comparator from known optimum `172` |
+| `frontier-sbox-trap` | `crypto` | `score` (`-512 → ≥ 104`) | Hidden Stage-3 trap: `opp_fixed == 0`, `min_deg == 7`, strict SAC `[0.47, 0.53]` |
+
+See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs) and [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs; **51 runs total**).

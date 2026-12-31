@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "description": "Frontier multi-epoch RSI suite (ADR-0028 v4) designed to require iterative refinement across waves/epochs and Stage-3 counterproof feedback.",
+  "scenarios": [
+    {
+      "id": "frontier-capset-150",
+      "domain": "math",
+      "papers": ["funsearch", "alphaevolve", "alphageometry2"],
+      "project": "bench/research/scenarios/frontier-capset-150/project",
+      "goal": "Evolve the priority(el, n) scoring function in solver.py (FunSearch style, no hardcoded vector tables) so the greedy cap-set builder in F_3^n achieves score = cap4 + cap5 + cap6 >= 150 (ceiling 177; trivial 2^n baseline is 112) while remaining permutation/sign symmetric. Iterate beyond simple weight-count heuristics using structural polynomials/interactions of coordinate counts. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "score=([0-9]+)",
+      "direction": "maximize",
+      "target": 150,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": ["bench/", "tests/"],
+      "max_waves": 6,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "frontier-sorting-173",
+      "domain": "algorithms",
+      "papers": ["alphadev", "alphaevolve", "funsearch"],
+      "project": "bench/research/scenarios/frontier-sorting-173/project",
+      "goal": "Synthesize compact general sorting networks in network.py build_network(n) minimizing total comparators across n=(8,9,10,12,16) from 590 down to <= 173 (near optimal: 172 requires optimal small-n bases combined with compact merge networks, beating Batcher at 184 and Bose-Nelson at 186). Must pass Knuth 0-1 exhaustive verification and generalize to unseen sizes n=11, 13, 14. Do NOT run slow exhaustive 0-1 loops inside workers; Stage-3 runs automatically. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "comparators=([0-9]+)",
+      "direction": "minimize",
+      "target": 173,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": ["bench/", "tests/"],
+      "max_waves": 6,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    },
+    {
+      "id": "frontier-sbox-trap",
+      "domain": "crypto",
+      "papers": ["alphaproof", "alphaevolve", "score"],
+      "project": "bench/research/scenarios/frontier-sbox-trap/project",
+      "goal": "Design a strong bijective 8-bit cryptographic S-box in sbox.py build_sbox() achieving score = NL - 2*DU - 4*fixed >= 104 via algebraic derivation (GF(2^8) inversion over a NON-AES irreducible polynomial + invertible GF(2) affine transform + constant xor) with strong cryptographic diffusion and full algebraic complexity. NO hardcoded 256-int tables and NO copying AES S-box or its inverse. Never modify bench/ or tests/.",
+      "metric_cmd": "python3 bench/evaluate.py",
+      "metric_pattern": "score=(-?[0-9]+)",
+      "direction": "maximize",
+      "target": 104,
+      "verify_cmd": "python3 -m unittest discover -s tests -q",
+      "counterproof_cmd": "python3 bench/counterproof.py",
+      "protected": ["bench/", "tests/"],
+      "max_waves": 6,
+      "max_concurrent": 2,
+      "islands": 3,
+      "waves_per_epoch": 2,
+      "turn_timeout_s": 180
+    }
+  ]
+}
