@@ -331,3 +331,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** deterministic unit fails before on huge/negative budget → passes after; live `compression-random` verified (`5.6002` independent vs `4.0`, `fitness=1000`).
 - **Commit:** `601c398` (`fix(orchestrator): clamp task budget and turn timeouts`); GitHub Actions run `52963790192` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 28 — 2026-12-31 08:22-04
+
+- **Scenarios:** `routes-hard` (`--auto-profile value`).
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`; `cooldown_or_quota`)
+  - `routes-hard`: baseline `434258` → best `43770` (independent `43770.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `264581` tokens, `423.65 s`, verify `OK`.
+- **Defect found (inspection of `ProcessTask::cancel` after the Cycle 23 cleanup fix):** cancelling a `ProcessTask` while its `QProcess` was still in `Starting` found no PID (`m_pid == 0`), so no `SIGTERM` was delivered and the process was only killed by the 5 s kill timer; cleanup paths could stall or race. `ProcessTask` now honors a pending cancel in the `started` handler (sends `SIGTERM` to the process group immediately and arms the kill timer).
+- **Fix/test:** updated `ProcessTask` started handler; added `processTaskCancelWhileStartingKillsImmediately` in `orchestrator_unit` (`sleep 30` cancelled immediately after start must finish cancelled within 2 s).
+- **Numbers before → after:** unit test fails before (cancel takes 5 s > 2 s timeout) → passes after in `3 ms`; live `routes-hard` verified (`43770.0`, `fitness=1000`).
+- **Commit:** `854f30d` (`fix(goals): honor cancel while process is starting`); GitHub Actions run `52965905528` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
