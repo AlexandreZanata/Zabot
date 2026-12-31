@@ -298,6 +298,12 @@ bool ResearchLoop::start(QString *error)
         }
         catalog.append(extra);
     }
+    const QStringList unknownPapers = PaperCatalog::unknownPaperIds(catalog, m_cfg.paperIds);
+    if (!unknownPapers.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Papers desconhecidos: %1").arg(unknownPapers.join(QStringLiteral(", ")));
+        return false;
+    }
     m_papers = PaperCatalog::selectPapers(catalog, m_cfg.paperIds, m_cfg.domain);
     if (m_papers.isEmpty()) {
         if (error)
@@ -689,10 +695,15 @@ void ResearchLoop::onEpochFinished(int epoch, int island, const QString &tacticL
         c.verified = isKept;
 
         if (isKept && rec.metric && rec.rev != epochBaseRev && !rec.rev.isEmpty()) {
-            if (!hasBestCand || !bestCand.metric || m_archive.isBetter(*rec.metric, *bestCand.metric)) {
+            // A candidate that does not beat the island's proven best cannot improve the archive; skip Stage-3 cost.
+            const bool improvesIsland = !beforeIsl.bestMetric || m_archive.isBetter(*rec.metric, *beforeIsl.bestMetric);
+            if (improvesIsland
+                && (!hasBestCand || !bestCand.metric || m_archive.isBetter(*rec.metric, *bestCand.metric))) {
                 bestCand = c;
                 hasBestCand = true;
             }
+            if (!improvesIsland)
+                continue;
             if (m_cfg.counterproofCommand.trimmed().isEmpty()) {
                 c.counterproofPassed = true;
                 c.counterproofReason = QStringLiteral("sem contraprova configurada");

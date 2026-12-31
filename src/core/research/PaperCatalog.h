@@ -34,10 +34,12 @@ public:
     static QList<ResearchPaper> filterByDomain(const QList<ResearchPaper> &papers, const QString &domain);
 
     // Selects papers by explicit IDs (if non-empty) or falls back to domain filtering.
-    // Unknown IDs are ignored unless all requested IDs are missing (returns empty).
     static QList<ResearchPaper> selectPapers(const QList<ResearchPaper> &catalog,
                                              const QStringList &ids,
                                              const QString &domain);
+    // Returns requested IDs absent from `catalog` (normalized, unique, order preserved).
+    static QStringList unknownPaperIds(const QList<ResearchPaper> &catalog,
+                                       const QStringList &ids);
 
     // Loads additional custom paper records from a JSON file (array or {"papers": [...]}).
     static QList<ResearchPaper> loadCustomPapers(const QString &jsonPath, QString *error = nullptr);

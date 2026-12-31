@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 
 namespace zabot::research {
 
@@ -186,6 +187,21 @@ QList<ResearchPaper> PaperCatalog::filterByDomain(const QList<ResearchPaper> &pa
             out.append(p);
     }
     return out.isEmpty() ? papers : out;
+}
+
+QStringList PaperCatalog::unknownPaperIds(const QList<ResearchPaper> &catalog,
+                                          const QStringList &ids)
+{
+    QSet<QString> known;
+    for (const ResearchPaper &p : catalog)
+        known.insert(p.id.trimmed().toLower());
+    QStringList unknown;
+    for (const QString &raw : ids) {
+        const QString id = raw.trimmed().toLower();
+        if (!id.isEmpty() && !known.contains(id) && !unknown.contains(id))
+            unknown.append(id);
+    }
+    return unknown;
 }
 
 QList<ResearchPaper> PaperCatalog::selectPapers(const QList<ResearchPaper> &catalog,
