@@ -301,6 +301,10 @@ private slots:
         QVERIFY(!store.writeBoard(st, QStringLiteral("plan"), QStringLiteral("bad"), QStringLiteral("other"), 0, &v, &err));
         QVERIFY(store.writeBoard(st, QStringLiteral("plan"), QStringLiteral("v2"), QStringLiteral("other"), 1, &v, &err));
         QCOMPARE(v, 2);
+        QVERIFY(!store.writeBoard(st, QStringLiteral("plan"), QString(4097, QLatin1Char('x')),
+                                   QStringLiteral("other"), 2, &v, &err));
+        QCOMPARE(st.board.value(QStringLiteral("plan")).version, 2);
+        QCOMPARE(st.board.value(QStringLiteral("plan")).text, QStringLiteral("v2"));
 
         const auto art = store.putArtifact(st, QByteArray("hello world"), QStringLiteral("nota"), QStringLiteral("t1"));
         QByteArray out;

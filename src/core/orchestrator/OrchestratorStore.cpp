@@ -362,6 +362,10 @@ bool OrchestratorStore::writeBoard(OrchestratorState &state, const QString &key,
         if (error) *error = QStringLiteral("Chave do quadro inválida.");
         return false;
     }
+    if (text.size() > 4096) {
+        if (error) *error = QStringLiteral("Texto do quadro excede 4096 caracteres.");
+        return false;
+    }
     const bool exists = state.board.contains(k);
     const int current = exists ? state.board.value(k).version : 0;
     if (expectedVersion && *expectedVersion != current) {
@@ -372,7 +376,7 @@ bool OrchestratorStore::writeBoard(OrchestratorState &state, const QString &key,
     }
     BoardEntry e;
     e.key = k;
-    e.text = text.left(4096);
+    e.text = text;
     e.version = current + 1;
     e.author = author;
     e.updatedAtMs = nowMs();
