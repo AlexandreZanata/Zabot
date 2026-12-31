@@ -224,3 +224,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** added `algorithm`, `heavy`, `repair` to the schema enum and extended `test_task_wait_timeout_contract` to assert all standard task roles (failed before, passes after).
 - **Commit:** `bd71622` (`docs(hub): allow algorithm heavy and repair task roles in schema`); GitHub Actions run `52913179086` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 20 — 2026-12-31 02:27-04
+
+- **Scenarios:** `lru`, `csv`, `aggregation` (`--auto-profile balanced`)
+- **Fitness:** `1000/1000` (`3/3` independently verified `goal_met`, `0` anomalies)
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `30.77 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `38.40 s`, verify `OK`.
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `23.38 s`, verify `OK`.
+- **Defect found (schema/runtime drift inspection):** `task_create` schema advertises `budget` (`max_tokens`, `max_cost_micros`, `max_minutes`), but `OrchestratorEngine::toolTaskCreate()` never copied `args["budget"]` into `TaskRecord::budget`; `max_minutes` therefore never shortened the task turn timeout and budget was lost from `run.json`.
+- **Fix:** parse `TaskBudget::fromJson(args.value("budget").toObject())` in `toolTaskCreate()`; added deterministic `task_budget` regression in `rsi_e2e` asserting the persisted task budget (`max_tokens=1234`, `max_cost_micros=5000`, `max_minutes=1`; failed before, passes after).
+- **Commit:** `5be817f` (`fix(orchestrator): persist task budget from hub task_create args`); GitHub Actions run `52915588994` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
