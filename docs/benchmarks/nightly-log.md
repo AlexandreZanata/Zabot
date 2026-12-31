@@ -260,3 +260,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** runtime schema assertions failed on old code (`timeout_s.maximum=60`, missing `budget`, missing roles) → pass; live `lru` re-run after fix `goal_met`, verified `0.0`, `25.92 s`, `anomalies=['cooldown_or_quota']`, `fitness=1000`.
 - **Commit:** `72af66f` (`fix(hub): align runtime tool schemas with engine contracts`); GitHub Actions run `52953450824` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 22 — 2026-12-31 07:07-04
+
+- **Scenarios:** `aggregation`, `csv` (`--auto-profile value`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both from free-tier orchestrator failover)
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `42529` tokens, `34.27 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `41527` tokens, `35.02 s`, verify `OK`.
+- **Defect found (contract inspection):** `docs/protocol/schemas/hub-tools.schema.json` `x-outputs.task_result` advertised `diff_ref`, but `toolTaskResult()` never emits it (it returns `diff` plus `merged_commit`, `wave`, `metric`, `metric_outcome`, `error`); consumers relying on the schema would look for a missing field.
+- **Fix:** replaced `diff_ref` with the actual `task_result` output fields in the schema; extended `test_task_wait_timeout_contract` to assert `diff` is present and `diff_ref` is gone.
+- **Numbers before → after:** deterministic schema assertion failed before (missing `diff`, stale `diff_ref`) → passes after; live battery `aggregation,csv` verified `2/2` (`fitness=1000`).
+- **Commit:** `40747b5` (`docs(hub): align task_result outputs with runtime`); GitHub Actions run `52953894208` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
