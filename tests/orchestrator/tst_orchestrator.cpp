@@ -124,6 +124,21 @@ private slots:
         QVERIFY(res.cancelled);
     }
 
+    void taskGraphRejectsOversizedText()
+    {
+        orchestrator::TaskGraph g;
+        orchestrator::TaskRecord longTitle;
+        longTitle.title = QString(121, QLatin1Char('t'));
+        longTitle.prompt = QStringLiteral("x");
+        longTitle.idempotencyKey = QStringLiteral("key-longtitle");
+        QVERIFY(!g.addTask(longTitle).ok);
+        orchestrator::TaskRecord longPrompt;
+        longPrompt.title = QStringLiteral("ok");
+        longPrompt.prompt = QString(32769, QLatin1Char('p'));
+        longPrompt.idempotencyKey = QStringLiteral("key-longprompt");
+        QVERIFY(!g.addTask(longPrompt).ok);
+    }
+
     void taskGraphClampsPriority()
     {
         orchestrator::TaskGraph g;
