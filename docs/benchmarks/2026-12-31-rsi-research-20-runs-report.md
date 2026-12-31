@@ -34,7 +34,7 @@ adr: [ADR-0028]
 | 5 | Worker timeouts invisible to next epoch | When `rsiHistory` held only `baseline` (as in `res1-05` epoch 1: both workers timed out at `557k` tok), no failure lesson reached epoch 2. | **Fixed** (`ProgramArchive::recordFailure()` + `ResearchLoop.cpp` records `worker_timeout`/`worker_failed`, regression test `recordFailureSurfacesWorkerTimeoutLesson`). |
 | 6 | Prompt bloat across epochs | `writeEpochInstructions()` rendered all 7 papers in every epoch instead of the active epoch's primary paper. | **Fixed** (`ResearchLoop.cpp`: render `{ primary }` + concise time-box rule; `bench/research/suite.json`: `waves_per_epoch: 2`). |
 | 7 | Harness `quota_event` false check & `--protected` format | `research_evolve.py` passed repeated `--protected` flags and substring-matched `"quota"` on stdout tail. | **Fixed** (`tools/research_evolve.py`: comma-separated `--protected`, inspect `journal.jsonl` for `"reason":"quota"`). |
-| 8 | `__pycache__/*.pyc` binary rejection (`resv2-03`) | Both wave-1 tasks in `resv2-03-ai-optimizer-rsi` were discarded with `arquivo binário rejeitado (__pycache__/optimizer.cpython-312.pyc)`. | **Open (follow-up PR)** — avoid touching `OrchestratorEngine.cpp` concurrently with parallel branches; ignore `__pycache__/*.pyc` / enforce `PYTHONDONTWRITEBYTECODE=1` in candidate commit staging. |
+| 8 | `__pycache__/*.pyc` binary rejection (`resv2-03`) | Both wave-1 tasks in `resv2-03-ai-optimizer-rsi` were discarded with `arquivo binário rejeitado (__pycache__/optimizer.cpython-312.pyc)`. | **Fixed in Round 2 (v3)** (`OrchestratorEngine::hasBinaryChanges()` skips `__pycache__/`, `.pyc`, `.pyo`, `.pytest_cache/`; `addSessionEnvironment()` sets `PYTHONDONTWRITEBYTECODE=1`; regression guard in `tests/fakes/fake_research_agent.py` verified by `research_e2e`). |
 | 9 | Per-epoch warm-pool reset & intra-epoch quota wait | Starting a fresh `OrchestratorEngine` per epoch caps warm rate (`44.4%` on `res2-15` `steps` vs `60–80%` single-engine); `res2-13` hung on `opencode-free` after `t2` hit `Free usage limit reached`. | **Open (F2)** — share a persistent `AgentPool` and live cooldown map across `ResearchLoop` epochs. |
 
 ## Full 20-Run Raw Results Table
@@ -105,3 +105,61 @@ Pool: `opencode-go/deepseek-v4.1-flash`, `opencode/deepseek-v4.1-flash-free` (`b
 - **`ai-optimizer-rsi`**: General first-order optimizer reducing ill-conditioned noisy Rosenbrock loss from `0.607603` to **`6.1e-05`** (`unseen_mean_loss=0.000048` on CSPRNG-rotated valleys in Control; `0.00153` / `0.000216` in Research v1).
 - **`crypto-sbox-feistel`**: Algebraic non-AES GF(2⁸) bijective 8-bit S-box achieving **`score=104`** (`NL=112, DU=4, fixed=0, SAC mean=0.5029`).
 - **`algo-sorting-network`**: General sorting network reducing comparators from `590` to **`172`** (Control) / **`180`** (Research v1/v2), beating Batcher odd-even mergesort (`184`) and Bose-Nelson (`186`), passing exhaustive Knuth 0-1 checks and unseen sizes `n=11,13,14`.
+
+## Validation Round 2 — Research v3 Efficiency Runs (15 New Runs, Post-`__pycache__` Fix & Rebase onto `b716d0e`)
+
+Changes tested in Round 2 (after rebasing `feat/rsi-research-module` onto `origin/main` `b716d0e`, bringing in `rsi.worker_max_tool_calls=20` and `rsi.soft_timeout_s=120`):
+1. **Fixed `__pycache__/*.pyc` binary rejection** in `OrchestratorEngine::hasBinaryChanges()` and set `PYTHONDONTWRITEBYTECODE=1` in `addSessionEnvironment()` (guarded in `research_e2e` with a binary `.pyc` artifact).
+2. **Trimmed `ResearchLoop::writeEpochInstructions()`**: compact tactic bullets for the primary paper only, explicit instruction NOT to run `bench/counterproof.py` inside workers (Zabot runs Stage-3 automatically), and concise algorithmic directness rule.
+
+### Battery A1 — Paired Control (`ctrl3`, mixed pool `opencode-go + opencode-free`, `--auto-profile value`)
+
+| # | Run | Scenario | Baseline | Target | Ind. Metric | Progress | CP | Proven | Tokens | Wall (s) | Anomalies |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 21 | `ctrl3-01-math-matmul-tensor` | `math-matmul-tensor` | `27.0` | `23` | `23.0` | `1.0` | OK | YES | `167,481` | `144.02` | `quota_event` |
+| 22 | `ctrl3-02-math-capset-funsearch` | `math-capset-funsearch` | `112.0` | `136` | `142.0` | `1.2` | OK | YES | `67,432` | `103.25` | `quota_event` |
+| 23 | `ctrl3-03-ai-optimizer-rsi` | `ai-optimizer-rsi` | `0.607603` | `0.05` | `0.00134` | `1.0873` | OK | YES | `155,622` | `190.25` | `quota_event` |
+| 24 | `ctrl3-04-crypto-sbox-feistel` | `crypto-sbox-feistel` | `-512.0` | `96` | `104.0` | `1.0132` | OK | YES | `53,563` | `81.76` | `quota_event` |
+| 25 | `ctrl3-05-algo-sorting-network` | `algo-sorting-network` | `590.0` | `180` | `177.0` | `1.0073` | OK | YES | `241,063` | `177.34` | `quota_event` |
+
+### Battery A2 — Paired Research v3 (`resv3`, identical mixed pool, `--auto-profile value`)
+
+| # | Run | Scenario | Baseline | Target | Ind. Metric | Progress | CP | Proven | Tokens | Wall (s) | Anomalies |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 26 | `resv3-01-math-matmul-tensor` | `math-matmul-tensor` | `27.0` | `23` | `23.0` | `1.0` | OK | YES | `126,673` | `306.33` | `quota_event` |
+| 27 | `resv3-02-math-capset-funsearch` | `math-capset-funsearch` | `112.0` | `136` | `138.0` | `1.0833` | OK | YES | **`72,652`** | **`111.90`** | `quota_event` |
+| 28 | `resv3-03-ai-optimizer-rsi` | `ai-optimizer-rsi` | `0.607603` | `0.05` | `0.026075` | `1.0429` | OK | **YES** | **`112,648`** | **`131.12`** | `quota_event` |
+| 29 | `resv3-04-crypto-sbox-feistel` | `crypto-sbox-feistel` | `-512.0` | `96` | `104.0` | `1.0132` | OK | YES | **`41,770`** | **`76.23`** | `quota_event` |
+| 30 | `resv3-05-algo-sorting-network` | `algo-sorting-network` | `590.0` | `180` | `590.0` | `0.0` | OK | NO | `179,323` | `420.14` | 2× `worker_timeout`, `scenario_timeout`, `quota_event` |
+
+### Battery B — Clean Research v3 (`resv3go`, `opencode-go/deepseek-v4.1-flash` only, `--auto-profile value`)
+
+| # | Run | Scenario | Baseline | Target | Ind. Metric | Progress | CP | Proven | Tokens | Wall (s) | Anomalies |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 31 | `resv3go-01-math-matmul-tensor` | `math-matmul-tensor` | `27.0` | `23` | `23.0` | `1.0` | OK | YES | **`69,208`** | **`75.58`** | none |
+| 32 | `resv3go-02-math-capset-funsearch` | `math-capset-funsearch` | `112.0` | `136` | **`143.0`** | **`1.2`** | OK | YES | **`76,795`** | **`117.02`** | none |
+| 33 | `resv3go-03-ai-optimizer-rsi` | `ai-optimizer-rsi` | `0.607603` | `0.05` | `0.000699` | `1.0884` | OK | YES | **`60,372`** | **`95.62`** | none |
+| 34 | `resv3go-04-crypto-sbox-feistel` | `crypto-sbox-feistel` | `-512.0` | `96` | `104.0` | `1.0132` | OK | YES | `91,428` | **`79.47`** | none |
+| 35 | `resv3go-05-algo-sorting-network` | `algo-sorting-network` | `590.0` | `180` | `590.0` | `0.0` | OK | NO | `218,017` | `420.22` | 2× `worker_timeout`, `scenario_timeout` |
+
+### Totals & Formal Round-2 `ProofEngine` Verdicts
+
+Totals across all 5 scenarios:
+- **Tokens:** `ctrl3` **`685,161`** vs `resv3` **`533,066`** (**`-22.20%`**) vs `resv3go` **`515,820`** (**`-24.72%`**) — and vs `resv2` **`980,145`** (**`-45.6%`** / **`-47.4%`**).
+- **Wall (s):** `ctrl3` **`696.62`** vs `resv3` **`1,045.72`** vs `resv3go` **`787.91`** (vs `resv2` `1,080.59`). On the 4 completed scenarios (`01–04`), `resv3go` totaled **`367.69 s`** and **`297,803 tok`** vs `ctrl3`'s `519.28 s` / `444,098 tok` (**`-29.2%` faster, `-32.9%` fewer tokens, 0 anomalies**).
+- **Proven rate:** `ctrl3` `5/5`, `resv3` `4/5`, `resv3go` `4/5`. Notably, `resv3go-02` hit a **new suite record `capset=143`** (`prog=1.2`), and the `__pycache__` fix completely resolved `ai-optimizer-rsi` (`resv2-03` timeout/486k tok → `resv3-03` `131.12 s`/112k tok and `resv3go-03` `95.62 s`/60k tok).
+
+| Comparison | Direction | Baseline Mean | Candidate Mean | Rel. Δ% | `p`-value | Cliff's `d` | 95% CI | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| **Tokens: `ctrl3` → `resv3`** | minimize | `137,032.2` | `106,613.2` | **`+22.20%`** | **`0.0309`** | `+0.20` | `[7,821.4, 50,047.2]` | **`proven_improvement`** |
+| Tokens: `ctrl3` → `resv3go` | minimize | `137,032.2` | `103,164.0` | `+24.72%` | `0.1513` | `+0.12` | `[-14,282, 82,018.4]` | `no_significant_change` |
+| Tokens: `resv2` → `resv3` | minimize | `196,029.0` | `106,613.2` | `+45.61%` | `0.0989` | `+0.28` | `[-843.2, 233,632]` | `no_significant_change` |
+| Tokens: `resv2` → `resv3go` | minimize | `196,029.0` | `103,164.0` | `+47.37%` | `0.1229` | `+0.52` | `[82.4, 260,401.8]` | `no_significant_change` |
+| Wall (s): `resv2` → `resv3` | minimize | `216.12` | `209.14` | `+3.23%` | `0.4763` | `+0.04` | `[-156.65, 170.60]` | `no_significant_change` |
+| Wall (s): `resv2` → `resv3go` | minimize | `216.12` | `157.58` | `+27.09%` | `0.2856` | `+0.44` | `[-94.57, 207.20]` | `no_significant_change` |
+| Wall (s): `ctrl3` → `resv3` | minimize | `139.32` | `209.14` | `-50.11%` | `0.8444` | `-0.12` | `[-177.04, 24.13]` | `no_significant_change` |
+| Wall (s): `ctrl3` → `resv3go` | minimize | `139.32` | `157.58` | `-13.10%` | `0.5903` | `+0.36` | `[-134.79, 65.74]` | `no_significant_change` |
+| Progress: `ctrl3` → `resv3` | maximize | `1.0616` | `0.8279` | `-22.01%` | `1.0000` | `-0.28` | `[-0.6277, -0.0089]` | `regression` |
+| Progress: `ctrl3` → `resv3go` | maximize | `1.0616` | `0.8603` | `-18.96%` | `0.7493` | `-0.08` | `[-0.6044, 0.0007]` | `no_significant_change` |
+
+*Key finding for next cycle:* `algo-sorting-network` timed out in both `resv3-05` and `resv3go-05` (2× `worker_timeout` in epoch 1 under `rsi.soft_timeout_s=120` brought in by `cb76b13`), which alone caused the `4/5` proven rate. Allowing a higher per-domain `soft_timeout_s` or pre-seeding a Batcher/Bose-Nelson baseline in the prompt is the clear next improvement alongside F2's persistent cross-epoch `AgentPool`.

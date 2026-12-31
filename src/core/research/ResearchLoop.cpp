@@ -395,29 +395,31 @@ QString ResearchLoop::writeEpochInstructions(int epoch, int island, const QStrin
     const InspirationPack pack = m_archive.sampleInspirations(
         island, 3, 4, quint64(epoch) * 1315423911ULL + quint64(island));
 
-    QString md = PaperCatalog::renderPromptSection({ primary }, m_cfg.domain);
-    if (m_papers.size() > 1) {
-        md += QStringLiteral("\n- Outros papers disponiveis nesta campanha: `%1`\n")
-                  .arg(m_state.activePaperIds.join(QStringLiteral("`, `")));
+    // Keep epoch instructions compact to avoid token/latency bloat (ADR-0028 v3).
+    QString md = QStringLiteral("## Pesquisa RSI — epoca %1 · ilha %2/%3 · `%4` (`%5`)\n")
+                     .arg(epoch)
+                     .arg(island + 1)
+                     .arg(m_cfg.numIslands)
+                     .arg(primary.id, tacticLabel);
+    for (int i = 0; i < primary.promptTactics.size() && i < 2; ++i)
+        md += QStringLiteral("- %1\n").arg(primary.promptTactics.at(i));
+    if (m_state.baselineMetric || m_state.bestProvenMetric || m_cfg.base.metricTarget) {
+        md += QStringLiteral("- Metrica:");
+        if (m_state.baselineMetric)
+            md += QStringLiteral(" baseline `%1`").arg(*m_state.baselineMetric, 0, 'g', 10);
+        if (m_state.bestProvenMetric)
+            md += QStringLiteral(" · melhor comprovada `%1` (`%2`)")
+                      .arg(*m_state.bestProvenMetric, 0, 'g', 10)
+                      .arg(m_state.bestProvenRev.left(12));
+        if (m_cfg.base.metricTarget) {
+            md += QStringLiteral(" · alvo `%1` (%2)")
+                      .arg(*m_cfg.base.metricTarget, 0, 'g', 10)
+                      .arg(m_cfg.base.metricDirection == goals::Direction::Maximize ? QStringLiteral("maximize") : QStringLiteral("minimize"));
+        }
+        md += QLatin1Char('\n');
     }
-    md += QStringLiteral("- Regra de orcamento temporal: proiba loops lentos de forca bruta ou microbenchmark dentro dos workers; "
-                         "implemente a hipotese concisa e encerre assim que passar nos testes locais.\n");
-    md += QStringLiteral("\n## Contexto evolutivo desta epoca\n");
-    md += QStringLiteral("- Epoca: **%1** · Ilha ativa: **%2 / %3** · Tatica prioritaria: **`%4`** (`%5`)\n")
-              .arg(epoch)
-              .arg(island + 1)
-              .arg(m_cfg.numIslands)
-              .arg(primary.id, tacticLabel);
-    if (m_state.baselineMetric)
-        md += QStringLiteral("- Baseline: `%1`\n").arg(*m_state.baselineMetric, 0, 'g', 10);
-    if (m_state.bestProvenMetric)
-        md += QStringLiteral("- Melhor COMPROVADA (passou na contraprova): `%1` (`%2`)\n")
-                  .arg(*m_state.bestProvenMetric, 0, 'g', 10)
-                  .arg(m_state.bestProvenRev.left(12));
-    if (m_cfg.base.metricTarget)
-        md += QStringLiteral("- Alvo: `%1` (%2)\n")
-                  .arg(*m_cfg.base.metricTarget, 0, 'g', 10)
-                  .arg(m_cfg.base.metricDirection == goals::Direction::Maximize ? QStringLiteral("maximize") : QStringLiteral("minimize"));
+    md += QStringLiteral("- Eficiencia: instrua cada worker a implementar uma solucao algoritmica direta (sem tabelas hardcoded nem loops lentos), "
+                         "rodar no maximo 2 medicoes e encerrar assim que passar nos testes locais.\n");
 
     if (!pack.elites.isEmpty()) {
         md += QStringLiteral("\n### Elites desta ilha (FunSearch best-shot)\n");
@@ -447,10 +449,9 @@ QString ResearchLoop::writeEpochInstructions(int epoch, int island, const QStrin
         }
     }
     if (!m_cfg.counterproofCommand.trimmed().isEmpty()) {
-        md += QStringLiteral("\n### Estagio 3 — Contraprova adversarial (sem rede)\n");
-        md += QStringLiteral("Apos melhorar a metrica, o Zabot executara `%1` em uma copia limpa e sem rede. "
-                             "Solucoes com tabelas fixas proibidas, overfitting, hardcoding ou falhas em entradas aleatorias "
-                             "serao rejeitadas e registradas acima.\n")
+        md += QStringLiteral("\n### Estagio 3 — Contraprova automatica (sem rede)\n");
+        md += QStringLiteral("NAO peca aos workers para rodar `%1`: o Zabot executa essa contraprova automaticamente em snapshot limpo apos a onda. "
+                             "Solucoes com tabelas fixas proibidas, overfitting ou hardcoding serao rejeitadas.\n")
                   .arg(m_cfg.counterproofCommand);
     }
     if (!m_cfg.smokeCommand.trimmed().isEmpty())

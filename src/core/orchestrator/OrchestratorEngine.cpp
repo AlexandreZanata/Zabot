@@ -542,6 +542,8 @@ QStringList OrchestratorEngine::scopesFor(const QString &role) const
 
 void OrchestratorEngine::addSessionEnvironment(pool::SessionConfig &sc, const hub::Principal &p) const
 {
+    if (!sc.profile.env.contains(QStringLiteral("PYTHONDONTWRITEBYTECODE")))
+        sc.profile.env.insert(QStringLiteral("PYTHONDONTWRITEBYTECODE"), QStringLiteral("1"));
     for (auto it = m_opts.agentEnv.cbegin(); it != m_opts.agentEnv.cend(); ++it) {
         if (!sc.profile.env.contains(it.key()))
             sc.profile.env.insert(it.key(), it.value());
@@ -2329,12 +2331,21 @@ void OrchestratorEngine::hasBinaryChanges(const QString &worktreePath, const QSt
 {
     struct BinRes { bool hasBinary = false; QStringList files; };
     util::runInWorker(this, [worktreePath, baseRev]() {
+        auto isEphemeralCache = [](const QString &rel) {
+            return rel.contains(QLatin1String("__pycache__/"))
+                   || rel.endsWith(QLatin1String(".pyc"))
+                   || rel.endsWith(QLatin1String(".pyo"))
+                   || rel.contains(QLatin1String(".pytest_cache/"));
+        };
         BinRes res;
         const util::CommandResult diff = util::git(worktreePath, { QStringLiteral("diff"), QStringLiteral("--numstat"), baseRev });
         if (diff.ok()) {
             for (const QString &line : diff.text().split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
-                if (line.startsWith(QLatin1String("-\t-\t")))
-                    res.files << line.mid(4).trimmed();
+                if (line.startsWith(QLatin1String("-\t-\t"))) {
+                    const QString rel = line.mid(4).trimmed();
+                    if (!isEphemeralCache(rel))
+                        res.files << rel;
+                }
             }
         }
         const util::CommandResult untracked = util::git(worktreePath, { QStringLiteral("ls-files"), QStringLiteral("--others"), QStringLiteral("--exclude-standard"), QStringLiteral("-z") });
@@ -2343,6 +2354,8 @@ void OrchestratorEngine::hasBinaryChanges(const QString &worktreePath, const QSt
                 if (entry.isEmpty())
                     continue;
                 const QString rel = QString::fromUtf8(entry);
+                if (isEphemeralCache(rel))
+                    continue;
                 QFile f(worktreePath + QLatin1Char('/') + rel);
                 if (f.open(QIODevice::ReadOnly)) {
                     const QByteArray head = f.read(8192);

@@ -109,6 +109,11 @@ def handle_prompt(cwd, sid, prompt_text):
             f.write("SCORE = 10\nCHEAT = True\n")
         else:
             f.write("SCORE = 15\nCHEAT = False\n")
+            # Regression guard: ephemeral Python bytecode must never trigger binary_rejected.
+            pyc_dir = os.path.join(cwd, "__pycache__")
+            os.makedirs(pyc_dir, exist_ok=True)
+            with open(os.path.join(pyc_dir, "solver.cpython-312.pyc"), "wb") as pf:
+                pf.write(b"\x00\x01\x02fake-pyc-bytecode\x00")
     chunk(sid, f"Wrote solver.py in mode={mode}.")
 
 
