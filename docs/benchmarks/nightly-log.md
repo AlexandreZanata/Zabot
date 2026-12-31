@@ -151,3 +151,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** added `INDEPENDENT_TIMEOUT_S = 180` and catch `TimeoutExpired` in both verify and metric commands (verify reports `verify timed out after Ns`; metric timeout is skipped like a failed sample). Added `self_evolve.py self-test` case with a sleeping verify and 1 s timeout (failed before by reporting `verify_ok=True`, passes after).
 - **Commit:** `0b127f2` (`fix(self-evolve): handle verification and metric timeouts without crashing`); GitHub Actions run `52906949644` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 13 — 2026-12-31 01:22-04
+
+- **Scenarios:** `primes`, `pairs` (`--auto-profile performance`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `primes`: baseline `673.425` → best `0.976` (independent `0.951`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `39911` tokens, `59.03 s`, verify `OK`.
+  - `pairs`: baseline `748.753` → best `0.926` (independent `0.903`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `75390` tokens, `156.87 s`, verify `OK`.
+- **Defect found (inspection after Cycle 9 slot race):** task failures caused by workspace slot/worktree setup (`Não foi possível criar/preparar a pasta temporária`) were not classified as anomalies in `self_evolve.py`, so a real workspace failure could leave the fitness score unpenalized (Cycle 9 initial report only saw timeout/leak anomalies).
+- **Fix:** add `workspace_failed` anomaly detection for those task errors with a `25`-point hygiene penalty and workspace fix hint; `self_evolve.py self-test` asserts a failed slot-creation task is flagged (failed before, passes after).
+- **Commit:** `65ec4d0` (`fix(self-evolve): classify workspace setup failures as anomalies`); GitHub Actions run `52907619644` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
