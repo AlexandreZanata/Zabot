@@ -324,6 +324,23 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
 
 
+def test_task_budget_is_persisted_from_hub_args(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "task_budget", max_waves=1)
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "budgetfield-1"])
+        assert_eq(r.returncode, 0, f"task_budget rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "budgetfield-1")
+        assert_eq(st["status"], "goal_met", "task_budget status")
+        task = st["graph"]["tasks"][0]
+        assert_eq(task.get("budget"), {"max_tokens": 1234, "max_cost_micros": 5000, "max_minutes": 1},
+                  "task_budget persisted")
+
+
 def test_worker_quota_failover_uses_new_profile_pool_key(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -437,9 +454,10 @@ def main():
         lambda: test_timeout_salvage(z),
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
+        lambda: test_task_budget_is_persisted_from_hub_args(z),
     ):
         fn()
-    print("rsi_e2e: OK (12/12 scenarios)")
+    print("rsi_e2e: OK (13/13 scenarios)")
 
 
 if __name__ == "__main__":

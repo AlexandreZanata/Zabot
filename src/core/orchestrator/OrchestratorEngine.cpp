@@ -2970,6 +2970,7 @@ void OrchestratorEngine::toolTaskCreate(const hub::Principal &p, const QJsonObje
     t.workspaceMode = args.value("workspace").toString(QStringLiteral("new"));
     t.verify = args.value("verify").toBool(true);
     t.priority = args.value("priority").toInt(0);
+    t.budget = TaskBudget::fromJson(args.value("budget").toObject());
     t.idempotencyKey = args.value("idempotency_key").toString().trimmed();
     t.wave = m_state.rsiWave + 1;
     for (const QJsonValue &dv : args.value("depends_on").toArray())

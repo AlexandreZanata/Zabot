@@ -175,6 +175,18 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} após timeout.")
         return
 
+    if sc == "task_budget":
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": f"Tarefa com orçamento onda {wave}",
+            "prompt": "SCORE_TARGET=40",
+            "role": "implement",
+            "budget": {"max_minutes": 1, "max_tokens": 1234, "max_cost_micros": 5000},
+            "idempotency_key": f"rsi-budget-field-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, f"Onda {wave} com orçamento concluída.")
+        return
+
     if sc == "worker_quota_failover":
         ok, _, st = call_hub_tool(sid, "task_create", {
             "title": f"Fallback de quota do worker onda {wave}",
