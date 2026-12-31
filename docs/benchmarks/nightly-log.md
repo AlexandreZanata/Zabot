@@ -126,7 +126,7 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
   - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, `37.47 s`, verify `OK`.
 - **Defect found (harness timeout cleanup from Cycle 1/9 `primes-hard` evidence):** `run_scenario()` used `subprocess.run(timeout=...)`, killing `zabotctl` on scenario timeout without letting the engine run its cleanup; the killed run left `integration` and `zabot-slot-*` behind and the harness falsely reported `slot_or_worktree_leak` (e.g. Cycle 1 fitness penalty). It could also leave orphan worktrees/processes after a timed-out scenario.
 - **Fix:** run scenarios with `Popen`; on timeout invoke `zabotctl rsi stop <run_id>` with the run's temporary `ZABOT_DATA_DIR`, wait up to 30 s for graceful exit, then `kill()` as fallback; captured tails still populate the report.
-- **Verification (`--scenario-timeout 5` on `lru`):** before hard-kill left slots/leak; after `status=stopped` (`rc=3`) in `5.07 s`, `timeout_or_hang` only, no `slot_or_worktree_leak`, no orphan processes.
+- **Verification (`--scenario-timeout 5` on `lru`):** before hard-kill left slots behind and a false leak; after `status=stopped` (`rc=3`) in `5.07 s`, `timeout_or_hang` only, no `slot_or_worktree_leak`, no orphan processes.
 - **Commit:** `da091bf` (`fix(self-evolve): stop timed-out scenarios gracefully before kill`); GitHub Actions run `52905410440` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
 
@@ -139,4 +139,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Defect found (inspection of harness classification after Cycle 7 timeout fix):** `self_evolve.py` still flagged any log containing `falha ao commitar` as `commit_error`, so an agent merely explaining commit failures in prose could receive a false 30-point hygiene penalty.
 - **Fix:** only count the engine pool failure marker (`--- resposta [failed:` together with `falha ao commitar`); `self_evolve.py self-test` asserts prose is ignored and the real marker is detected (failed before, passes after).
 - **Commit:** `3be680f` (`fix(self-evolve): ignore prose mentions of commit errors in logs`); GitHub Actions run `52906218207` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 12 — 2026-12-31 01:15-04
+
+- **Scenarios:** `aggregation`, `csv` (`--auto-profile balanced`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `36.71 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `30.41 s` (vs Cycle 10 `47.49 s`), verify `OK`.
+- **Defect found (inspection of independent verification):** `independent_verify()` called `run_cmd(..., timeout=180)` without catching `subprocess.TimeoutExpired` for `verify_cmd` or `metric_cmd`; a slow verify/metric would abort `self_evolve.py` after the scenario instead of reporting a failed verification, losing the report and cleanup.
+- **Fix:** added `INDEPENDENT_TIMEOUT_S = 180` and catch `TimeoutExpired` in both verify and metric commands (verify reports `verify timed out after Ns`; metric timeout is skipped like a failed sample). Added `self_evolve.py self-test` case with a sleeping verify and 1 s timeout (failed before by reporting `verify_ok=True`, passes after).
+- **Commit:** `0b127f2` (`fix(self-evolve): handle verification and metric timeouts without crashing`); GitHub Actions run `52906949644` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
