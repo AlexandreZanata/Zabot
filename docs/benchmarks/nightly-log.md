@@ -236,3 +236,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** parse `TaskBudget::fromJson(args.value("budget").toObject())` in `toolTaskCreate()`; added deterministic `task_budget` regression in `rsi_e2e` asserting the persisted task budget (`max_tokens=1234`, `max_cost_micros=5000`, `max_minutes=1`; failed before, passes after).
 - **Commit:** `5be817f` (`fix(orchestrator): persist task budget from hub task_create args`); GitHub Actions run `52915588994` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Parallel session Cycle 1 — 2026-12-31 06:50-04
+
+- **Scenarios:** `steps`, `lru` (`--auto-profile value`), pool `opencode-go/deepseek-v4.1-flash` + `opencode/deepseek-v4.1-flash-free`, `bwrap` + `zabot-sandbox`, temporary `ZABOT_DATA_DIR`.
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies in the initial run)
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 6 orchestrator turns, 5 kept, **80% warm reuse** (`4/5`), `175267` tokens, `65.55 s`, avg first event `1586.8 ms`, avg dispatch `402 µs`, verify `OK`.
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, 1 kept, `50063` tokens, `25.92 s`, avg first event `2201 ms`, avg dispatch `693 µs`, verify `OK`.
+- **Defect found (live `lru` run):** the free-tier orchestrator (`opencode-deepseek-v4-1-flash-free`) failed with `Internal error: Free usage limit reached` (`Turno do orquestrador falhou (quota)`), failed over to the Go model, and the run still reported `anomalies: none`. `tools/self_evolve.py` classified quota only from task `error` fields and `orchestration.wait_scheduled` events, never from the engine pool log marker `--- resposta [quota`.
+- **Fix:** detect `--- resposta [quota` in pool logs as `cooldown_or_quota` (ignoring casual prose mentions of quota/rate limit); added `self_evolve.py self-test` assertions for both. Updated `docs/status.md`.
+- **Numbers before → after:** initial `lru` run: quota failover in stdout with `anomalies=[]`; re-run after fix (`--keep-tmp`): `status=goal_met`, `rc=0`, independent `0.0`, `anomalies=['cooldown_or_quota']`, `fitness=1000`.
+- **Commit:** `f08d31a` (`fix(self-evolve): detect quota failures in pool logs`); GitHub Actions run `52951834244` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, `self_evolve.py self-test` OK, secret scan clean.

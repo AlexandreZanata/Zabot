@@ -79,3 +79,13 @@ fixed it and CI `52899368990` passed.
 - Confirmation sampling for `pairs`/`primes-hard` adds metric time (tradeoff for eliminating false `goal_met`).
 - Full QML app build/screenshots remain unverified on this host (Qt modules beyond qtbase absent); `ui/qml/` is untouched (`INV-02`).
 - Only accelerated 15 s soak and simulated/fake-agent workloads ran, not a multi-hour soak or real provider quota recovery.
+
+## Parallel Session (2026-12-31 06:50–07:00)
+
+A second OpenCode session ran in parallel with the completed cycles 1–20 above, starting near the 07:00 cutoff. It completed Cycle 1 (`steps,lru`, `--auto-profile value`, allowed pool, sandbox on):
+
+| # | Scenarios (profile) | Live fitness / result | Main defect fixed | Fix commit |
+|---|---|---|---|---|
+| P1 | `steps,lru` (value) | 1000/1000, `2/2` verified; `lru` rerun reports `cooldown_or_quota` | Harness ignored free-tier orchestrator quota marker `--- resposta [quota` in pool logs | `f08d31a` |
+
+Evidence: [nightly-log.md](nightly-log.md#parallel-session-cycle-1--2026-12-31-0650-04). `steps` 30→15 in 65.55 s (5 waves, 80% warm, 175267 tokens); `lru` 9→0 in 25.92 s (1 wave, free-tier orchestrator quota failover detected after the fix). At 07:00 the parallel session stopped per the clock cutoff; no changes were made to `ui/qml/`, and cycles 1–20 above were preserved.
