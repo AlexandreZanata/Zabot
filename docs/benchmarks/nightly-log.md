@@ -450,6 +450,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** contract assertion failed before → passes after; live `compression-random` verified (`4.3339` independent), fitness `980` from real timeout signal.
 - **Commit:** `ad6c306` (`docs(hub): document task_create deduplicated output`); GitHub Actions run `52992628725` green.
 - **Validation:** `ctest -R orchestrator_e2e` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this docs-only change, `git diff ui/qml/` empty.
+
+## Cycle 38 — 2026-12-31 11:41-04
+
+- **Scenarios:** `routes-hard` (`--auto-profile balanced`).
+- **Fitness:** `980/1000` (`1/1` independently verified `goal_met`; `cooldown_or_quota`, `timeout_or_hang`)
+  - `routes-hard`: baseline `434258` → best `44563` (independent `44563.0` vs target `44800`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `145180` tokens, `150.32 s`, verify `OK`; timeout salvage signal remains.
+- **Defect found (output contract inspection):** `x-outputs.task_status` listed only task_id/status/substatus/agent, omitting `wave`, `metric` and `metric_outcome` that `toolTaskStatus()` returns for RSI tasks.
+- **Fix:** added those fields to `x-outputs.task_status` and assertions in `test_task_wait_timeout_contract`.
+- **Numbers before → after:** contract assertion failed before → passes after; live `routes-hard` verified `44563.0`, `fitness=980`.
+- **Commit:** `d6a0d51` (`docs(hub): document task_status rsi outputs`); GitHub Actions run `52993353517` green.
+- **Validation:** `ctest -R orchestrator_e2e` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this docs-only change, `git diff ui/qml/` empty.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
