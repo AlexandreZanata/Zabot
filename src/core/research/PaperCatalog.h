@@ -26,8 +26,8 @@ struct ResearchPaper {
 class PaperCatalog
 {
 public:
-    // Built-in catalog of 7 verified Google DeepMind papers (FunSearch, AlphaEvolve,
-    // AlphaTensor, AlphaDev, AlphaGeometry 2, AlphaProof, SCoRe).
+    // Built-in catalog of 8 verified Google DeepMind papers (FunSearch, AlphaEvolve,
+    // AlphaTensor, AlphaDev, AlphaZero, AlphaGeometry 2, AlphaProof, SCoRe).
     static QList<ResearchPaper> builtinPapers();
 
     // Filters papers matching `domain` (empty or "general"/"all" returns all papers).

@@ -121,6 +121,20 @@ QList<ResearchPaper> PaperCatalog::builtinPapers()
             },
         },
         {
+            QStringLiteral("alphazero"),
+            QStringLiteral("A general reinforcement learning algorithm that masters chess, shogi, and Go through self-play"),
+            QStringLiteral("David Silver, Thomas Hubert, Julian Schrittwieser, Ioannis Antonoglou, Matthew Lai, Arthur Guez, Marc Lanctot, Laurent Sifre, Dharshan Kumaran, Thore Graepel, Timothy Lillicrap, Karen Simonyan, Demis Hassabis"),
+            QStringLiteral("Science 362"),
+            2018,
+            QStringLiteral("doi:10.1126/science.aar6404"),
+            { QStringLiteral("math"), QStringLiteral("ai"), QStringLiteral("algorithms"), QStringLiteral("general") },
+            { QStringLiteral("self_play_curriculum"), QStringLiteral("tree_search_verification"), QStringLiteral("symmetry_augmentation") },
+            {
+                QStringLiteral("AlphaZero (Science 2018): trate o melhor candidato comprovado como adversario/self-play — gere variacoes, jogue contra a melhor versao e promova apenas o que vence a verificacao e a contraprova."),
+                QStringLiteral("Explore simetrias e transformacoes equivalentes do problema para diversidade barata antes de buscar heuristicas mais complexas."),
+            },
+        },
+        {
             QStringLiteral("alphageometry2"),
             QStringLiteral("Gold-medalist Performance in Solving Olympiad Geometry with AlphaGeometry2"),
             QStringLiteral("Yuri Chervonyi, Trieu H. Trinh, Miroslav Olšák, Xiaomeng Yang, Hoang Nguyen, Marcelo Menegali, Junehyuk Jung, Vikas Verma, Quoc V. Le, Thang Luong"),

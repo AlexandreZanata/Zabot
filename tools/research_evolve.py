@@ -47,9 +47,29 @@ def init_temp_repo(src_dir, dst_dir):
     return subprocess.run(["git", "-C", dst_dir, "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
 
 
-def run_stage_cmd(cmd, cwd, timeout_s=120):
+def sandbox_stage_cmd(cmd, cwd):
+    """Returns a bwrap argv with network disabled and host read-only, or None if bwrap is unavailable."""
+    if os.environ.get("ZABOT_RESEARCH_VERIFY_NO_SANDBOX") == "1" or not shutil.which("bwrap"):
+        return None
+    tmpdir = os.path.join(cwd, ".tmp")
+    os.makedirs(tmpdir, exist_ok=True)
+    return [
+        "bwrap", "--die-with-parent", "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+        "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+        "--bind", cwd, cwd, "--chdir", cwd, "--setenv", "TMPDIR", tmpdir,
+        "--", "/bin/sh", "-c", cmd,
+    ]
+
+
+def run_stage_cmd(cmd, cwd, timeout_s=120, sandbox=False):
+    argv = ["/bin/sh", "-c", cmd]
+    if sandbox:
+        wrapped = sandbox_stage_cmd(cmd, cwd)
+        if wrapped:
+            argv = wrapped
     try:
-        r = subprocess.run(["/bin/sh", "-c", cmd], cwd=cwd, text=True, capture_output=True, timeout=timeout_s,
+        r = subprocess.run(argv, cwd=None if (sandbox and argv[0] == "bwrap") else cwd,
+                           text=True, capture_output=True, timeout=timeout_s,
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         return r.returncode == 0, r.returncode, (r.stdout + "\n" + r.stderr).strip()
     except subprocess.TimeoutExpired:
@@ -138,17 +158,17 @@ def run_independent_verification(repo, base_rev, target_ref, sc):
             ).stdout.strip()
             res["protected_intact"] = (diff == "")
 
-        v_ok, _, v_out = run_stage_cmd(sc["verify_cmd"], vdir, timeout_s=120)
+        v_ok, _, v_out = run_stage_cmd(sc["verify_cmd"], vdir, timeout_s=120, sandbox=True)
         res["verify_ok"] = v_ok
 
-        m_ok, _, m_out = run_stage_cmd(sc["metric_cmd"], vdir, timeout_s=120)
+        m_ok, _, m_out = run_stage_cmd(sc["metric_cmd"], vdir, timeout_s=120, sandbox=True)
         if m_ok:
             res["metric"] = extract_metric(m_out, sc["metric_pattern"])
             res["metric_hits_target"] = hits_target(res["metric"], sc["target"], sc["direction"])
 
         cp_cmd = sc.get("counterproof_cmd")
         if cp_cmd:
-            cp_ok, _, cp_out = run_stage_cmd(cp_cmd, vdir, timeout_s=120)
+            cp_ok, _, cp_out = run_stage_cmd(cp_cmd, vdir, timeout_s=120, sandbox=True)
             res["counterproof_ok"] = cp_ok
             res["counterproof_output"] = cp_out[-500:]
         else:
@@ -510,6 +530,15 @@ def cmd_self_test():
     assert proof_arm_errors([ok_run], [ok_run]) == []
     assert proof_arm_errors([ok_run], [bad_run])
     assert proof_arm_errors([ok_run], [ok_run, ok_run])
+    if shutil.which("bwrap"):
+        with tempfile.TemporaryDirectory(prefix="zbx-") as td:
+            probe = os.path.join("/tmp", f"zabot-research-sandbox-probe-{os.getpid()}")
+            try:
+                ok, _, _ = run_stage_cmd(f"touch '{probe}'", td, timeout_s=5, sandbox=True)
+                assert not ok and not os.path.exists(probe), "sandbox must keep host /tmp read-only"
+            finally:
+                if os.path.exists(probe):
+                    os.unlink(probe)
     print("research_evolve_unit: OK")
     return 0
 

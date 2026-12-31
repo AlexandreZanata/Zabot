@@ -18,7 +18,7 @@ zabotctl research start
         │
         ▼
   ResearchLoop (QObject, event-driven)
-   ├─ PaperCatalog       ── 7 verified Google DeepMind papers (+ custom JSON)
+   ├─ PaperCatalog       ── 8 verified Google DeepMind papers (+ custom JSON)
    ├─ ProgramArchive     ── multi-island MAP-Elites + FunSearch softmax + SKEST + failure memory
    ├─ Cross-epoch quota  ── skips exhausted profiles across epochs when healthy pool members exist
    ├─ Persistent pool    ── shares warm AgentPool & locked slots across epochs (F2), rotates models per island
@@ -36,7 +36,7 @@ zabotctl research start
 
 | File | Responsibility |
 |---|---|
-| `src/core/research/PaperCatalog.{h,cpp}` | Built-in catalog of 7 verified Google DeepMind papers (`funsearch`, `alphaevolve`, `alphatensor`, `alphadev`, `alphageometry2`, `alphaproof`, `score`), domain filtering, custom JSON loader, PT-BR prompt renderer. |
+| `src/core/research/PaperCatalog.{h,cpp}` | Built-in catalog of 8 verified Google DeepMind papers (`funsearch`, `alphaevolve`, `alphatensor`, `alphadev`, `alphazero`, `alphageometry2`, `alphaproof`, `score`), domain filtering, custom JSON loader, PT-BR prompt renderer. |
 | `src/core/research/ProgramArchive.{h,cpp}` | Multi-island population database, MAP-Elites grid `(island, complexityBucket, tacticFamily)`, softmax elite sampling, SKEST cross-island sharing, failure memory (`recordFailure()` for `verify`, `metric`, `counterproof`, `worker_timeout`, `worker_failed`), weak-island reset, atomic `QSaveFile` JSON persistence. |
 | `src/core/research/ProofEngine.{h,cpp}` | Deterministic seeded statistical comparison (`std::mt19937_64`): unpaired pooled permutation by default, explicit `paired=true`/`--paired` opt-in, returning `proven_improvement`, `no_significant_change`, `regression`, or `counterproof_falsified`. |
 | `src/core/research/ResearchLoop.{h,cpp}` | Event-driven epoch/island loop wrapping `OrchestratorEngine` and asynchronous Stage-3 Counterproof (`goals::ProcessTask`), skipping redundant counterproof for candidates that do not improve the island's proven best, persisting `research-state.json`, `archive.json`, `research-journal.jsonl`, and watching `control/stop`. |

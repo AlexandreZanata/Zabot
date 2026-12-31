@@ -441,7 +441,7 @@ QString ResearchLoop::writeEpochInstructions(int epoch, int island, const QStrin
             md += QStringLiteral("- `%1` · metrica `%2` · tatica `%3` · perfil `%4` · %5\n")
                       .arg(e.candidateId)
                       .arg(e.metric ? QString::number(*e.metric, 'g', 10) : QStringLiteral("—"))
-                      .arg(e.paperTactic, e.profile, e.summary.left(200));
+                      .arg(e.paperTactic, e.profile, e.summary.left(120));
         }
     }
     if (!pack.skestShared.isEmpty()) {
@@ -451,7 +451,7 @@ QString ResearchLoop::writeEpochInstructions(int epoch, int island, const QStrin
                       .arg(e.island + 1)
                       .arg(e.candidateId)
                       .arg(e.metric ? QString::number(*e.metric, 'g', 10) : QStringLiteral("—"))
-                      .arg(e.paperTactic, e.summary.left(200));
+                      .arg(e.paperTactic, e.summary.left(120));
         }
     }
     if (!pack.failures.isEmpty()) {
@@ -459,7 +459,7 @@ QString ResearchLoop::writeEpochInstructions(int epoch, int island, const QStrin
         for (const FailureLesson &f : pack.failures) {
             md += QStringLiteral("- [epoca %1, estagio `%2`, tatica `%3`] %4\n")
                       .arg(f.epoch)
-                      .arg(f.stage, f.paperTactic, f.reason.left(320));
+                      .arg(f.stage, f.paperTactic, f.reason.left(160));
         }
     }
     if (!m_cfg.counterproofCommand.trimmed().isEmpty()) {

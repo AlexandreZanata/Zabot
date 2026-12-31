@@ -29,9 +29,9 @@ private slots:
             QVERIFY(!p.title.isEmpty());
             QVERIFY(!p.arxivOrDoi.isEmpty());
             QVERIFY(!p.promptTactics.isEmpty());
-            QVERIFY(p.year >= 2022);
+            QVERIFY(p.year >= 2018);
         }
-        for (const char *expected : { "funsearch", "alphaevolve", "alphatensor", "alphadev", "alphageometry2", "alphaproof", "score" })
+        for (const char *expected : { "funsearch", "alphaevolve", "alphatensor", "alphadev", "alphazero", "alphageometry2", "alphaproof", "score" })
             QVERIFY2(ids.contains(QLatin1String(expected)), expected);
 
         const QList<ResearchPaper> crypto = PaperCatalog::filterByDomain(all, QStringLiteral("criptografia"));
