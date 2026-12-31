@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,45 @@ def run_stage_cmd(cmd, cwd, timeout_s=120):
         return r.returncode == 0, r.returncode, (r.stdout + "\n" + r.stderr).strip()
     except subprocess.TimeoutExpired:
         return False, 124, f"timeout after {timeout_s}s"
+
+
+def run_with_graceful_stop(cmd, env, timeout_s, stop_cmd, grace_s=30):
+    """Runs a scenario, asking the engine to stop cleanly before falling back to kill()."""
+    proc = subprocess.Popen(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    timed_out = False
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            subprocess.run(stop_cmd, env=env, text=True, capture_output=True, timeout=15)
+        except Exception:
+            pass
+        try:
+            stdout, stderr = proc.communicate(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            stdout, stderr = proc.communicate()
+    rc = proc.returncode if proc.returncode is not None else 124
+    return rc, (stdout or ""), (stderr or ""), timed_out
+
+
+def proof_arm_errors(ctrl, res):
+    errors = []
+    if not ctrl or not res:
+        errors.append("empty arm")
+        return errors
+    if len(ctrl) != len(res):
+        errors.append(f"different run counts: control={len(ctrl)} research={len(res)}")
+    c_sc = sorted(r.get("scenario") for r in ctrl)
+    r_sc = sorted(r.get("scenario") for r in res)
+    if c_sc != r_sc:
+        errors.append(f"scenario sets differ: control={c_sc} research={r_sc}")
+    return errors
 
 
 def extract_metric(text, pattern):
@@ -263,24 +303,11 @@ def run_one(args, sc, run_label, mode, papers=None, islands=None, auto_profile=N
         cmd += ["--protected", ",".join(prots)]
 
     t0 = time.monotonic()
-    rc = 0
-    stdout_tail = ""
-    stderr_tail = ""
-    timed_out = False
-    try:
-        proc = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=args.scenario_timeout)
-        rc = proc.returncode
-        stdout_tail = proc.stdout[-1200:]
-        stderr_tail = proc.stderr[-800:]
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        rc = 124
-        stdout_tail = (exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))[-1000:]
-        stderr_tail = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))[-600:]
-        # Graceful stop request if still active.
-        stop_sub = "rsi" if mode == "control" else "research"
-        subprocess.run([args.zabotctl, stop_sub, "stop", run_id, "--reason", "scenario timeout"],
-                       env=env, text=True, capture_output=True, timeout=15)
+    stop_sub = "rsi" if mode == "control" else "research"
+    stop_cmd = [args.zabotctl, stop_sub, "stop", run_id, "--reason", "scenario timeout"]
+    rc, stdout, stderr, timed_out = run_with_graceful_stop(cmd, env, args.scenario_timeout, stop_cmd)
+    stdout_tail = stdout[-1200:]
+    stderr_tail = stderr[-800:]
     wall_s = round(time.monotonic() - t0, 2)
 
     stats = parse_epoch_stats(data, run_id, mode)
@@ -403,6 +430,10 @@ def write_markdown(out_dir, results):
 def cmd_prove(args):
     ctrl = json.load(open(args.control, encoding="utf-8"))["runs"]
     res = json.load(open(args.research, encoding="utf-8"))["runs"]
+    arm_errors = proof_arm_errors(ctrl, res)
+    if arm_errors:
+        print("ERROR: invalid proof arms: " + "; ".join(arm_errors), file=sys.stderr)
+        return 2
     c_prog = [str(r["progress"]) for r in ctrl]
     r_prog = [str(r["progress"]) for r in res]
     c_cp = f"{sum(1 for r in ctrl if r['independent']['counterproof_ok'])}/{len(ctrl)}"
@@ -431,11 +462,27 @@ def cmd_prove(args):
     ], text=True, capture_output=True, check=True)
     proof_wall = json.loads(out_w.stdout)
 
+    c_tok = [str(r["tokens"]) for r in ctrl]
+    r_tok = [str(r["tokens"]) for r in res]
+    out_t = subprocess.run([
+        args.zabotctl, "research", "prove",
+        "--baseline", ",".join(c_tok),
+        "--candidate", ",".join(r_tok),
+        "--direction", "minimize",
+        "--baseline-counterproof", c_cp,
+        "--candidate-counterproof", r_cp,
+        "--json",
+    ], text=True, capture_output=True, check=True)
+    proof_tokens = json.loads(out_t.stdout)
+
     combined = {
         "control_proven_rate": f"{sum(1 for r in ctrl if r['independent']['verified_proven'])}/{len(ctrl)}",
         "research_proven_rate": f"{sum(1 for r in res if r['independent']['verified_proven'])}/{len(res)}",
+        "control_counterproof_rate": c_cp,
+        "research_counterproof_rate": r_cp,
         "progress_proof": proof_progress,
         "wall_time_proof": proof_wall,
+        "tokens_proof": proof_tokens,
     }
     print(json.dumps(combined, indent=2))
     if args.out:
@@ -453,6 +500,16 @@ def cmd_self_test():
     assert hits_target(96.0, 96.0, "maximize") is True
     assert extract_metric("nl=112 du=4 score=104\n", r"score=(-?[0-9]+)") == 104.0
     assert extract_metric("loss=0.012345\n", r"loss=([0-9.eE+-]+)") == 0.012345
+    # Timeout path must request graceful stop and never block for the whole child sleep.
+    t0 = time.monotonic()
+    rc, _, _, timed_out = run_with_graceful_stop(
+        ["/bin/sh", "-c", "sleep 5"], dict(os.environ), 0.2, ["/bin/true"], grace_s=0.2)
+    assert timed_out and (time.monotonic() - t0) < 3.0, (timed_out, time.monotonic() - t0)
+    ok_run = {"scenario": "a"}
+    bad_run = {"scenario": "b"}
+    assert proof_arm_errors([ok_run], [ok_run]) == []
+    assert proof_arm_errors([ok_run], [bad_run])
+    assert proof_arm_errors([ok_run], [ok_run, ok_run])
     print("research_evolve_unit: OK")
     return 0
 
