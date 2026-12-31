@@ -354,6 +354,19 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** `hubSchemaMatchesDocs` failures (missing `oneOf`/patterns) → passes; recurring `goals_e2e_3` load flake → full `ctest -j4` 21/21 in `206.23 s`; live `primes-hard` validation deferred to the Cycle 39 performance battery (protected paths).
 - **Commits:** `8eebcec` (`fix(hub): enforce documented schema constraints at runtime`), `13517f0` (`test(goals): widen async lane timing margins under load`); GitHub Actions run `52973826484` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (combined with parallel `origin/main` soft-timeout/primes-hard changes), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 30 — 2026-12-31 09:38-04
+
+- **Scenarios:** `lru`, `csv`, `aggregation` (`--auto-profile value`), output protected under `/tmp/opencode/zabot-evolve-cycle30` (`TMPDIR=/tmp/opencode`).
+- **Fitness:** `1000/1000` (`3/3` independently verified `goal_met`; `cooldown_or_quota` on all)
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `42784` tokens, `102.88 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `51982` tokens, `80.87 s`, verify `OK`.
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `41956` tokens, `72.09 s`, verify `OK`.
+- **Defect found (live Cycle 29 crash):** `cmd_run()` created `--out` only at startup; when the output directory disappeared during a 900 s live run (external `/tmp` cleanup), `write_reports` failed with `FileNotFoundError` and lost the report. Also local base runs flaked under host load (`dev_sessions_2` `restartKeepsTheWork` failed once; passed isolated in 48 s).
+- **Fix:** added `write_reports(out_dir, report)` which calls `os.makedirs(..., exist_ok=True)` right before writing JSON/Markdown; `cmd_run()` uses it; `self-test` asserts writing into a missing nested output directory. Protected future live runs under `/tmp/opencode` and `TMPDIR=/tmp/opencode`.
+- **Numbers before → after:** report write to deleted `--out` raised `FileNotFoundError` → `self-test` passes and Cycle 30 report written; live battery verified `3/3`, `fitness=1000`.
+- **Commit:** `fb03786` (`fix(self-evolve): recreate report directory before writing`); GitHub Actions run `52975910835` green.
+- **Validation:** `ctest -R self_evolve_unit` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 21/21 passed before this Python-only change, `git diff ui/qml/` empty.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
