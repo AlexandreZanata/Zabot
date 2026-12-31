@@ -19,6 +19,8 @@ import sys
 import tempfile
 import time
 
+INDEPENDENT_TIMEOUT_S = 180
+
 HYGIENE_PENALTIES = {
     "commit_error": 30,
     "merge_or_cas_failure": 25,
@@ -330,10 +332,14 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
                 res["protected_intact"] = True
 
             if sc.get("verify_cmd"):
-                vr = run_cmd(["/bin/sh", "-c", sc["verify_cmd"]], cwd=checkout, timeout=180)
-                res["verify_ok"] = (vr.returncode == 0)
-                if not res["verify_ok"]:
-                    res["reason"] = f"verify failed (rc={vr.returncode})"
+                try:
+                    vr = run_cmd(["/bin/sh", "-c", sc["verify_cmd"]], cwd=checkout, timeout=INDEPENDENT_TIMEOUT_S)
+                    res["verify_ok"] = (vr.returncode == 0)
+                    if not res["verify_ok"]:
+                        res["reason"] = f"verify failed (rc={vr.returncode})"
+                except subprocess.TimeoutExpired:
+                    res["verify_ok"] = False
+                    res["reason"] = f"verify timed out after {INDEPENDENT_TIMEOUT_S}s"
             else:
                 res["verify_ok"] = True
 
@@ -341,7 +347,11 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
             vals = []
             for _ in range(samples):
                 seed = str(secrets.randbits(64)).encode("ascii") + b"\n"
-                mr = run_cmd(["/bin/sh", "-c", sc["metric_cmd"]], cwd=checkout, timeout=180, stdin_bytes=seed)
+                try:
+                    mr = run_cmd(["/bin/sh", "-c", sc["metric_cmd"]], cwd=checkout, timeout=INDEPENDENT_TIMEOUT_S,
+                                 stdin_bytes=seed)
+                except subprocess.TimeoutExpired:
+                    continue
                 out_txt = (mr.stdout + mr.stderr).decode("utf-8", errors="replace")
                 if mr.returncode == 0:
                     mv = extract_metric(out_txt, sc["metric_pattern"])
@@ -577,6 +587,7 @@ def cmd_analyze(args):
 
 
 def cmd_self_test(_args):
+    global INDEPENDENT_TIMEOUT_S
     sample_state = {
         "status": "goal_met",
         "baseline_metric": 30,
@@ -660,6 +671,28 @@ def cmd_self_test(_args):
         "anomalies": {"protected_tamper": ["reverted bench/evaluate.py"]},
     }])
     assert tamper_fit["penalty"] > 0 and tamper_fit["score"] < 1000, tamper_fit
+
+    # Independent verification must report a timeout instead of crashing the harness.
+    with tempfile.TemporaryDirectory(prefix="zabot-self-test-") as td:
+        repo = os.path.join(td, "repo")
+        os.makedirs(repo)
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.invalid")
+        for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+            open(os.path.join(repo, "x.txt"), "w", encoding="utf-8").write("x\n")
+            subprocess.run(["git", "-C", repo, *cmd], env=env, check=True)
+        head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        old_timeout = INDEPENDENT_TIMEOUT_S
+        INDEPENDENT_TIMEOUT_S = 1
+        try:
+            res = independent_verify(repo, head, {"target_ref": head}, td, "r", {
+                "verify_cmd": "sleep 2", "metric_cmd": "true", "metric_pattern": "x=([0-9]+)",
+                "target": 1, "direction": "minimize", "samples": 1,
+            })
+        finally:
+            INDEPENDENT_TIMEOUT_S = old_timeout
+        assert res["verify_ok"] is False and res["verified_goal_met"] is False, res
 
     # Verify hygiene penalty lowers score on unverified claim & commit error.
     bad_ind = {"verified_goal_met": False, "protected_intact": False, "slot_leak": True,
