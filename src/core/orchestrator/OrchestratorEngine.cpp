@@ -3475,6 +3475,10 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
           QJsonObject{ { "run_id", m_state.runId }, { "state", status } });
     persist();
     m_pool.shutdownAll();
+    // Verification/metric/git tasks run inside task slots; stop them before the cleanup worker checks the folders.
+    const auto childTasks = findChildren<goals::ProcessTask *>(QString(), Qt::FindDirectChildrenOnly);
+    for (goals::ProcessTask *task : childTasks)
+        task->cancel();
     m_hub.stop();
     if (m_lock)
         m_lock->unlock();

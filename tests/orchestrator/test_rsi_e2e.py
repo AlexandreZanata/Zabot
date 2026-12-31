@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 FAKE_AGENT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "fakes", "fake_rsi_agent.py"))
 
@@ -415,6 +416,39 @@ def test_measurement_budget(zabotctl):
         assert task["usage"]["duration_ms"] < 5000, task
 
 
+def test_goal_met_cancels_slot_commands(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        verify = os.path.join(repo, "bench", "verify_slow.sh")
+        with open(verify, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n"
+                    "if grep -q 'SCORE = 80' solver.py; then sleep 60; fi\n"
+                    "exit 0\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "add slow verify")
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "parallel", max_waves=1)
+        cfg["agents"]["worker1"]["max_concurrent"] = 2
+        cfg["verify"] = {"command": "sh bench/verify_slow.sh", "timeout_s": 120, "retries": 0}
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        t0 = time.monotonic()
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "leak-1"])
+        elapsed = time.monotonic() - t0
+        assert_eq(r.returncode, 0, f"cancel_slot_commands rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "leak-1")
+        assert_eq(st["status"], "goal_met", "cancel_slot_commands status")
+        assert_eq(st["best_metric"], 45, "cancel_slot_commands best_metric")
+        leftovers = []
+        for root_d, dirs, _ in os.walk(os.path.join(data, "workspaces")):
+            for d in dirs:
+                if d.startswith("zabot-slot-"):
+                    leftovers.append(os.path.join(root_d, d))
+        assert not leftovers, f"slot folder left behind after goal_met: {leftovers}"
+        assert elapsed < 30, f"goal_met took {elapsed:.1f}s waiting for cancelled verify"
+
+
 def test_timeout_salvage(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -451,13 +485,14 @@ def main():
         lambda: test_zero_json_cli_pool(z),
         lambda: test_head1_repair_collapses_commit(z),
         lambda: test_measurement_budget(z),
+        lambda: test_goal_met_cancels_slot_commands(z),
         lambda: test_timeout_salvage(z),
         lambda: test_orchestrator_quota_failover_keeps_prompt(z),
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
         lambda: test_task_budget_is_persisted_from_hub_args(z),
     ):
         fn()
-    print("rsi_e2e: OK (13/13 scenarios)")
+    print("rsi_e2e: OK (14/14 scenarios)")
 
 
 if __name__ == "__main__":
