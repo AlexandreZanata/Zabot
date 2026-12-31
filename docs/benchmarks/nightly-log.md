@@ -272,3 +272,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** deterministic schema assertion failed before (missing `diff`, stale `diff_ref`) → passes after; live battery `aggregation,csv` verified `2/2` (`fitness=1000`).
 - **Commit:** `40747b5` (`docs(hub): align task_result outputs with runtime`); GitHub Actions run `52953894208` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 23 — 2026-12-31 07:10-04
+
+- **Scenarios:** `primes`, `pairs` (`--auto-profile value`).
+- **Fitness before fix:** `975/1000` (`2/2` verified `goal_met`; `cooldown_or_quota` on both and `slot_or_worktree_leak` on `pairs`)
+  - `primes`: baseline `782.015` → best `0.973` (independent `1.01`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `35.51 s`, verify `OK`.
+  - `pairs`: baseline `664.426` → best `0.928` (independent `0.912`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, `165.35 s`, verify `OK`; leftover `zabot-slot-1` (`em uso por bwrap`) after goal_met.
+- **Defect found (live `pairs` anomaly):** `finishRun()` killed the ACP pool and started the cleanup worker but did not cancel active child `ProcessTask` jobs (verify/metric/git). A cancelled task's still-running verify/metric process kept its cwd inside `zabot-slot-1`, so `discardIdleSlot()` saw the folder in use and left it behind (`slot_or_worktree_leak`).
+- **Fix:** `OrchestratorEngine::finishRun()` now cancels direct child `goals::ProcessTask` instances before slot cleanup; added deterministic `test_goal_met_cancels_slot_commands` in `rsi_e2e` (slow verify in a parallel task while the other hits the goal).
+- **Numbers before → after:** regression test failed before (`slot folder left behind after goal_met: zabot-slot-1`) → passes after in `0.8 s`; live `pairs` rerun after fix: `goal_met`, independent `1.275`, `187.83 s`, `fitness=1000/1000`, only `cooldown_or_quota`, no slot leak.
+- **Commit:** `658d41b` (`fix(orchestrator): cancel slot commands on run finish`); GitHub Actions run watched green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
