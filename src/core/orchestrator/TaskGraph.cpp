@@ -109,6 +109,9 @@ TaskRecord TaskRecord::fromJson(const QJsonObject &o)
     t.requestedAgent = o.value("requested_agent").toString();
     t.requestedModel = o.value("requested_model").toString();
     t.workspaceMode = o.value("workspace").toString(QStringLiteral("new"));
+    if (t.workspaceMode != QLatin1String("new") && t.workspaceMode != QLatin1String("inherit")
+        && t.workspaceMode != QLatin1String("readonly"))
+        t.workspaceMode = QStringLiteral("new");
     for (const QJsonValue &v : o.value("depends_on").toArray())
         t.dependsOn << v.toString();
     t.verify = o.value("verify").toBool(true);

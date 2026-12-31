@@ -124,6 +124,17 @@ private slots:
         QVERIFY(res.cancelled);
     }
 
+    void taskRecordFromJsonNormalizesUnknownWorkspace()
+    {
+        const auto bad = orchestrator::TaskRecord::fromJson(QJsonObject{
+            { QStringLiteral("task_id"), QStringLiteral("t1") },
+            { QStringLiteral("workspace"), QStringLiteral("bogus") } });
+        QCOMPARE(bad.workspaceMode, QStringLiteral("new"));
+        const auto ro = orchestrator::TaskRecord::fromJson(QJsonObject{
+            { QStringLiteral("workspace"), QStringLiteral("readonly") } });
+        QCOMPARE(ro.workspaceMode, QStringLiteral("readonly"));
+    }
+
     void taskBudgetClampsOverflow()
     {
         const auto b = orchestrator::TaskBudget::fromJson(QJsonObject{
