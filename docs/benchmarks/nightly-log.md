@@ -76,3 +76,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **CI follow-up:** first push `386b979` failed `orchestrator_e2e` (`test_transport_http` found the integration worktree still listed: sandbox children briefly held its cwd/fds after `shutdownAll()`). Fixed in `48b95d0` by waiting up to 5 s for `processUsing(integration)` to clear in `finishRun()` before `removeWorktree()`; `orchestrator_e2e` passed 5/5 repeated local runs and CI run `52899368990` is green.
 - **Commits:** `386b979` (`fix(orchestrator): replay failed prompt on orchestrator failover`) + `48b95d0` (`fix(orchestrator): wait for agent processes before removing integration checkout`).
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 6 — 2026-12-31 00:17-04
+
+- **Scenarios:** `refactor-hard`, `steps` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `refactor-hard`: baseline `74` → best `20` (independent `20.0`), `goal_met` (`rc=0`), 1 wave, `62.26 s`, verify `OK`.
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 5 kept, **80% warm reuse** (`4/5`), `194962` tokens, `71.95 s`, verify `OK` (improved from Cycle 1 `106.11 s`).
+- **Defect found (inspection of harness classification against Cycle 1 `primes-hard` evidence):** `tools/self_evolve.py` classified every `orchestration.rsi_candidate_evaluated` outcome `discarded` as a `wave_regression` anomaly. In `best_candidate` parallel waves a worse candidate is expected and does not regress `best`; this falsely penalized multi-candidate exploration (e.g. Cycle 1 `primes-hard` lost candidates `0.915`/`0.955` were flagged while `best` improved).
+- **Fix:** only explicit `orchestration.rsi_wave_reverted` events count as `wave_regression`; added `self_evolve.py self-test` assertions that a normal discarded candidate is not flagged while a wave revert is (failed before, passes after).
+- **Commit:** `bed6e8f` (`fix(self-evolve): stop flagging normal discarded candidates as regressions`); GitHub Actions run `52899697225` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
