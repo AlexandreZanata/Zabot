@@ -56,7 +56,14 @@ ProcessTask::ProcessTask(QObject *context, const Options &opts, Done done)
     connect(&m_proc, &QProcess::readyReadStandardOutput, this, &ProcessTask::onReadyRead);
     connect(&m_proc, &QProcess::finished, this, &ProcessTask::onFinished);
     connect(&m_proc, &QProcess::errorOccurred, this, &ProcessTask::onError);
-    connect(&m_proc, &QProcess::started, this, [this]() { m_pid = m_proc.processId(); });
+    connect(&m_proc, &QProcess::started, this, [this]() {
+        m_pid = m_proc.processId();
+        if (m_result.cancelled) {
+            killGroup(SIGTERM);
+            if (!m_killTimer.isActive())
+                m_killTimer.start(5000);
+        }
+    });
 }
 
 ProcessTask::~ProcessTask()

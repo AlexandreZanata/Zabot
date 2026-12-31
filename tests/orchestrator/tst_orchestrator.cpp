@@ -1,6 +1,7 @@
 #include "core/accounts/AgentLaunch.h"
 #include "core/bus/AgentBus.h"
 #include "core/goals/GoalControl.h"
+#include "core/goals/ProcessTask.h"
 #include "core/hub/HubServer.h"
 #include "core/orchestrator/OrchestratorConfig.h"
 #include "core/orchestrator/OrchestratorStore.h"
@@ -103,6 +104,24 @@ private slots:
         const QStringList cancelled = g.cancelTask(r1.taskId, QStringLiteral("teste"), true);
         QCOMPARE(cancelled.size(), 2);
         QVERIFY(g.allTerminal());
+    }
+
+    void processTaskCancelWhileStartingKillsImmediately()
+    {
+        bool done = false;
+        goals::ProcessResult res;
+        goals::ProcessTask::Options o;
+        o.program = QStringLiteral("/bin/sh");
+        o.args = { QStringLiteral("-c"), QStringLiteral("sleep 30") };
+        o.cwd = QDir::tempPath();
+        goals::ProcessTask *task = goals::ProcessTask::start(this, o, [&](const goals::ProcessResult &r) {
+            res = r;
+            done = true;
+        });
+        QVERIFY(task != nullptr);
+        task->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(done, 2000);
+        QVERIFY(res.cancelled);
     }
 
     void taskBudgetClampsOverflow()
