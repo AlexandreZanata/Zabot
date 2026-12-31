@@ -113,7 +113,7 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
     for (auto it = m_cfg.roleOrder.begin(); it != m_cfg.roleOrder.end(); ++it)
         m_router.setRoleOrder(it.key(), it.value(), m_cfg.roleStrategy.value(it.key(), router::Strategy::Rotate));
 
-    m_pool.setMaxWarm(m_cfg.maxWarmSessions);
+    m_pool.setMaxWarm(m_cfg.rsi.enabled ? qMax(m_cfg.maxWarmSessions, m_cfg.maxConcurrent + 2) : m_cfg.maxWarmSessions);
     m_pool.setIdleTtlMs(qint64(m_cfg.idleTtlS) * 1000);
 
     connect(&m_pool, &pool::AgentPool::turnMeasured, this, [this](const QString &profileId, const QJsonObject &metrics) {
@@ -132,6 +132,17 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
     connect(&m_pool, &pool::AgentPool::sessionClosed, this, [this](const QString &key, const QString &reason) {
         event(QStringLiteral("execution.session_closed"), QStringLiteral("session:%1").arg(key),
               QJsonObject{ { "session_id", key }, { "reason", reason } });
+        if (reason == QLatin1String("idle_ttl") && key.startsWith(QLatin1String("slot-"))) {
+            bool ok = false;
+            const int num = key.section(QLatin1Char('|'), 0, 0).mid(5).toInt(&ok);
+            if (ok && m_idleWarmSlots.contains(num)) {
+                workspace::Slot sl = m_idleWarmSlots.take(num);
+                util::runInWorker(this, [sl]() {
+                    workspace::releaseSlot(sl, QString());
+                    return 0;
+                }, [this](int) { retrySlotWaiters(); });
+            }
+        }
     });
     connect(&m_bus, &bus::AgentBus::messageSent, this, [this](const bus::Envelope &env) {
         event(QStringLiteral("agents.message_sent"), QStringLiteral("run:%1").arg(m_state.runId),
@@ -611,8 +622,8 @@ QString OrchestratorEngine::orchestratorSystemPrompt() const
                 "3. Use `idempotency_key` único (8+ caracteres) em todo `task_create`.\n"
                 "4. Sempre consulte o placar RSI e `board_read` para NÃO repetir ideias já descartadas e para evoluir a partir do melhor resultado atual (`best`).\n"
                 "5. Registre descobertas e hipóteses descartadas com `board_write`.\n"
-                "6. Aguarde as tarefas com `task_wait` (`until: \"all\"`) no máximo 1–2 vezes; se ainda estiverem rodando, encerre o turno com um resumo curto — o Zabot acorda você automaticamente quando a onda terminar.\n"
-                "7. Enquanto a meta NÃO for atingida, não conclua cedo: termine a onda com um resumo curto da lição aprendida para o Zabot iniciar a próxima onda.\n")
+                "6. Fluxo assíncrono rápido: após disparar as tarefas paralelas da onda com `task_create`, ENCERRE o turno imediatamente com um resumo curto — não fique fazendo loop de `task_wait`/`task_status`, pois o Zabot executa, verifica, mede e acorda você automaticamente quando a onda terminar.\n"
+                "7. Enquanto a meta NÃO for atingida, não conclua cedo: termine cada onda com um resumo curto da lição aprendida para o Zabot iniciar a próxima onda.\n")
                 .arg(m_cfg.metricCommand,
                      dirWord,
                      m_cfg.metricTarget ? QStringLiteral(" até alvo ") + QString::number(*m_cfg.metricTarget, 'g', 10) : QString(),
@@ -1205,8 +1216,8 @@ void OrchestratorEngine::runRoleTurn(const QString &role, const QString &prompt,
 
 void OrchestratorEngine::maybeWakeOrchestrator()
 {
-    if (m_finished || m_stopRequested || m_orchBusy || m_metricRunning || m_rsiBaselineRunning
-        || m_rsiProposalBusy || !m_rsiProposalQueue.isEmpty())
+    if (m_finished || m_stopRequested || m_orchBusy || m_metricRunning || m_metricJobActive || !m_metricQueue.isEmpty()
+        || m_rsiBaselineRunning || m_rsiProposalBusy || !m_rsiProposalQueue.isEmpty())
         return;
     if (m_opts.conversation) {
         if (m_interrupted || m_graph.activeCount() > 0 || m_graph.queuedCount() > 0)
@@ -1228,8 +1239,8 @@ void OrchestratorEngine::maybeWakeOrchestrator()
 
 void OrchestratorEngine::finishRsiWaveAndContinue()
 {
-    if (m_finished || m_stopRequested || m_orchBusy || m_metricRunning || m_rsiBaselineRunning
-        || m_rsiProposalBusy || !m_rsiProposalQueue.isEmpty()
+    if (m_finished || m_stopRequested || m_orchBusy || m_metricRunning || m_metricJobActive || !m_metricQueue.isEmpty()
+        || m_rsiBaselineRunning || m_rsiProposalBusy || !m_rsiProposalQueue.isEmpty()
         || m_graph.activeCount() > 0 || m_graph.queuedCount() > 0) {
         return;
     }
@@ -1532,6 +1543,64 @@ void OrchestratorEngine::takeTaskSlot(const QString &taskId)
         m_slotAsking.insert(taskId, true);
         return;
     }
+    // Reuse a held warm slot (locked by us with a live ACP process) before calling workspace::takeSlot().
+    if (m_cfg.rsi.enabled && m_cfg.rsi.warmSlots && !m_opts.conversation
+        && m_opts.toolsFolder.isEmpty() && !m_idleWarmSlots.isEmpty()) {
+        const QString wantEffort = m_taskEfforts.value(taskId);
+        int chosenNum = -1;
+        for (auto it = m_idleWarmSlots.cbegin(); it != m_idleWarmSlots.cend(); ++it) {
+            const QString candKey = QStringLiteral("slot-%1|%2|%3").arg(it.key()).arg(t->assignedProfile, wantEffort);
+            if (m_pool.isWarm(candKey) && !m_pool.isBusy(candKey)) {
+                chosenNum = it.key();
+                break;
+            }
+        }
+        if (chosenNum < 0)
+            chosenNum = m_idleWarmSlots.cbegin().key();
+        workspace::Slot warmSlot = m_idleWarmSlots.take(chosenNum);
+        const QString wantKey = QStringLiteral("slot-%1|%2|%3").arg(chosenNum).arg(t->assignedProfile, wantEffort);
+        const QString slotPrefix = QStringLiteral("slot-%1|").arg(chosenNum);
+        for (const QString &k : m_pool.keys()) {
+            if (k.startsWith(slotPrefix) && k != wantKey && !m_pool.isBusy(k))
+                m_pool.evict(k);
+        }
+        const QString baseRev = t->baseRev;
+        m_slotAsking.insert(taskId, false);
+        util::runInWorker(this, [wt = warmSlot.path, baseRev]() {
+            const util::CommandResult r1 = util::git(wt, { QStringLiteral("reset"), QStringLiteral("--hard"), baseRev });
+            if (!r1.ok())
+                return r1.failure();
+            const util::CommandResult r2 = util::git(wt, { QStringLiteral("clean"), QStringLiteral("-fd") });
+            return r2.ok() ? QString() : r2.failure();
+        }, [this, taskId, warmSlot](const QString &err) {
+            m_slotAsking.take(taskId);
+            TaskRecord *rec = m_graph.find(taskId);
+            if (m_finished || m_stopRequested || !rec || rec->isTerminal()) {
+                m_idleWarmSlots.insert(warmSlot.number, warmSlot);
+                return;
+            }
+            if (!err.isEmpty()) {
+                util::runInWorker(this, [warmSlot]() {
+                    workspace::releaseSlot(warmSlot, QString());
+                    return 0;
+                }, [this, taskId](int) { takeTaskSlot(taskId); });
+                return;
+            }
+            m_slotWaiters.remove(taskId);
+            m_taskSlots.insert(taskId, warmSlot);
+            rec->worktreePath = warmSlot.path;
+            rec->substatus = QStringLiteral("running");
+            rec->branchRef = m_opts.refPrefix + QLatin1Char('/') + taskId;
+            event(QStringLiteral("workspaces.workspace_ready"), QStringLiteral("task:%1").arg(taskId),
+                  QJsonObject{ { "workspace_id", taskId }, { "root_path", rec->worktreePath },
+                               { "base_ref", rec->baseRev }, { "branch_name", rec->branchRef },
+                               { "warm_slot", true } });
+            notifyWaiters(taskId);
+            persist();
+            runTaskAgent(taskId, taskUserPrompt(*rec));
+        });
+        return;
+    }
     m_slotAsking.insert(taskId, false);
     const workspace::SlotRequest rq{ m_opts.slotsFolder, m_state.repoRoot, t->baseRev, m_state.runId + QLatin1Char('/') + taskId,
                                      m_opts.maxSlots, m_opts.minFreeBytes };
@@ -1613,10 +1682,26 @@ void OrchestratorEngine::releaseTaskProfile(const QString &taskId)
 void OrchestratorEngine::closeTask(const QString &taskId)
 {
     QTimer::singleShot(0, this, [this, taskId]() {
-        m_pool.evictPrefix(taskId + QLatin1Char('|'));
-        m_slotWaiters.remove(taskId);
         const TaskRecord *t = m_graph.find(taskId);
-        util::runInWorker(this, [slot = m_taskSlots.take(taskId), saved = t ? t->headCommit : QString()]() {
+        const QString pk = m_taskPoolKeys.take(taskId);
+        const bool keepWarmSlot = pk.startsWith(QLatin1String("slot-"))
+                && m_cfg.rsi.enabled && m_cfg.rsi.warmSlots
+                && !m_finished && !m_stopRequested
+                && t && t->status == QLatin1String("completed")
+                && !m_pool.isBusy(pk);
+        if (!keepWarmSlot) {
+            if (!pk.isEmpty())
+                m_pool.evict(pk);
+            m_pool.evictPrefix(taskId + QLatin1Char('|'));
+        }
+        m_slotWaiters.remove(taskId);
+        workspace::Slot sl = m_taskSlots.take(taskId);
+        if (keepWarmSlot && sl.valid()) {
+            m_idleWarmSlots.insert(sl.number, sl);
+            retrySlotWaiters();
+            return;
+        }
+        util::runInWorker(this, [slot = sl, saved = t ? t->headCommit : QString()]() {
             workspace::releaseSlot(slot, saved);
             return 0;
         }, [this](int) { retrySlotWaiters(); });
@@ -1676,14 +1761,33 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     }
     const hub::Principal p = m_taskPrincipals.value(taskId);
     const QString assignedEffort = m_taskEfforts.value(taskId);
-    const QString poolKey = assignedEffort.isEmpty()
+    const QString taskPoolKey = assignedEffort.isEmpty()
         ? QStringLiteral("%1|%2").arg(taskId, t->assignedProfile)
         : QStringLiteral("%1|%2|%3").arg(taskId, t->assignedProfile, assignedEffort);
+    QString poolKey = taskPoolKey;
+    bool freshOnWarmSlot = false;
+    const QString prevKey = m_taskPoolKeys.value(taskId);
+    if (!prevKey.isEmpty() && !m_pool.isBusy(prevKey)) {
+        // Keep repair / follow-up turns attached to the same task session.
+        poolKey = prevKey;
+    } else if (m_cfg.rsi.enabled && m_cfg.rsi.warmSlots && !m_opts.conversation
+               && m_opts.toolsFolder.isEmpty()
+               && m_taskSlots.contains(taskId) && m_taskSlots.value(taskId).number > 0) {
+        const QString slotKey = QStringLiteral("slot-%1|%2|%3")
+                .arg(m_taskSlots.value(taskId).number)
+                .arg(t->assignedProfile, assignedEffort);
+        if (!m_pool.isBusy(slotKey)) {
+            poolKey = slotKey;
+            freshOnWarmSlot = (t->attempts == 1 && t->verifyAttempts == 0);
+        }
+    }
+    m_taskPoolKeys.insert(taskId, poolKey);
     t->warmStart = m_pool.isWarm(poolKey);
     m_bus.setRecipientState(p.principalId, t->warmStart, true);
 
     pool::SessionConfig sc;
     sc.key = poolKey;
+    sc.freshSession = freshOnWarmSlot;
     sc.profile = entry->profile;
     if (!assignedEffort.isEmpty() && (sc.profile.effort.isEmpty() || sc.profile.effort == QLatin1String("auto")))
         sc.profile.effort = assignedEffort;
@@ -2325,7 +2429,27 @@ void OrchestratorEngine::runMetricCheck(std::function<void(bool, std::optional<d
 void OrchestratorEngine::runMetricSamples(const QString &cwd, int samples, const QString &logTag,
                                           std::function<void(bool, std::optional<double>, const QList<double> &, const QString &)> done)
 {
+    if (m_cfg.rsi.enabled && m_cfg.rsi.serializeMetrics) {
+        m_metricQueue.append(MetricJob{ cwd, qMax(1, samples), logTag, std::move(done) });
+        drainMetricQueue();
+        return;
+    }
     runMetricSampleStep(cwd, qMax(1, samples), logTag, {}, std::move(done));
+}
+
+void OrchestratorEngine::drainMetricQueue()
+{
+    if (m_metricJobActive || m_metricQueue.isEmpty() || m_finished || m_stopRequested)
+        return;
+    MetricJob job = m_metricQueue.takeFirst();
+    m_metricJobActive = true;
+    runMetricSampleStep(job.cwd, job.samples, job.logTag, {},
+                        [this, cb = std::move(job.done)](bool ok, std::optional<double> val, const QList<double> &raw, const QString &err) mutable {
+        m_metricJobActive = false;
+        if (cb)
+            cb(ok, val, raw, err);
+        drainMetricQueue();
+    });
 }
 
 void OrchestratorEngine::runMetricSampleStep(const QString &cwd, int remaining, const QString &logTag, QList<double> acc,
@@ -2850,7 +2974,7 @@ void OrchestratorEngine::toolTaskWait(const QJsonObject &args, hub::ToolReply re
         return;
     }
     const bool waitAll = args.value("until").toString(QStringLiteral("any")) == QLatin1String("all");
-    const int timeoutS = qBound(1, args.value("timeout_s").toInt(60), 60);
+    const int timeoutS = qBound(1, args.value("timeout_s").toInt(60), 300);
 
     Waiter w;
     w.id = m_nextWaiterId++;
@@ -3272,6 +3396,9 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     m_wavePauseTimer.stop();
     m_rsiProposalQueue.clear();
     m_rsiProposalBusy = false;
+    m_metricQueue.clear();
+    m_metricJobActive = false;
+    m_taskPoolKeys.clear();
     for (const QString &tid : m_reservedProfiles.keys())
         releaseTaskProfile(tid);
     m_state.status = status;
@@ -3294,10 +3421,15 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     // Nothing stays on the disk: the result is in the refs of the run (ADR-0023). Git refuses to remove a checkout that
     // has something else, and then it stays.
     util::runInWorker(this, [repo = m_state.repoRoot, integration = m_integrationDir, slotsRoot = m_opts.slotsFolder,
-                             held = std::exchange(m_taskSlots, {}), holding = m_runDir + QStringLiteral("/kept")]() mutable {
+                             held = std::exchange(m_taskSlots, {}),
+                             idleHeld = std::exchange(m_idleWarmSlots, {}),
+                             holding = m_runDir + QStringLiteral("/kept")]() mutable {
         for (auto it = held.cbegin(); it != held.cend(); ++it)
             workspace::releaseSlot(it.value(), QString());
         held.clear();
+        for (auto it = idleHeld.cbegin(); it != idleHeld.cend(); ++it)
+            workspace::releaseSlot(it.value(), QString());
+        idleHeld.clear();
         QStringList left;
         QString why;
         if (QFileInfo::exists(integration)) {

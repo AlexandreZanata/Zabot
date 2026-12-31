@@ -47,6 +47,7 @@ struct SessionConfig {
     QString systemPrompt;
     QString resumeSessionId;
     QString newSessionNote;         // put before the prompt when the agent starts without the earlier conversation
+    bool freshSession = false;      // reuse warm ACP process but open a fresh `session/new` (ADR-0027)
     bool allowPermissions = true;
     // Files that the agent asks Zabot to write (fs/write_text_file) do not pass through the sandbox (INV-08).
     std::function<bool(const QString &path, QString *reason)> mayWrite;

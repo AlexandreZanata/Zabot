@@ -466,6 +466,7 @@ void TstSession::deliversFromACopyAndDeletesIt()
 
     // The receipt opens the work again after the session is closed and git has forgotten the commit here.
     QVERIFY(b.ask("sessions/close", { { "session_id", id }, { "discard", true } }).ok);
+    QCOMPARE(b.slotFolders(), 0);
     const QString commit = a.r.value("commit").toString();
     const auto forgotten = [&]() { // again until the workspace, removed in the background, no longer points to the commit
         for (const QString &ref : b.repo.git({ "for-each-ref", "--format=%(refname)", "refs/zabot" }).split('\n', Qt::SkipEmptyParts))

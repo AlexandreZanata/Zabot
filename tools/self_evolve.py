@@ -189,17 +189,21 @@ def render_markdown(report):
         "",
         "## Scenario Results",
         "",
-        "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Kept/Disc | Time (s) | Verify | Anomalies |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Orch | Kept/Disc | Warm% | Tokens | Time (s) | Verify | Anomalies |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in report["scenarios"]:
         ind = r["independent"]
+        perf = r.get("perf", {})
         anom = ", ".join(sorted(r["anomalies"].keys())) or "none"
         vmark = "OK" if ind.get("verified_goal_met") else ("WARN" if ind.get("protected_intact") else "FAIL")
+        warm_s = f"{perf.get('warm_rate_pct', 0):.0f}%"
+        tok_s = str(perf.get("total_tokens", 0))
         lines.append(
             f"| `{r['id']}` | `{r.get('baseline')}` | `{r.get('target')}` | `{r.get('best_metric')}` | "
             f"`{ind.get('metric')}` | `{r.get('status')}` (`{r.get('rc')}`) | `{r.get('waves')}` | "
-            f"`{r.get('kept')}/{r.get('discarded')}` | `{r.get('wall_s')}` | `{vmark}` | {anom} |"
+            f"`{r.get('orch_turns', 0)}` | `{r.get('kept')}/{r.get('discarded')}` | `{warm_s}` | `{tok_s}` | "
+            f"`{r.get('wall_s')}` | `{vmark}` | {anom} |"
         )
 
     lines += ["", "## Model Pool Usage", "", "| Profile | Tasks | Completed | Failed | Cancelled | Kept |", "|---|---|---|---|---|---|"]
@@ -235,6 +239,34 @@ def summarize_anomalies(scenario_results):
                 if len(ent["samples"]) < 4:
                     ent["samples"].append(f"[{r['id']}] {sn}")
     return sorted(agg.values(), key=lambda x: (-HYGIENE_PENALTIES.get(x["kind"], 5) * x["count"], -x["count"], x["kind"]))
+
+
+def aggregate_perf(tasks_summary):
+    measured = 0
+    warm = 0
+    total_tokens = 0
+    first_events = []
+    dispatches = []
+    for t in tasks_summary:
+        u = t.get("usage")
+        if not isinstance(u, dict) or not u:
+            continue
+        measured += 1
+        if u.get("warm"):
+            warm += 1
+        total_tokens += int(u.get("total_tokens", 0) or 0)
+        if u.get("first_event_ms") is not None:
+            first_events.append(float(u["first_event_ms"]))
+        if u.get("dispatch_latency_us") is not None:
+            dispatches.append(float(u["dispatch_latency_us"]))
+    return {
+        "measured_tasks": measured,
+        "warm_tasks": warm,
+        "warm_rate_pct": round(100.0 * warm / measured, 1) if measured else 0.0,
+        "total_tokens": total_tokens,
+        "avg_first_event_ms": round(sum(first_events) / len(first_events), 1) if first_events else None,
+        "avg_dispatch_us": round(sum(dispatches) / len(dispatches), 1) if dispatches else None,
+    }
 
 
 def aggregate_pool_usage(scenario_results):
@@ -468,6 +500,7 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
         "improved": improved_over(independent.get("metric"), run_state.get("baseline_metric"), sc["direction"]),
         "independent": independent,
         "anomalies": anomalies,
+        "perf": aggregate_perf(tasks_summary),
         "tasks_summary": tasks_summary,
         "stdout_tail": stdout_tail,
         "stderr_tail": stderr_tail,

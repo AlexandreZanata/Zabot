@@ -129,6 +129,13 @@ private:
         hub::ToolReply reply;
     };
 
+    struct MetricJob {
+        QString cwd;
+        int samples = 1;
+        QString logTag;
+        std::function<void(bool ok, std::optional<double> val, const QList<double> &raw, const QString &err)> done;
+    };
+
     struct RsiProposal {
         QString taskId;
         QString candidateRev;
@@ -174,6 +181,7 @@ private:
     void runMetricCheck(std::function<void(bool ok, std::optional<double> val, const QString &err)> done);
     void runMetricSamples(const QString &cwd, int samples, const QString &logTag,
                           std::function<void(bool ok, std::optional<double> val, const QList<double> &raw, const QString &err)> done);
+    void drainMetricQueue();
     void runMetricSampleStep(const QString &cwd, int remaining, const QString &logTag, QList<double> acc,
                              std::function<void(bool ok, std::optional<double> val, const QList<double> &raw, const QString &err)> done);
     bool isBetterMetric(double candidate, std::optional<double> best) const;
@@ -240,6 +248,7 @@ private:
     hub::Principal m_orchPrincipal;
     QHash<QString, hub::Principal> m_taskPrincipals;
     QHash<QString, QString> m_taskEfforts;
+    QHash<QString, QString> m_taskPoolKeys;     // taskId -> AgentPool key (may be reusable slot-* key)
     QHash<QString, QString> m_reservedProfiles; // taskId -> profileId held for router busySessions accounting
     QString m_orchEffort;
     QHash<QString, QString> m_pendingBusReplies;
@@ -250,6 +259,8 @@ private:
     bool m_orchDoneWave = false;
     bool m_needWakeup = false;
     bool m_metricRunning = false;
+    bool m_metricJobActive = false;
+    QList<MetricJob> m_metricQueue;
     bool m_rsiBaselineRunning = false;
     bool m_rsiProposalBusy = false;
     bool m_waveImproved = false;
@@ -266,6 +277,7 @@ private:
     qint64 m_startedMs = 0;
     // Slots of the running writers, and the tasks that wait for one.
     QHash<QString, workspace::Slot> m_taskSlots;
+    QHash<int, workspace::Slot> m_idleWarmSlots; // locked slots kept for warm ACP worker reuse (ADR-0027)
     QHash<QString, qint64> m_slotWaiters;
     QHash<QString, bool> m_slotAsking;   // request in progress -> something changed since it was made
     QTimer m_slotTimer;

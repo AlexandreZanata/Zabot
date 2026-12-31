@@ -28,6 +28,11 @@ public:
                         const QString &mode, const QJsonArray &mcpServers = {},
                         const QString &systemPrompt = QString(),
                         const QString &resumeSessionId = QString());
+    // Opens a fresh ACP session (`session/new`) on an already-initialized running process,
+    // skipping OS spawn, sandbox setup, runtime startup, and `initialize` (ADR-0027, SLO-03/SLO-04).
+    void startFreshSession(const QString &model, const QString &effort,
+                           const QString &mode, const QString &systemPrompt,
+                           const QString &logPath = QString());
     void prompt(const QJsonArray &blocks);
     void cancel();
     void stopProcess();
@@ -69,6 +74,7 @@ public:
     void setConfigOption(const QString &id, const QJsonValue &value, const ConfigReply &reply);
 
     bool isRunning() const;
+    bool isInitialized() const { return m_initialized; }
     bool isReady() const { return m_ready; }
     bool isPromptActive() const { return m_promptActive; }
     QString sessionId() const { return m_sessionId; }
@@ -143,6 +149,7 @@ private:
     QString m_acpServerName;
     QString m_acpInstructions;
     QJsonArray m_acpTools;
+    QJsonObject m_agentCaps;
     std::function<QJsonArray(const QJsonObject &)> m_mcpServerFactory;
     QHash<QString, QJsonValue> m_mcpPending;
     QList<QPair<QString, QJsonValue>> m_configQueue;

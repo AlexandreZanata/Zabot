@@ -255,28 +255,50 @@ void DevSession::onIdle()
         });
 }
 
+void DevSession::runAfterCheckpoints(std::function<void()> fn)
+{
+    if (m_checkpointsInFlight <= 0) {
+        fn();
+        return;
+    }
+    m_afterCheckpoint.append(std::move(fn));
+}
+
 // Keeps the files of the turn in a ref, for the undo and for a session that is opened again. A session that changed
 // nothing gives the project folder back.
 void DevSession::checkpoint()
 {
+    if (m_closing)
+        return;
     const QJsonObject r = row();
     const QString base = r.value("base_snapshot").toString();
     if (base.isEmpty())
         return;
     const QString folder = r.value("folder").toString();
     const QString ref = refPrefix() + s("/turn-%1").arg(r.value("turns").toInt());
+    ++m_checkpointsInFlight;
     util::runInWorker(this, [folder, ref, base]() {
         workspace::Snapshot snap = workspace::snapshotFolder(folder, ref, s("zabot: end of a turn"));
         if (snap.ok && util::git(folder, { s("diff"), s("--quiet"), base, snap.commit }).ok())
             snap.tree.clear(); // same files as before the session
         return snap;
     }, [this](const workspace::Snapshot &snap) {
-        if (!snap.ok)
-            return;
-        update(s("changed = ?1"), { snap.tree.isEmpty() ? 0 : 1 });
-        if (snap.tree.isEmpty() && m_state == s("idle") && row().value("folder_kind").toString() == s("project"))
-            update(s("base_snapshot = '', base_head = ''"), {});
-        m_service.announce(s("dev.changes_updated"), m_id, {});
+        --m_checkpointsInFlight;
+        if (!m_closing && snap.ok) {
+            update(s("changed = ?1"), { snap.tree.isEmpty() ? 0 : 1 });
+            if (snap.tree.isEmpty() && m_state == s("idle") && row().value("folder_kind").toString() == s("project"))
+                update(s("base_snapshot = '', base_head = ''"), {});
+            m_service.announce(s("dev.changes_updated"), m_id, {});
+        }
+        if (m_checkpointsInFlight == 0 && !m_afterCheckpoint.isEmpty()) {
+            const QList<std::function<void()>> pending = std::exchange(m_afterCheckpoint, {});
+            const QPointer<DevSession> self(this);
+            for (const auto &fn : pending) {
+                if (!self)
+                    break;
+                fn();
+            }
+        }
     });
 }
 
@@ -846,27 +868,35 @@ void DevSession::finishDelivery(const QJsonObject &given, const QString &memoryP
             finished({});
             return;
         }
-        util::runInWorker(this, [folder = d.value("root_path").toString(), base = row().value("base_snapshot").toString(),
-                                 safety = refPrefix() + s("/delivered-files")]() { return workspace::returnFolderTo(folder, base, safety); },
-                          [this, finished](const workspace::FolderChange &c) {
-            say(s("system"), c.ok ? s("A pasta do projeto voltou ao estado de antes da sessão. O trabalho está no GitHub.")
-                                  : s("A pasta do projeto ficou como estava: %1").arg(c.error));
-            finished({});
+        runAfterCheckpoints([this, folder = d.value("root_path").toString(), base = row().value("base_snapshot").toString(),
+                             safety = refPrefix() + s("/delivered-files"), finished]() {
+            if (m_closing)
+                return;
+            util::runInWorker(this, [folder, base, safety]() { return workspace::returnFolderTo(folder, base, safety); },
+                              [this, finished](const workspace::FolderChange &c) {
+                say(s("system"), c.ok ? s("A pasta do projeto voltou ao estado de antes da sessão. O trabalho está no GitHub.")
+                                      : s("A pasta do projeto ficou como estava: %1").arg(c.error));
+                finished({});
+            });
         });
         return;
     }
     // The agents leave the folder first; the check of who uses it is repeated right before the removal.
-    stopEngine();
-    util::runInWorker(this, [slot = std::exchange(m_slot, {}), path = d.value("root_path").toString(), commit = d.value("commit").toString(), holding]() mutable {
-        Cleaned c;
-        if (slot.valid()) // not after a restart: then nobody holds it
-            workspace::releaseSlot(std::exchange(slot, {}), commit);
-        QString why;
-        c.bytes = workspace::discardIdleSlot(path, holding, &why);
-        if (c.bytes < 0)
-            c.kept = why;
-        return c;
-    }, finished);
+    runAfterCheckpoints([this, path = d.value("root_path").toString(), commit = d.value("commit").toString(), holding, finished]() {
+        if (m_closing)
+            return;
+        stopEngine();
+        util::runInWorker(this, [slot = std::exchange(m_slot, {}), path, commit, holding]() mutable {
+            Cleaned c;
+            if (slot.valid()) // not after a restart: then nobody holds it
+                workspace::releaseSlot(std::exchange(slot, {}), commit);
+            QString why;
+            c.bytes = workspace::discardIdleSlot(path, holding, &why);
+            if (c.bytes < 0)
+                c.kept = why;
+            return c;
+        }, finished);
+    });
 }
 
 // Now and then the memory role reads the recent pages and points out what repeats or contradicts (ADR-0024, item 5).
@@ -891,6 +921,10 @@ void DevSession::maybeReviewMemory()
 
 void DevSession::close(bool discard, Callback reply)
 {
+    if (m_closing) {
+        reply(false, {}, -32000, s("A sessão já está sendo fechada."));
+        return;
+    }
     const QJsonObject r = row();
     if (m_state == s("delivering")) {
         reply(false, {}, -32000, s("A entrega está em andamento."));
@@ -902,6 +936,7 @@ void DevSession::close(bool discard, Callback reply)
         reply(false, { { "needs_discard", true } }, -32000, s("Esta sessão tem trabalho que não foi entregue em uma cópia temporária."));
         return;
     }
+    m_closing = true;
     stop();
     auto closed = [this, reply, r, pending, temporary]() {
         const QString kept = pending && temporary ? refPrefix() : QString();
@@ -911,18 +946,24 @@ void DevSession::close(bool discard, Callback reply)
         reply(true, { { "kept_in", kept } }, 0, {});
         m_service.forget(m_id);
     };
-    if (!m_slot.valid()) {
-        closed();
-        return;
-    }
-    util::runInWorker(this, [slot = std::exchange(m_slot, {}), ref = refPrefix() + s("/closed"), holding = m_service.holdingFolder() + s("/%1-%2").arg(DevStore::nowMs()).arg(m_id)]() mutable {
-        const QString path = slot.path;
-        // The last state stays in a ref, so that a mistake can be undone.
-        const workspace::Snapshot last = workspace::snapshotFolder(path, ref, s("zabot: when the session was closed"));
-        workspace::releaseSlot(std::exchange(slot, {}), last.commit);
-        QString why;
-        return workspace::discardIdleSlot(path, holding, &why);
-    }, [closed](qint64) { closed(); });
+    runAfterCheckpoints([this, closed]() {
+        if (!m_slot.valid()) {
+            closed();
+            return;
+        }
+        util::runInWorker(this, [slot = std::exchange(m_slot, {}), ref = refPrefix() + s("/closed"),
+                                 holding = m_service.holdingFolder() + s("/%1-%2").arg(DevStore::nowMs()).arg(m_id)]() mutable {
+            const QString path = slot.path;
+            // The last state stays in a ref, so that a mistake can be undone.
+            const workspace::Snapshot last = workspace::snapshotFolder(path, ref, s("zabot: when the session was closed"));
+            workspace::releaseSlot(std::exchange(slot, {}), last.commit);
+            QString why;
+            const qint64 freed = workspace::discardIdleSlot(path, holding, &why);
+            if (freed < 0)
+                qWarning("DevSession::close: discardIdleSlot(%s) failed: %s", qPrintable(path), qPrintable(why));
+            return freed;
+        }, [closed](qint64) { closed(); });
+    });
 }
 
 } // namespace zabot::dev

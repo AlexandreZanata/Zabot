@@ -122,9 +122,10 @@ def test_hill_climb(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
         data = os.path.join(td, "data")
+        trace = os.path.join(td, "hill_trace.jsonl")
         cfg_path = os.path.join(td, "cfg.json")
         with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(base_config(repo, "hill_climb"), f)
+            json.dump(base_config(repo, "hill_climb", trace=trace), f)
         r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "hill-1"])
         assert_eq(r.returncode, 0, f"hill_climb rc (stdout={r.stdout}\nstderr={r.stderr})")
         st = load_run_state(data, "hill-1")
@@ -133,6 +134,19 @@ def test_hill_climb(zabotctl):
         assert_eq(st["best_metric"], 40, "hill_climb best_metric")
         assert_eq(st["rsi_kept"], 2, "hill_climb kept")
         assert_eq(st["rsi_wave"], 2, "hill_climb wave count")
+        # Wave 2 worker must reuse the warm ACP process via fresh session/new (ADR-0027 Perf #1).
+        tasks = st["graph"]["tasks"]
+        wave2 = [t for t in tasks if t.get("wave") == 2]
+        assert wave2 and wave2[0].get("usage", {}).get("warm") is True, f"expected wave 2 warm reuse, got {wave2}"
+        sess_events = []
+        with open(trace, encoding="utf-8") as f:
+            for line in f:
+                ev = json.loads(line)
+                if ev.get("event") == "session/new":
+                    sess_events.append(ev)
+        assert len(sess_events) >= 2, f"expected >=2 session/new events, got {sess_events}"
+        assert sess_events[0]["pid"] == sess_events[1]["pid"], f"expected same worker PID across waves: {sess_events}"
+        assert sess_events[0]["sid"] != sess_events[1]["sid"], f"expected fresh sessionId per task: {sess_events}"
         tsv = open(os.path.join(data, "runs", "hill-1", "results.tsv"), encoding="utf-8").read()
         assert "baseline" in tsv and "kept" in tsv, tsv
         head_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
@@ -204,7 +218,9 @@ def test_parallel_competing_pool(zabotctl):
         with open(trace, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
-                    labels.add(json.loads(line)["label"])
+                    ev = json.loads(line)
+                    if "event" not in ev and "label" in ev:
+                        labels.add(ev["label"])
         assert labels == {"w1", "w2"}, f"expected both pool models used, got {labels}"
 
 

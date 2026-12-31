@@ -450,8 +450,22 @@ private slots:
         QCOMPARE(cfg->maxOrchestratorTurns, 0);
         QCOMPARE(cfg->rsi.maxWaves, 0);
         QCOMPARE(cfg->rsi.selectionMode, QStringLiteral("best_candidate"));
+        QVERIFY(cfg->rsi.serializeMetrics);
+        QVERIFY(cfg->rsi.warmSlots);
         QVERIFY(cfg->rsi.protectedPaths.contains(QStringLiteral(".zabot/")));
         QVERIFY(cfg->rsi.protectedPaths.contains(QStringLiteral("bench/")));
+
+        // Explicit false overrides for serialize_metrics and warm_slots.
+        QJsonObject overrideObj = okObj;
+        QJsonObject rsiOv = overrideObj.value("rsi").toObject();
+        rsiOv.insert("serialize_metrics", false);
+        rsiOv.insert("warm_slots", false);
+        overrideObj.insert("rsi", rsiOv);
+        QStringList errs4;
+        const auto cfgOv = orchestrator::loadOrchestratorConfigFromJson(overrideObj, td.path(), QString(), &errs4);
+        QVERIFY2(cfgOv.has_value(), qPrintable(errs4.join(QStringLiteral("; "))));
+        QVERIFY(!cfgOv->rsi.serializeMetrics);
+        QVERIFY(!cfgOv->rsi.warmSlots);
     }
 
     void routerSpreadsParallelPoolAndRespectsBusy()

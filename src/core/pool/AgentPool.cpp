@@ -461,12 +461,35 @@ void AgentPool::runTurn(const SessionConfig &cfg, const QString &prompt, int tim
     e->stepBudgetExceeded = false;
     e->cancelRequested = false;
 
-    const bool warm = e->client && e->client->isRunning() && e->client->isReady();
+    const bool warmProcess = e->client && e->client->isRunning() && e->client->isInitialized();
+    const bool reuseFresh = cfg.freshSession && warmProcess;
+    const bool warm = reuseFresh || (e->client && e->client->isRunning() && e->client->isReady());
     e->warmAtDispatch = warm;
     appendLog(e->cfg.logPath, QStringLiteral("\n--- prompt (%1, %2) ---\n%3\n")
                                       .arg(QDateTime::currentDateTime().toString(Qt::ISODate),
-                                           warm ? QStringLiteral("quente") : QStringLiteral("fria"), prompt));
-    if (!e->client || !e->client->isRunning()) {
+                                           reuseFresh ? QStringLiteral("quente/nova-sessão")
+                                                      : (warm ? QStringLiteral("quente") : QStringLiteral("fria")),
+                                           prompt));
+    if (reuseFresh) {
+        if (cfg.mayWrite) {
+            e->client->setPolicyCheck([mayWrite = cfg.mayWrite](const QString &action, const QString &target, QString *reason) {
+                return action != QLatin1String("fs.write") || mayWrite(target, reason);
+            });
+        } else {
+            e->client->setPolicyCheck({});
+        }
+        if (!cfg.mcpTools.isEmpty()) {
+            e->client->setAcpMcpTools(cfg.mcpServerName, cfg.mcpTools);
+            if (!cfg.mcpInstructions.isEmpty())
+                e->client->setAcpMcpInstructions(cfg.mcpInstructions);
+        }
+        if (cfg.mcpServerFactory)
+            e->client->setMcpServerFactory(cfg.mcpServerFactory);
+        e->client->setExtraOptions(cfg.profile.options);
+        e->clientReady = false;
+        e->turnsInSession = 0;
+        e->client->startFreshSession(cfg.profile.model, cfg.profile.effort, cfg.profile.mode, cfg.systemPrompt, cfg.logPath);
+    } else if (!e->client || !e->client->isRunning()) {
         evictIfNeeded(cfg.key);
         spawnClient(e);
     }
@@ -502,7 +525,9 @@ void AgentPool::renewSession(const QString &key)
 
 bool AgentPool::maybeRetryColdInit(Entry *e, const QString &reason)
 {
-    if (!e || !e->busy() || e->cancelRequested || e->timedOut || e->warmAtDispatch || e->sawOutput)
+    if (!e || !e->busy() || e->cancelRequested || e->timedOut || e->sawOutput)
+        return false;
+    if (e->warmAtDispatch && (!e->cfg.freshSession || e->clientReady))
         return false;
     if (e->initRetriesUsed >= m_initRetryCount)
         return false;

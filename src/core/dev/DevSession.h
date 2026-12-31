@@ -78,6 +78,7 @@ private:
     void onTurnFinished(bool ok, const QString &text, const QString &error);
     void onIdle();
     void checkpoint();
+    void runAfterCheckpoints(std::function<void()> fn);
 
     Sql holdDelivery(const QJsonObject &delivery) const;
     void afterPush(const DeliveryResult &result, const QJsonObject &options);
@@ -105,6 +106,9 @@ private:
     QTimer m_streamTimer;
     QJsonObject m_deliverOptions;
     bool m_deliverQueued = false;
+    int m_checkpointsInFlight = 0;
+    QList<std::function<void()>> m_afterCheckpoint;
+    bool m_closing = false;
 };
 
 } // namespace zabot::dev

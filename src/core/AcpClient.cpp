@@ -50,6 +50,44 @@ void AcpClient::connectSession(const QString &cwd, const QString &model, const Q
     m_firstPrompt = true;
 }
 
+void AcpClient::startFreshSession(const QString &model, const QString &effort,
+                                  const QString &mode, const QString &systemPrompt,
+                                  const QString &logPath)
+{
+    if (!isRunning() || !m_initialized || m_promptActive)
+        return;
+    if (!logPath.isEmpty())
+        m_logPath = logPath;
+    m_requestedModel = model;
+    m_requestedEffort = effort;
+    m_requestedMode = mode;
+    m_systemPrompt = systemPrompt;
+    m_resumeSessionId.clear();
+    m_replaying = false;
+    m_ready = false;
+    m_sessionId.clear();
+    m_retriedSystemPrompt = false;
+    m_firstPrompt = true;
+    m_hasPendingPrompt = false;
+    m_pendingPrompt = QJsonArray();
+    m_configQueue.clear();
+    m_mcpPending.clear();
+
+    if (m_mcpServerFactory) {
+        m_mcpServers = m_mcpServerFactory(m_agentCaps);
+    } else if (!m_acpTools.isEmpty()) {
+        m_mcpServers = QJsonArray();
+        QJsonObject server;
+        server.insert("type", "acp");
+        server.insert("name", m_acpServerName.isEmpty() ? QStringLiteral("zabot") : m_acpServerName);
+        server.insert("serverId", m_acpServerName.isEmpty() ? QStringLiteral("zabot") : m_acpServerName);
+        m_mcpServers.append(server);
+    }
+
+    const bool withSp = !m_systemPrompt.isEmpty() && m_supportsSystemPrompt;
+    sendNewSessionRequest(withSp);
+}
+
 void AcpClient::start(const QString &program, const QStringList &args, const QString &cwd,
                       const QProcessEnvironment &env, const QString &logPath)
 {
@@ -101,6 +139,7 @@ void AcpClient::start(const QString &program, const QStringList &args, const QSt
         m_initialized = true;
         const QJsonObject initResult = msg.value("result").toObject();
         const QJsonObject agentCaps = initResult.value("agentCapabilities").toObject();
+        m_agentCaps = agentCaps;
         const QJsonObject sessCaps = agentCaps.value("sessionCapabilities").toObject();
         m_supportsSystemPrompt = sessCaps.contains("systemPrompt") && !sessCaps.value("systemPrompt").isNull();
         m_canLoadSession = agentCaps.value("loadSession").toBool(false);

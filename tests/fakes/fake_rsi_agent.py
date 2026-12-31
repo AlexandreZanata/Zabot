@@ -256,6 +256,10 @@ def main():
             for s in params.get("mcpServers", []):
                 MCP_SERVERS[s.get("name", "")] = s
             sid = params.get("sessionId") or str(uuid.uuid4())
+            if ARGS.trace:
+                with LOCK:
+                    with open(ARGS.trace, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"event": method, "pid": os.getpid(), "sid": sid, "label": ARGS.label}) + "\n")
             send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": sid}})
         elif method == "session/prompt":
             threading.Thread(target=handle_prompt, args=(msg, cwd), daemon=True).start()

@@ -25,6 +25,8 @@ struct RsiConfig {
     int stallThreshold = 3;     // emit rsi_stalled & pivot/escalate at stallThreshold * 2^k waves without improvement
     QStringList protectedPaths{ QStringLiteral(".zabot/") };
     bool rejectBinaryFiles = true;
+    bool serializeMetrics = true; // run metric commands one at a time so CPU-timed benchmarks do not contend
+    bool warmSlots = true;        // reuse running ACP processes across waves via session/new on disposable slots
     QString selectionMode = QStringLiteral("best_candidate"); // "best_candidate" | "wave_integrate"
     int pauseS = 0;             // optional pause between waves (0 = immediate, event-driven QTimer)
 };

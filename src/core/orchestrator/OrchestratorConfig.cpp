@@ -388,6 +388,8 @@ std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObje
         cfg.rsi.sessionMaxTurns = qMax(0, rsiObj.value("session_max_turns").toInt(8));
         cfg.rsi.stallThreshold = qMax(1, rsiObj.value("stall_threshold").toInt(3));
         cfg.rsi.rejectBinaryFiles = rsiObj.value("reject_binary_files").toBool(true);
+        cfg.rsi.serializeMetrics = rsiObj.value("serialize_metrics").toBool(true);
+        cfg.rsi.warmSlots = rsiObj.value("warm_slots").toBool(true);
         cfg.rsi.pauseS = qMax(0, rsiObj.value("pause_s").toInt(0));
         const QString sel = rsiObj.value("selection_mode").toString(QStringLiteral("best_candidate")).trimmed().toLower();
         if (sel == QLatin1String("best_candidate") || sel == QLatin1String("wave_integrate"))
