@@ -22,12 +22,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
       CCACHE_MAXSIZE: 500M
       CCACHE_COMPRESS: 'true'
       CCACHE_COMPRESSLEVEL: '6'
       CCACHE_COMPILERCHECK: content
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
     steps:
@@ -96,6 +94,9 @@ jobs:
           -DPython3_EXECUTABLE="$(command -v python)"
 
       - name: Build
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
         run: |
           ccache --zero-stats
           cmake --build build -j "$(nproc)"
@@ -114,12 +115,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     continue-on-error: true
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
       CCACHE_MAXSIZE: 500M
       CCACHE_COMPRESS: 'true'
       CCACHE_COMPRESSLEVEL: '6'
       CCACHE_COMPILERCHECK: content
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
     steps:
@@ -143,6 +142,9 @@ jobs:
           modules: 'qtwebengine qtwebchannel qtpositioning qtpdf'
           cache: true
       - name: Configure and build full app
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
         run: |
           ccache --zero-stats
           cmake -S . -B build-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DZABOT_BUILD_APP=ON
