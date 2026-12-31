@@ -87,3 +87,13 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** only explicit `orchestration.rsi_wave_reverted` events count as `wave_regression`; added `self_evolve.py self-test` assertions that a normal discarded candidate is not flagged while a wave revert is (failed before, passes after).
 - **Commit:** `bed6e8f` (`fix(self-evolve): stop flagging normal discarded candidates as regressions`); GitHub Actions run `52899697225` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 7 — 2026-12-31 00:23-04
+
+- **Scenarios:** `compression-random` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`, `0` anomalies)
+  - `compression-random`: baseline `1` → best `6.1382` (independent `6.1499` vs target `4.0`), `goal_met` (`rc=0`), 1 wave, 1 kept, `136620` tokens, `189.57 s`, verify `OK` (improved from Cycle 2 `231.43 s`).
+- **Defect found (inspection of harness log scanning):** `tools/self_evolve.py` treated any log containing the literal `tempo limite` (or `timeout` in a metric log) as `timeout_or_hang`, so an agent merely discussing timeouts in prose could add a false 20-point hygiene penalty; previous `primes-hard` logs were flagged from prompt/tool text rather than an engine timeout marker.
+- **Fix:** detect only the engine pool response marker `--- resposta [timeout` or `Turno do orquestrador falhou (timeout)` in logs; added `self_evolve.py self-test` cases proving prose is ignored and the real marker is still flagged (failed before, passes after).
+- **Commit:** `7ea13f4` (`fix(self-evolve): detect only engine timeout markers in logs`); GitHub Actions run `52900650680` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
