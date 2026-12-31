@@ -342,6 +342,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** unit test fails before (cancel takes 5 s > 2 s timeout) → passes after in `3 ms`; live `routes-hard` verified (`43770.0`, `fitness=1000`).
 - **Commit:** `854f30d` (`fix(goals): honor cancel while process is starting`); GitHub Actions run `52965905528` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 29 — 2026-12-31 08:42-04
+
+- **Scenarios:** `primes-hard` (`--auto-profile value`).
+- **Live run invalidated externally:** a concurrent session cleaned `/tmp/zabot-evolve-*` mid-run, deleting the scenario temporary repository/workspace and the report output directory. Result: `status=stopped`, `rc=-9`, baseline `712.427` → reported best `0.849`, `independent=None`, `verified=False`, anomalies `cooldown_or_quota`, `stall_triggered`, `workspace_failed`, `timeout_or_hang`; `self_evolve.py` then crashed with `FileNotFoundError` writing `evolution-report.json` because the out directory had been removed. Retry was protected under `/tmp/opencode` for later cycles.
+- **Defect 1 found (inspection + parity test):** runtime MCP schemas lacked constraints already documented: `artifact_put` and `artifact_get` had no `oneOf` requirement, `handoff.to` had no destination `pattern`, and `artifact_get.sha256` had no hex `pattern`.
+  - **Fix:** added `oneOf`/patterns to `HubServer::allToolSchemas()` and extended `hubSchemaMatchesDocs` to compare `oneOf` and top-level property `pattern`s across all tools (failed before: missing constraints; passes after).
+- **Defect 2 found (base validation flake under host load):** `goals_e2e_3` repeatedly failed `test_paired_measurement_with_async_lanes` (`a faixa rápida devia melhorar o best várias vezes`); isolated retries passed. Slow-lane fake delay was 5 s while the fast lane had to complete ≥3 improvements, too tight under host load average ~75–110.
+  - **Fix:** widened slow-lane delays in the three async-lane timing tests (`5 s`/`4 s` → `12 s`, weak `2.5 s` → `6 s`); full `ctest -j4` 21/21 passed after.
+- **Numbers before → after:** `hubSchemaMatchesDocs` failures (missing `oneOf`/patterns) → passes; recurring `goals_e2e_3` load flake → full `ctest -j4` 21/21 in `206.23 s`; live `primes-hard` validation deferred to the Cycle 39 performance battery (protected paths).
+- **Commits:** `8eebcec` (`fix(hub): enforce documented schema constraints at runtime`), `13517f0` (`test(goals): widen async lane timing margins under load`); GitHub Actions run `52973826484` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (combined with parallel `origin/main` soft-timeout/primes-hard changes), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
