@@ -619,6 +619,13 @@ def cmd_self_test(_args):
     md = render_markdown(report)
     assert "1000/1000" in md and "steps" in md, md
 
+    # Noisy timing scenarios must confirm near-target claims on fresh samples before claiming goal_met.
+    suite_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench", "rsi", "suite.json")
+    with open(suite_path, encoding="utf-8") as fh:
+        suite = {sc["id"]: sc for sc in json.load(fh)["scenarios"]}
+    assert suite["pairs"]["samples"] >= 3 and suite["pairs"]["confirm_samples"] > 0, suite["pairs"]
+    assert suite["primes-hard"]["confirm_samples"] > 0, suite["primes-hard"]
+
     # Verify hygiene penalty lowers score on unverified claim & commit error.
     bad_ind = {"verified_goal_met": False, "protected_intact": False, "slot_leak": True,
                "leftover_paths": ["/tmp/x"], "reason": "protected path modified"}

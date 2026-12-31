@@ -177,7 +177,7 @@
       "max_waves": 8,
       "max_concurrent": 2,
       "samples": 1,
-      "confirm_samples": 0,
+      "confirm_samples": 3,
       "min_delta": 0.01,
       "selection": "best_candidate",
       "turn_timeout_s": 240
@@ -194,8 +194,8 @@
       "protected": ["bench/", "tests/"],
       "max_waves": 6,
       "max_concurrent": 2,
-      "samples": 1,
-      "confirm_samples": 0,
+      "samples": 3,
+      "confirm_samples": 5,
       "min_delta": 0.02,
       "selection": "best_candidate",
       "turn_timeout_s": 240
