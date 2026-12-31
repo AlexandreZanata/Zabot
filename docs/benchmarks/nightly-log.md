@@ -62,3 +62,17 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** Cycle 3 `pairs` reported best `1.354` / independent `1.548` → `unverified_claim` (fitness `610`); Cycle 4 re-run `pairs` reported best `0.942` / independent `0.922`, `goal_met` verified (`rc=0`, `176.45 s`, verify `OK`, fitness `1000/1000`).
 - **Commit:** `35b0485` (`test(rsi): confirm noisy pairs and primes-hard target claims`); GitHub Actions run `52896848301` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 5 — 2026-12-31 00:02-04
+
+- **Scenarios:** `knapsack`, `routes` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `knapsack`: baseline `11684` → best `14923` (independent `14923.0`), `goal_met` (`rc=0`), 1 wave, `24.97 s`, verify `OK`.
+  - `routes`: baseline `434258` → best `43343` (independent `43343.0`), `goal_met` (`rc=0`), 1 wave, `132.92 s`, verify `OK`.
+- **Defect found (inspection of live `lru` debug run):** when the initial orchestrator profile hit the free-tier quota, failover started a new orchestrator turn with `wakeupOrchestratorPrompt()` rather than retrying the failed prompt. The failover profile received only the “Placar RSI” reminder (no `## Meta`, goal, repository state or model pool context), producing 2 orchestrator turns and risking tasks for the wrong goal; same path applied to non-initial failures and cooldown retries.
+- **Fix:** replay `m_lastPrompt` on orchestrator failover and use it for the RSI cooldown retry, matching the conversation-mode retry behavior.
+- **Numbers before → after (`quota_failover` regression in `tests/orchestrator/test_rsi_e2e.py`):** before `rc=4`, `status=limit_reached`, `best=100`, failover chunk “Contexto inicial ausente” (`0.25 s`); after `rc=0`, `status=goal_met`, `best=40`, 2 orchestrator turns (`0.45 s`).
+- **Live re-run (`lru`, `--keep-tmp`):** `goal_met` verified (`9 → 0`, independent `0.0`, `34.6 s`, 1 wave, `50869` tokens); failover orchestrator log now contains the full `## Meta` initial prompt (before it contained only the placard). Free-tier quota exhaustion now fails over cleanly without losing context.
+- **CI follow-up:** first push `386b979` failed `orchestrator_e2e` (`test_transport_http` found the integration worktree still listed: sandbox children briefly held its cwd/fds after `shutdownAll()`). Fixed in `48b95d0` by waiting up to 5 s for `processUsing(integration)` to clear in `finishRun()` before `removeWorktree()`; `orchestrator_e2e` passed 5/5 repeated local runs and CI run `52899368990` is green.
+- **Commits:** `386b979` (`fix(orchestrator): replay failed prompt on orchestrator failover`) + `48b95d0` (`fix(orchestrator): wait for agent processes before removing integration checkout`).
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
