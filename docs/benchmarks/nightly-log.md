@@ -379,6 +379,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** deterministic unit fails before → passes after; live battery verified `2/2` (`steps 15`, `lru 0`, `fitness=1000`).
 - **Commit:** `a03fa72` (`fix(orchestrator): normalize resumed task workspace mode`); GitHub Actions run `52977567011` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 32 — 2026-12-31 10:00-04
+
+- **Scenarios:** `aggregation`, `csv` (`--auto-profile balanced`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `41766` tokens, `67.64 s`, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `42991` tokens, `66.90 s`, verify `OK`.
+- **Defect found (schema parity test extension):** runtime MCP schemas omitted documented array constraints: `task_status.task_ids`/`task_wait.task_ids` had no `minItems`/`maxItems`/`uniqueItems`, `task_create.depends_on` had no `maxItems`/`uniqueItems`, `board_read.keys` had no `maxItems`.
+- **Fix:** extended `propStrArray` with optional limits and applied them to the four tools; `tst_connector_gate` `hubSchemaMatchesDocs` now compares `minItems`/`maxItems`/`uniqueItems` (failed before: missing constraints; passes after).
+- **Numbers before → after:** parity assertions failed before → pass after; live battery verified `2/2`, `fitness=1000`.
+- **Commit:** `99b1994` (`fix(hub): enforce documented array schema constraints`); GitHub Actions run `52979308541` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
