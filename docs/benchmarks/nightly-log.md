@@ -248,3 +248,15 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** initial `lru` run: quota failover in stdout with `anomalies=[]`; re-run after fix (`--keep-tmp`): `status=goal_met`, `rc=0`, independent `0.0`, `anomalies=['cooldown_or_quota']`, `fitness=1000`.
 - **Commit:** `f08d31a` (`fix(self-evolve): detect quota failures in pool logs`); GitHub Actions run `52951834244` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, `self_evolve.py self-test` OK, secret scan clean.
+
+## Cycle 21 — 2026-12-31 07:01-04
+
+- **Scenarios:** `steps`, `lru` (`--auto-profile value`), pool `opencode-go/deepseek-v4.1-flash` + `opencode/deepseek-v4.1-flash-free`, `bwrap` + `zabot-sandbox`.
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both from free-tier orchestrator quota failover)
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 6 orchestrator turns, 5 kept, 80% warm, `176137` tokens, `78.43 s`, verify `OK`.
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 2 orchestrator turns, 1 kept, `52492` tokens, `82.38 s`, verify `OK`.
+- **Defect found (inspection of runtime MCP tool schemas):** `HubServer::allToolSchemas()` advertised stale contracts to agents: `task_wait.timeout_s` max `60` and description `60 s` while `toolTaskWait` accepts `300 s` and docs schema says `300`; `task_create` omitted the `budget` object and `algorithm`/`repair` roles; `agents_available.role` omitted `algorithm`/`heavy`/`repair`.
+- **Fix:** aligned runtime schemas (`task_wait` 300 s, `task_create` budget object + full role enum, `agents_available` full role enum) and the docs schema enum; added `hubToolSchemasMatchEngineContracts` unit test and extended `test_task_wait_timeout_contract` (fails before: timeout 60/missing budget/roles; passes after).
+- **Numbers before → after:** runtime schema assertions failed on old code (`timeout_s.maximum=60`, missing `budget`, missing roles) → pass; live `lru` re-run after fix `goal_met`, verified `0.0`, `25.92 s`, `anomalies=['cooldown_or_quota']`, `fitness=1000`.
+- **Commit:** `72af66f` (`fix(hub): align runtime tool schemas with engine contracts`); GitHub Actions run `52953450824` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
