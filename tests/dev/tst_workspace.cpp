@@ -6,6 +6,9 @@
 
 #include <QProcess>
 
+#include <thread>
+#include <vector>
+
 using namespace zabot::workspace;
 
 // Disposable workspaces (ADR-0023), against real git repositories in temporary folders.
@@ -19,6 +22,7 @@ private slots:
     void undoGivesTheFolderBack();
     void deliveryLeavesTheOwnersOldChangesOut();
     void slotsAreReusedAndNothingIsLost();
+    void parallelSlotCreationIsSerialized();
     void interruptedRemovalEnds();
     void slotNeedsFreeSpace();
     void removalChecks_data();
@@ -187,6 +191,33 @@ void TstWorkspace::slotsAreReusedAndNothingIsLost()
 }
 
 // Zabot stops in the middle of the removal of a slot, or right after it: the next try gets to the end.
+void TstWorkspace::parallelSlotCreationIsSerialized()
+{
+    TestRepo r;
+    const QString root = r.dir.filePath("slots");
+    const QString head = r.git({ "rev-parse", "HEAD" });
+    const int kThreads = 8;
+    for (int round = 0; round < 5; ++round) {
+        const QString rootRound = root + QStringLiteral("/r%1").arg(round);
+        SlotRequest rq{ rootRound, r.path, head, "parallel", kThreads, 0 };
+        std::vector<SlotAnswer> answers(kThreads);
+        std::vector<std::thread> threads;
+        threads.reserve(kThreads);
+        for (int i = 0; i < kThreads; ++i)
+            threads.emplace_back([&rq, &answers, i]() { answers[i] = takeSlot(rq); });
+        for (std::thread &t : threads)
+            t.join();
+        int valid = 0;
+        for (const SlotAnswer &a : answers) {
+            if (a.slot.valid())
+                ++valid;
+            else
+                qWarning("slot creation failed: %s", qPrintable(a.error));
+        }
+        QCOMPARE(valid, kThreads);
+    }
+}
+
 void TstWorkspace::interruptedRemovalEnds()
 {
     TestRepo r;

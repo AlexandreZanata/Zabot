@@ -19,6 +19,7 @@
 #include <QSaveFile>
 #include <QThread>
 
+#include <cerrno>
 #include <limits>
 
 #include <fcntl.h>
@@ -60,6 +61,25 @@ std::shared_ptr<SlotLock> tryLock(const QString &path)
         return nullptr;
     }
     return std::make_shared<SlotLock>(fd);
+}
+
+std::shared_ptr<SlotLock> lockExclusive(const QString &path)
+{
+    const int fd = ::open(path.toUtf8().constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return nullptr;
+    while (::flock(fd, LOCK_EX) != 0) {
+        if (errno == EINTR)
+            continue;
+        ::close(fd);
+        return nullptr;
+    }
+    return std::make_shared<SlotLock>(fd);
+}
+
+QString repoWorktreesLock(const QString &slotDir)
+{
+    return slotDir + QStringLiteral("/.worktrees.lock");
 }
 
 bool isWorktree(const QString &path) { return QFileInfo(path + QStringLiteral("/.git")).isFile(); }
@@ -167,9 +187,15 @@ SlotAnswer takeSlot(const SlotRequest &rq)
                 if (!QDir().rename(path, path + QStringLiteral(".old-%1").arg(QDateTime::currentMSecsSinceEpoch())))
                     return giveUp(QStringLiteral("A pasta %1 já existe.").arg(path));
             }
-            git(rq.repoRoot, { QStringLiteral("worktree"), QStringLiteral("prune") });
-            const CommandResult r = git(rq.repoRoot, { QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("--detach"),
-                                                       path, rq.rev }, 600000);
+            CommandResult r;
+            {
+                const std::shared_ptr<SlotLock> repoLock = lockExclusive(repoWorktreesLock(dir));
+                if (!repoLock)
+                    return giveUp(QStringLiteral("Não foi possível travar a criação de worktrees em %1.").arg(dir));
+                git(rq.repoRoot, { QStringLiteral("worktree"), QStringLiteral("prune") });
+                r = git(rq.repoRoot, { QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("--detach"),
+                                       path, rq.rev }, 600000);
+            }
             if (!r.ok())
                 return giveUp(QStringLiteral("Não foi possível criar a pasta temporária: %1").arg(r.failure()));
         }
@@ -209,8 +235,12 @@ qint64 discardIdleSlot(const QString &path, const QString &holdingDir, QString *
         const QString repo = readMeta(path).value("repo_root").toString();
         if (QFileInfo::exists(path) && !moveAway(path, holdingDir + QLatin1Char('/') + QFileInfo(path).fileName(), error))
             return -1;
-        if (!repo.isEmpty())
-            git(repo, { QStringLiteral("worktree"), QStringLiteral("prune") });
+        if (!repo.isEmpty()) {
+            const QString slotDir = QFileInfo(path).absolutePath();
+            const std::shared_ptr<SlotLock> repoLock = lockExclusive(repoWorktreesLock(slotDir));
+            if (repoLock)
+                git(repo, { QStringLiteral("worktree"), QStringLiteral("prune") });
+        }
         QFile::remove(metaPath(path));
         return 0;
     }
