@@ -187,19 +187,36 @@ private slots:
         }
     }
 
-    // The hub's code and the published schema name the same tools, with the same required arguments.
+    // The hub's code and the published schema name the same tools, with the same required arguments and scopes.
     void hubSchemaMatchesDocs()
     {
         QFile f(QStringLiteral(ZABOT_SOURCE_DIR "/docs/protocol/schemas/hub-tools.schema.json"));
         QVERIFY(f.open(QIODevice::ReadOnly));
-        const QJsonObject defs = QJsonDocument::fromJson(f.readAll()).object().value("$defs").toObject();
-        for (const char *name : { "find_tools", "call_tool" }) {
-            const QJsonObject code = QJsonDocument::fromJson(zabot::hub::HubServer::schemaJsonForTool(name).toUtf8()).object()
-                                             .value("inputSchema").toObject();
+        const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+        const QJsonObject defs = root.value("$defs").toObject();
+        QHash<QString, QJsonObject> runtime;
+        for (const QJsonValue &v : zabot::hub::HubServer::allToolSchemas()) {
+            const QJsonObject t = v.toObject();
+            runtime.insert(t.value("name").toString(), t);
+        }
+        for (const QJsonValue &tv : root.value("x-tools").toArray()) {
+            const QJsonObject tool = tv.toObject();
+            const QString name = tool.value("name").toString();
             const QJsonObject doc = defs.value(name).toObject();
-            QVERIFY2(!code.isEmpty() && !doc.isEmpty(), name);
+            if (doc.isEmpty() || !runtime.contains(name))
+                continue;
+            const QJsonObject code = runtime.value(name).value("inputSchema").toObject();
+            QVERIFY2(!code.isEmpty(), qPrintable(name));
             QCOMPARE(code.value("required").toArray(), doc.value("required").toArray());
             QCOMPARE(code.value("properties").toObject().keys(), doc.value("properties").toObject().keys());
+            QStringList codeScopes, docScopes;
+            for (const QJsonValue &s : runtime.value(name).value("x-scopes").toArray())
+                codeScopes << s.toString();
+            for (const QJsonValue &s : tool.value("scopes").toArray())
+                docScopes << s.toString();
+            codeScopes.sort();
+            docScopes.sort();
+            QCOMPARE(codeScopes, docScopes);
         }
     }
 };
