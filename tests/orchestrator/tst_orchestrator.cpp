@@ -344,6 +344,42 @@ private slots:
         QVERIFY(gitOut(repo, { "show", targetRef + QStringLiteral(":b.txt") }) == QStringLiteral("from-2"));
     }
 
+    void commitAllIgnoresOnlyBytecode()
+    {
+        QTemporaryDir td;
+        const QString repo = td.path() + QStringLiteral("/repo");
+        QDir().mkpath(repo);
+        QCOMPARE(gitSync(repo, { "init", "-q", "-b", "main" }), 0);
+        QCOMPARE(gitSync(repo, { "config", "user.name", "t" }), 0);
+        QCOMPARE(gitSync(repo, { "config", "user.email", "t@example.invalid" }), 0);
+        {
+            QFile f(repo + QStringLiteral("/base.txt"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("base\n");
+        }
+        QCOMPARE(gitSync(repo, { "add", "-A" }), 0);
+        QCOMPARE(gitSync(repo, { "commit", "-q", "-m", "init" }), 0);
+        const QString base = gitOut(repo, { "rev-parse", "HEAD" });
+        QDir().mkpath(repo + QStringLiteral("/__pycache__"));
+        {
+            QFile f(repo + QStringLiteral("/__pycache__/only.pyc"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("bytecode\n");
+        }
+        bool ok = false, hasChanges = true;
+        QString commit, error;
+        QEventLoop loop;
+        workspace::WorktreeManager::commitAll(this, repo, QStringLiteral("only caches"),
+                                              [&](bool o, bool hc, const QString &c, const QString &e) {
+            ok = o; hasChanges = hc; commit = c; error = e; loop.quit();
+        });
+        loop.exec();
+        QVERIFY2(ok, qPrintable(error));
+        QVERIFY(!hasChanges);
+        QCOMPARE(commit, base);
+        QCOMPARE(gitOut(repo, { "rev-list", "--count", "HEAD" }), QStringLiteral("1"));
+    }
+
     void poolParsingShorthandAndObjects()
     {
         QTemporaryDir td;

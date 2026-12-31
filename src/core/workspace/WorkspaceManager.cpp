@@ -104,17 +104,38 @@ void WorktreeManager::commitAll(QObject *ctx, const QString &worktreePath, const
                                { QStringLiteral("rm"), QStringLiteral("--cached"), QStringLiteral("-r"), QStringLiteral("-f"),
                                  QStringLiteral("--ignore-unmatch"), QStringLiteral("--"),
                                  QStringLiteral("__pycache__"), QStringLiteral("*/__pycache__"),
-                                 QStringLiteral("*.pyc"), QStringLiteral("*.pyo") },
-                               goals::git::commitArgs(message) },
-                             [ctx, worktreePath, done](bool ok, const QString &err) {
+                                 QStringLiteral("*.pyc"), QStringLiteral("*.pyo") } },
+                             [ctx, worktreePath, message, done](bool ok, const QString &err) {
             if (!ok) {
                 done(false, true, QString(), err);
                 return;
             }
-            goals::git::run(ctx, worktreePath, { QStringLiteral("rev-parse"), QStringLiteral("HEAD") },
-                            [done](const ProcessResult &rh) {
-                done(rh.ok(), true, QString::fromUtf8(rh.output).trimmed(),
-                     rh.ok() ? QString() : QString::fromUtf8(rh.output).trimmed());
+            goals::git::run(ctx, worktreePath, { QStringLiteral("diff"), QStringLiteral("--cached"),
+                                                 QStringLiteral("--name-only") },
+                            [ctx, worktreePath, message, done](const ProcessResult &staged) {
+                if (!staged.ok()) {
+                    done(false, true, QString(), QString::fromUtf8(staged.output).trimmed());
+                    return;
+                }
+                auto reportHead = [ctx, worktreePath, done](bool hasChanges) {
+                    goals::git::run(ctx, worktreePath, { QStringLiteral("rev-parse"), QStringLiteral("HEAD") },
+                                    [done, hasChanges](const ProcessResult &rh) {
+                        done(rh.ok(), hasChanges, QString::fromUtf8(rh.output).trimmed(),
+                             rh.ok() ? QString() : QString::fromUtf8(rh.output).trimmed());
+                    });
+                };
+                if (QByteArray(staged.output).trimmed().isEmpty()) {
+                    reportHead(false);
+                    return;
+                }
+                goals::git::run(ctx, worktreePath, goals::git::commitArgs(message),
+                                [ctx, worktreePath, done, reportHead](const ProcessResult &rc) {
+                    if (!rc.ok()) {
+                        done(false, true, QString(), QString::fromUtf8(rc.output).trimmed());
+                        return;
+                    }
+                    reportHead(true);
+                });
             });
         });
     });
