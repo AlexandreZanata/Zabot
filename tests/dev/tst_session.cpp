@@ -469,13 +469,22 @@ void TstSession::deliversFromACopyAndDeletesIt()
     QCOMPARE(b.slotFolders(), 0);
     const QString commit = a.r.value("commit").toString();
     const auto forgotten = [&]() { // again until the workspace, removed in the background, no longer points to the commit
+        b.repo.git({ "worktree", "prune", "--expire=now" });
         for (const QString &ref : b.repo.git({ "for-each-ref", "--format=%(refname)", "refs/zabot" }).split('\n', Qt::SkipEmptyParts))
             b.repo.git({ "update-ref", "-d", ref });
-        b.repo.git({ "reflog", "expire", "--expire=now", "--all" });
-        b.repo.git({ "gc", "--prune=now", "--quiet" });
+        b.repo.git({ "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all" });
+        b.repo.git({ "repack", "-a", "-d", "-q" });
+        b.repo.git({ "prune" });
         return b.repo.git({ "cat-file", "-t", commit }) != "commit";
     };
-    QTRY_VERIFY_WITH_TIMEOUT(forgotten(), 15000);
+    const bool gone = QTest::qWaitFor(forgotten, 15000);
+    QVERIFY2(gone, qPrintable(QStringLiteral("commit=%1 still exists\nversion=%2\nrefs=%3\nworktrees=%4\nrev-list=%5\npacks=%6")
+                                      .arg(commit,
+                                           b.repo.git({ "--version" }),
+                                           b.repo.git({ "for-each-ref" }),
+                                           b.repo.git({ "worktree", "list", "--porcelain" }),
+                                           b.repo.git({ "rev-list", "--all", "--reflog", "--oneline" }),
+                                           QDir(b.repo.path + "/.git/objects/pack").entryList(QDir::Files).join(','))));
     const Answer again = b.ask("sessions/reopen", { { "receipt_id", receipt.value("receipt_id") } });
     QVERIFY2(again.ok, qPrintable(again.error));
     const QString next = again.r.value("session_id").toString();
