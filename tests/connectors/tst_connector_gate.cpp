@@ -218,6 +218,11 @@ private slots:
                 if (dp.contains(QStringLiteral("pattern")))
                     QCOMPARE(codeProps.value(it.key()).toObject().value(QStringLiteral("pattern")),
                              dp.value(QStringLiteral("pattern")));
+                for (const QString &k : { QStringLiteral("minItems"), QStringLiteral("maxItems"),
+                                          QStringLiteral("uniqueItems") }) {
+                    if (dp.contains(k))
+                        QCOMPARE(codeProps.value(it.key()).toObject().value(k), dp.value(k));
+                }
             }
             QStringList codeScopes, docScopes;
             for (const QJsonValue &s : runtime.value(name).value("x-scopes").toArray())

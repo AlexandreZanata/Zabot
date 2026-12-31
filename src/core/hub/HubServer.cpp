@@ -121,9 +121,16 @@ QJsonObject propEnum(const QJsonArray &values, const QString &desc)
     return QJsonObject{ { "type", "string" }, { "enum", values }, { "description", desc } };
 }
 
-QJsonObject propStrArray(const QString &desc)
+QJsonObject propStrArray(const QString &desc, int minItems = 0, int maxItems = 0, bool uniqueItems = false)
 {
-    return QJsonObject{ { "type", "array" }, { "items", QJsonObject{ { "type", "string" } } }, { "description", desc } };
+    QJsonObject o{ { "type", "array" }, { "items", QJsonObject{ { "type", "string" } } }, { "description", desc } };
+    if (minItems > 0)
+        o.insert("minItems", minItems);
+    if (maxItems > 0)
+        o.insert("maxItems", maxItems);
+    if (uniqueItems)
+        o.insert("uniqueItems", true);
+    return o;
 }
 
 QJsonObject propRefs()
@@ -360,7 +367,7 @@ QJsonArray HubServer::allToolSchemas()
                     { "agent", propStr("Id opcional do perfil ou agente nativo (omita para o roteador decidir).") },
                     { "model", propStr("Modelo opcional.") },
                     { "workspace", propEnum({ "new", "inherit", "readonly" }, "new = worktree próprio; readonly = leitura no branch de integração.") },
-                    { "depends_on", propStrArray("Ids das tarefas que devem concluir antes desta.") },
+                    { "depends_on", propStrArray("Ids das tarefas que devem concluir antes desta.", 0, 32, true) },
                     { "verify", propBool("Se true (padrão), roda a verificação após concluir tarefas de escrita.") },
                     { "priority", propInt("Prioridade entre -10 e 10.", -10, 10) },
                     { "budget", QJsonObject{
@@ -377,13 +384,13 @@ QJsonArray HubServer::allToolSchemas()
     out.append(toolDef(
             QStringLiteral("task_status"),
             QStringLiteral("Estado atual de uma ou mais tarefas do grafo, sem esperar."),
-            makeSchema({ { "task_ids", propStrArray("Ids das tarefas.") } }, { "task_ids" }),
+            makeSchema({ { "task_ids", propStrArray("Ids das tarefas.", 1, 64, true) } }, { "task_ids" }),
             { "orchestrator", "implement" }));
     out.append(toolDef(
             QStringLiteral("task_wait"),
             QStringLiteral("Espera orientada a eventos até que uma (any) ou todas (all) as tarefas mudem de estado (máx. 300 s). Prefira isto a polling."),
             makeSchema({
-                    { "task_ids", propStrArray("Ids das tarefas.") },
+                    { "task_ids", propStrArray("Ids das tarefas.", 1, 64, true) },
                     { "until", propEnum({ "any", "all" }, "any ou all.") },
                     { "timeout_s", propInt("Tempo máximo de espera em segundos (1-300).", 1, 300) } },
                     { "task_ids" }),
@@ -421,7 +428,7 @@ QJsonArray HubServer::allToolSchemas()
             QStringLiteral("board_read"),
             QStringLiteral("Lê entradas do quadro compartilhado do run."),
             makeSchema({
-                    { "keys", propStrArray("Chaves exatas (opcional).") },
+                    { "keys", propStrArray("Chaves exatas (opcional).", 0, 64) },
                     { "prefix", propStr("Prefixo opcional das chaves.") } }),
             { "orchestrator", "implement", "review", "room" }));
     out.append(toolDef(
