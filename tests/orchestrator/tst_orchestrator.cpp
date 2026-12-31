@@ -10,6 +10,9 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -550,6 +553,42 @@ private slots:
         // Both busy: select() returns empty, hasBusyEnabledProfile() returns true.
         QVERIFY(rt.select(req).isEmpty());
         QVERIFY(rt.hasBusyEnabledProfile(QStringLiteral("implement")));
+    }
+
+    void hubToolSchemasMatchEngineContracts()
+    {
+        auto schemaOf = [](const QString &name) {
+            return QJsonDocument::fromJson(hub::HubServer::schemaJsonForTool(name).toUtf8())
+                    .object().value(QStringLiteral("inputSchema")).toObject();
+        };
+        auto enumOf = [](const QJsonObject &schema, const QString &prop) {
+            QStringList out;
+            for (const QJsonValue &v : schema.value(QStringLiteral("properties")).toObject()
+                         .value(prop).toObject().value(QStringLiteral("enum")).toArray())
+                out << v.toString();
+            return out;
+        };
+
+        const QJsonObject create = schemaOf(QStringLiteral("task_create"));
+        const QStringList createRoles = enumOf(create, QStringLiteral("role"));
+        for (const QString &role : { QStringLiteral("implement"), QStringLiteral("algorithm"),
+                                     QStringLiteral("heavy"), QStringLiteral("repair"),
+                                     QStringLiteral("review"), QStringLiteral("test"),
+                                     QStringLiteral("research"), QStringLiteral("integrate") })
+            QVERIFY2(createRoles.contains(role), qPrintable(role));
+        const QJsonObject budget = create.value(QStringLiteral("properties")).toObject()
+                .value(QStringLiteral("budget")).toObject();
+        QCOMPARE(budget.value(QStringLiteral("type")).toString(), QStringLiteral("object"));
+        QVERIFY(budget.value(QStringLiteral("properties")).toObject().contains(QStringLiteral("max_minutes")));
+
+        const QJsonObject wait = schemaOf(QStringLiteral("task_wait"));
+        QCOMPARE(wait.value(QStringLiteral("properties")).toObject()
+                         .value(QStringLiteral("timeout_s")).toObject()
+                         .value(QStringLiteral("maximum")).toInt(), 300);
+
+        const QStringList availRoles = enumOf(schemaOf(QStringLiteral("agents_available")), QStringLiteral("role"));
+        for (const QString &role : { QStringLiteral("algorithm"), QStringLiteral("heavy"), QStringLiteral("repair") })
+            QVERIFY2(availRoles.contains(role), qPrintable(role));
     }
 
     void storeRsiStateAndResultsTsv()

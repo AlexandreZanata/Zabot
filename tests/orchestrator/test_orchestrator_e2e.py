@@ -196,6 +196,9 @@ def test_task_wait_timeout_contract():
     roles = schema["$defs"]["task_create"]["properties"]["role"]["enum"]
     for role in ("implement", "review", "test", "research", "integrate", "algorithm", "heavy", "repair"):
         check(role in roles, f"task_create role enum missing {role!r}: {roles}")
+    avail = schema["$defs"]["agents_available"]["properties"]["role"]["enum"]
+    for role in ("implement", "review", "test", "research", "integrate", "algorithm", "heavy", "repair"):
+        check(role in avail, f"agents_available role enum missing {role!r}: {avail}")
 
 
 TESTS = [

@@ -350,13 +350,21 @@ QJsonArray HubServer::allToolSchemas()
             makeSchema({
                     { "title", propStr("Título curto da subtarefa (1-120 caracteres).") },
                     { "prompt", propStr("Instrução completa e objetiva para o agente.") },
-                    { "role", propEnum({ "implement", "heavy", "review", "test", "research", "integrate" }, "Papel do agente.") },
+                    { "role", propEnum({ "implement", "algorithm", "heavy", "repair", "review", "test", "research", "integrate" }, "Papel do agente.") },
                     { "agent", propStr("Id opcional do perfil ou agente nativo (omita para o roteador decidir).") },
                     { "model", propStr("Modelo opcional.") },
                     { "workspace", propEnum({ "new", "inherit", "readonly" }, "new = worktree próprio; readonly = leitura no branch de integração.") },
                     { "depends_on", propStrArray("Ids das tarefas que devem concluir antes desta.") },
                     { "verify", propBool("Se true (padrão), roda a verificação após concluir tarefas de escrita.") },
                     { "priority", propInt("Prioridade entre -10 e 10.", -10, 10) },
+                    { "budget", QJsonObject{
+                            { "type", "object" },
+                            { "description", "Limites de orçamento da tarefa." },
+                            { "properties", QJsonObject{
+                                    { "max_tokens", QJsonObject{ { "type", "integer" }, { "minimum", 0 } } },
+                                    { "max_cost_micros", QJsonObject{ { "type", "integer" }, { "minimum", 0 } } },
+                                    { "max_minutes", QJsonObject{ { "type", "integer" }, { "minimum", 1 } } } } },
+                            { "additionalProperties", false } } },
                     { "idempotency_key", propStr("Chave única (8-128 caracteres) para evitar duplicação.") } },
                     { "title", "prompt", "idempotency_key" }),
             { "orchestrator", "implement" }));
@@ -367,11 +375,11 @@ QJsonArray HubServer::allToolSchemas()
             { "orchestrator", "implement" }));
     out.append(toolDef(
             QStringLiteral("task_wait"),
-            QStringLiteral("Espera orientada a eventos até que uma (any) ou todas (all) as tarefas mudem de estado (máx. 60 s). Prefira isto a polling."),
+            QStringLiteral("Espera orientada a eventos até que uma (any) ou todas (all) as tarefas mudem de estado (máx. 300 s). Prefira isto a polling."),
             makeSchema({
                     { "task_ids", propStrArray("Ids das tarefas.") },
                     { "until", propEnum({ "any", "all" }, "any ou all.") },
-                    { "timeout_s", propInt("Tempo máximo de espera em segundos (1-60).", 1, 60) } },
+                    { "timeout_s", propInt("Tempo máximo de espera em segundos (1-300).", 1, 300) } },
                     { "task_ids" }),
             { "orchestrator", "implement" }));
     out.append(toolDef(
@@ -438,7 +446,7 @@ QJsonArray HubServer::allToolSchemas()
             QStringLiteral("agents_available"),
             QStringLiteral("Lista os agentes nativos candidatos para um papel, com estado quente/frio, folga de cota e latência média."),
             makeSchema({
-                    { "role", propEnum({ "implement", "heavy", "review", "test", "research", "integrate" }, "Papel desejado.") },
+                    { "role", propEnum({ "implement", "algorithm", "heavy", "repair", "review", "test", "research", "integrate" }, "Papel desejado.") },
                     { "exclude_providers", propStrArray("Provedores a excluir (ex.: para diversidade na revisão).") } },
                     { "role" }),
             { "orchestrator" }));
