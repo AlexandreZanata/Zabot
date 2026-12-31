@@ -420,18 +420,25 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
     env = dict(os.environ, ZABOT_DATA_DIR=data_dir)
     t0 = time.monotonic()
     timed_out = False
-    stdout_tail = ""
-    stderr_tail = ""
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=opts.scenario_timeout)
+        stdout, stderr = proc.communicate(timeout=opts.scenario_timeout)
         rc = proc.returncode
-        stdout_tail = proc.stdout[-4000:]
-        stderr_tail = proc.stderr[-2000:]
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         timed_out = True
-        rc = 124
-        stdout_tail = (exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))[-4000:]
-        stderr_tail = (exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))[-2000:]
+        # Let the engine stop through its control file and clean its integration checkout/slots before any kill.
+        try:
+            subprocess.run([zabotctl, "rsi", "stop", run_id], env=env, capture_output=True, text=True, timeout=15)
+        except Exception:
+            pass
+        try:
+            stdout, stderr = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+        rc = proc.returncode
+    stdout_tail = (stdout or "")[-4000:]
+    stderr_tail = (stderr or "")[-2000:]
     wall_s = round(time.monotonic() - t0, 2)
 
     run_dir = os.path.join(data_dir, "runs", run_id)
