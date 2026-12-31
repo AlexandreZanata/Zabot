@@ -397,8 +397,8 @@ if(ZABOT_BUILD_TESTS)
 
         # The planets and logos as Qt draws them.
         qt_add_executable(tst_icons tests/ui/tst_icons.cpp src/core/ImageProviders.h src/core/ImageProviders.cpp src/core/Util.h)
-        file(GLOB ICON_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" ui/assets/icons/*.svg ui/assets/logos/*.svg)
-        qt_add_resources(tst_icons "icons" PREFIX "/" BASE ui FILES ${ICON_FILES})
+        file(GLOB ICON_FILES "${CMAKE_CURRENT_SOURCE_DIR}/ui/assets/icons/*.svg" "${CMAKE_CURRENT_SOURCE_DIR}/ui/assets/logos/*.svg")
+        qt_add_resources(tst_icons "icons" PREFIX "/assets" BASE "${CMAKE_CURRENT_SOURCE_DIR}/ui/assets" FILES ${ICON_FILES})
         target_link_libraries(tst_icons PRIVATE Qt6::Quick Qt6::Svg Qt6::Test)
         add_test(NAME icons_unit COMMAND tst_icons)
         set_tests_properties(icons_unit PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
