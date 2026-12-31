@@ -1,0 +1,28 @@
+---
+id: nightly-log
+title: Nightly self-evolution cycles log
+status: current
+updated: 2026-12-30
+related: [ADR-0027, arch-self-evolution]
+---
+
+# Nightly Self-Evolution Log
+
+Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the allowed pool
+(`opencode-go/deepseek-v4.1-flash`, `opencode/deepseek-v4.1-flash-free`) under `bwrap` + `zabot-sandbox`
+(`INV-01`, `INV-07`, `INV-15`).
+
+## Cycle 1 — 2026-12-30 22:19-04
+
+- **Scenarios:** `steps`, `lru` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 6 waves, 6 orchestrator turns, 5 kept + 1 `no_changes`, **83.3% warm reuse** (`5/6`), `266439` tokens, `106.11 s` wall, verify `OK`.
+  - `lru`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 kept, `38524` tokens, `28.38 s` wall, verify `OK`.
+- **Defect found (inspection + Cycle 4 target):** a writing RSI task that hit `turn_timeout_s` with dirty changes in its worktree had the partial work discarded (or failed over) because `OrchestratorEngine::onTaskTurn()` went straight to failover/fail without checking the worktree. Real workers frequently write the solution early and keep microbenchmarking until timeout (`primes-hard`).
+- **Fix:** on `Timeout` in an RSI writing task, check `git status --porcelain` for relevant dirty files (ignoring Python bytecode caches), emit `orchestration.rsi_timeout_salvaged`, set a partial summary, and call `finalizeWriteTask()` so the changes are committed, verified, measured and accepted/discarded like any candidate. Clean timed-out turns keep the old failover/failure path. Added `rsi_timeout_salvaged` to `docs/ai/events.yaml`.
+- **Numbers before → after (`timeout_salvage` regression in `tests/orchestrator/test_rsi_e2e.py`):**
+  - Before: `rc=4`, `status=limit_reached`, `best_metric=100` after `10.4 s` (worker wrote `SCORE=40` then timed out; work discarded).
+  - After: `rc=0`, `status=goal_met`, `best_metric=40`, `rsi_kept=1`, `orchestration.rsi_timeout_salvaged` emitted, `10.8 s`.
+- **Live re-run (`primes-hard`):** baseline `683.397`. All four writing tasks across Waves 1–2 hit `turn_timeout_s=240 s`; each emitted `orchestration.rsi_timeout_salvaged` and was committed/verified/measured instead of discarded: Wave 1 `t1-38127d=0.915` discarded / `t2-62ddfc=0.856` kept; Wave 2 `t3-ade79e=0.841` kept / `t4-399585=0.955` discarded. The harness hit its external `900 s` scenario timeout while Wave 3 was still running (`rc=124`, status `running`, reported best `0.841`, independent `0.884` vs target `0.78`, verify `OK`, protected paths intact). The external kill left the integration checkout/slots for the harness to report as `slot_or_worktree_leak`, and the two salvaged-but-worse candidates are counted as `wave_regression`; `timeout_or_hang` comes from the 240 s worker turns. Target not reached; workers still burn the full 240 s microbenchmarking after writing a solution (next cycle target). Before this fix, all four timed-out tasks would have been marked failed without any measurement.
+- **Commit:** `6bf283a` (`fix(rsi): salvage dirty worktree work on task timeout`); GitHub Actions run `52888229128` green (2m2s).
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
