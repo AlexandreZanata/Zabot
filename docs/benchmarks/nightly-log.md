@@ -391,6 +391,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** parity assertions failed before → pass after; live battery verified `2/2`, `fitness=1000`.
 - **Commit:** `99b1994` (`fix(hub): enforce documented array schema constraints`); GitHub Actions run `52979308541` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 33 — 2026-12-31 10:12-04
+
+- **Scenarios:** `primes`, `pairs` (`--auto-profile performance`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `primes`: baseline `776.133` → best `1.048` (independent `0.92`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `98177` tokens, `139.74 s`, verify `OK`.
+  - `pairs`: baseline `159.399` → best `1.009` (independent `1.038`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `88066` tokens, `577.36 s`, verify `OK`.
+- **Defect found (inspection of hub tool handlers):** `toolHandoff()` accepted empty destination/summary and `toolMessageAgent()` accepted empty destination or whitespace-only message, broadcasting envelopes to invalid/empty principals and replying success.
+- **Fix:** `toolHandoff()` rejects empty `to` or trimmed `summary`; `toolMessageAgent()` rejects empty `to` or trimmed `body`; added `invalid_tool_args` scenario in `tests/fakes/fake_rsi_agent.py` (orchestrator must see failures, then creates the real task) and `test_invalid_tool_args_rejected` in `rsi_e2e` (17/17 scenarios).
+- **Numbers before → after:** invalid tool calls were accepted (old) → rejected after; regression scenario reaches `goal_met`/`best=40`; live battery verified `2/2`, `fitness=1000`.
+- **Commit:** `172f30c` (`fix(orchestrator): reject empty handoff and message args`); GitHub Actions run `52983762620` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
