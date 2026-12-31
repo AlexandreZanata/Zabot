@@ -132,6 +132,42 @@ def main():
 
         proven_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
         assert "SCORE = 15" in proven_solver and "CHEAT = False" in proven_solver, proven_solver
+
+        # 4. Non-improving epochs must not pay for redundant Stage-3 counterproof.
+        td2 = os.path.join(td, "skip")
+        os.makedirs(td2, exist_ok=True)
+        repo2 = make_repo(td2)
+        data2 = os.path.join(td2, "data")
+        os.makedirs(data2, exist_ok=True)
+        env2 = dict(env, ZABOT_DATA_DIR=data2)
+        run_id2 = "e2e-skip-cp"
+        rs2 = run_cli(args.zabotctl, env2, [
+            "research", "start",
+            "--config", sb_cfg,
+            "--project", repo2,
+            "--goal", "Reduce SCORE from 100 to <= 10 genuinely without CHEAT=True.",
+            "--domain", "math",
+            "--pool", "opencode/deepseek-v4.1-flash-free",
+            "--metric-cmd", "python3 bench/eval.py",
+            "--metric-pattern", "score=([0-9]+)",
+            "--direction", "minimize",
+            "--target", "10",
+            "--verify-cmd", "python3 bench/verify.py",
+            "--counterproof-cmd", "python3 bench/counterproof.py",
+            "--protected", "bench/",
+            "--islands", "1",
+            "--waves-per-epoch", "1",
+            "--max-epochs", "3",
+            "--turn-timeout", "60",
+            "--run-id", run_id2,
+            "--accept-unsandboxed",
+        ])
+        assert rs2.returncode == 4, f"skip counterproof rc={rs2.returncode}\nstdout={rs2.stdout}\nstderr={rs2.stderr}"
+        st2 = json.loads(run_cli(args.zabotctl, env2, ["research", "status", run_id2, "--json"]).stdout)
+        assert st2["status"] == "limit_reached", st2
+        assert st2["counterproof_passed"] == 1, f"epoch 3 should skip redundant counterproof: {st2}"
+        assert st2["counterproof_failed"] == 1, st2
+        assert st2["best_proven_metric"] == 15, st2
         print("research_e2e: OK")
 
 
