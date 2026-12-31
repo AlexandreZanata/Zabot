@@ -46,7 +46,7 @@
   ],
   "x-outputs": {
     "task_create": ["task_id", "status", "agent", "account", "warm", "deduplicated"],
-    "task_status": ["tasks[].task_id", "tasks[].status", "tasks[].substatus", "tasks[].agent"],
+    "task_status": ["tasks[].task_id", "tasks[].status", "tasks[].substatus", "tasks[].agent", "tasks[].wave", "tasks[].metric", "tasks[].metric_outcome"],
     "task_wait": ["changed[]", "tasks[].task_id", "tasks[].status", "timed_out"],
     "task_result": ["task_id", "status", "summary", "branch", "diffstat", "verify", "artifacts[]", "diff", "merged_commit", "wave", "metric", "metric_outcome", "error"],
     "task_cancel": ["cancelled[]"],

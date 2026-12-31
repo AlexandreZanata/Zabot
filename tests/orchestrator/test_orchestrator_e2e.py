@@ -205,6 +205,9 @@ def test_task_wait_timeout_contract():
     create_outputs = schema["x-outputs"]["task_create"]
     check("deduplicated" in create_outputs,
           f"task_create outputs must document deduplicated: {create_outputs}")
+    status_outputs = schema["x-outputs"]["task_status"]
+    for field in ("tasks[].wave", "tasks[].metric", "tasks[].metric_outcome"):
+        check(field in status_outputs, f"task_status outputs missing {field}: {status_outputs}")
 
 
 TESTS = [
