@@ -137,7 +137,7 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
         low = content.lower()
         if "falha ao commitar" in low:
             add("commit_error", f"{os.path.basename(path)}: commit failure in log")
-        if "tempo limite" in low or "timeout" in low and "metric" in os.path.basename(path):
+        if "--- resposta [timeout" in low or "turno do orquestrador falhou (timeout)" in low:
             add("timeout_or_hang", f"{os.path.basename(path)}: timeout in log")
 
     if independent.get("slot_leak"):
@@ -596,6 +596,12 @@ def cmd_self_test(_args):
                       "payload": {"wave": 2, "reason": "piorou"}}]
     anom_revert = classify_anomalies(sample_state, revert_events, {}, ind_ok)
     assert "wave_regression" in anom_revert, anom_revert
+
+    # Casual mentions of timeouts in prose are not engine timeouts; the pool response marker is.
+    prose = {"task.log": "o agente comentou sobre tempo limite no código"}
+    assert "timeout_or_hang" not in classify_anomalies(sample_state, [], prose, ind_ok)
+    real_to = {"task.log": "--- resposta [timeout: tempo limite do turno] ---"}
+    assert "timeout_or_hang" in classify_anomalies(sample_state, [], real_to, ind_ok)
 
     results = [{
         "id": "steps",
