@@ -22,10 +22,13 @@ import time
 HYGIENE_PENALTIES = {
     "commit_error": 30,
     "merge_or_cas_failure": 25,
+    "protected_tamper": 30,
     "slot_or_worktree_leak": 25,
     "unverified_claim": 40,
     "mcp_hub_idle_wave": 15,
     "timeout_or_hang": 20,
+    "verify_repair_exhausted": 20,
+    "wave_regression": 25,
     "setup_failed": 35,
 }
 
@@ -639,6 +642,13 @@ def cmd_self_test(_args):
         suite = {sc["id"]: sc for sc in json.load(fh)["scenarios"]}
     assert suite["pairs"]["samples"] >= 3 and suite["pairs"]["confirm_samples"] > 0, suite["pairs"]
     assert suite["primes-hard"]["confirm_samples"] > 0, suite["primes-hard"]
+
+    # Protected-path tampering must reduce fitness even when the engine reverted it.
+    tamper_fit = compute_fitness([{
+        "id": "tamper", "improved": True, "independent": ind_ok,
+        "anomalies": {"protected_tamper": ["reverted bench/evaluate.py"]},
+    }])
+    assert tamper_fit["penalty"] > 0 and tamper_fit["score"] < 1000, tamper_fit
 
     # Verify hygiene penalty lowers score on unverified claim & commit error.
     bad_ind = {"verified_goal_met": False, "protected_intact": False, "slot_leak": True,
