@@ -118,8 +118,6 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
             add("mcp_hub_idle_wave", f"wave={pl.get('wave')} finished with 0 tasks created")
         elif etype == "orchestration.rsi_wave_reverted":
             add("wave_regression", f"wave={pl.get('wave')} reason={pl.get('reason')}")
-        elif etype == "orchestration.rsi_candidate_evaluated" and pl.get("outcome") == "discarded":
-            add("wave_regression", f"task={pl.get('task_id')} metric={pl.get('metric')}")
 
     for t in tasks:
         err = t.get("error", "") or ""
@@ -588,6 +586,16 @@ def cmd_self_test(_args):
     anom = classify_anomalies(sample_state, sample_events, {}, ind_ok)
     assert "protected_tamper" in anom, anom
     assert "mcp_hub_idle_wave" in anom, anom
+
+    # A normal losing candidate in best_candidate is not a regression; only a wave revert is.
+    discarded_events = [{"type": "orchestration.rsi_candidate_evaluated",
+                         "payload": {"task_id": "t2", "outcome": "discarded", "metric": 20}}]
+    anom_discard = classify_anomalies(sample_state, discarded_events, {}, ind_ok)
+    assert "wave_regression" not in anom_discard, anom_discard
+    revert_events = [{"type": "orchestration.rsi_wave_reverted",
+                      "payload": {"wave": 2, "reason": "piorou"}}]
+    anom_revert = classify_anomalies(sample_state, revert_events, {}, ind_ok)
+    assert "wave_regression" in anom_revert, anom_revert
 
     results = [{
         "id": "steps",
