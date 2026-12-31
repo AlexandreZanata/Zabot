@@ -107,3 +107,12 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** added penalties `30` / `20` / `25` for those anomaly kinds and a `self_evolve.py self-test` assertion that protected-path tampering lowers fitness (failed before, passes after).
 - **Commit:** `0fd9b7a` (`fix(self-evolve): penalize protected tamper and failed repairs in fitness`); GitHub Actions run `52901547850` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 9 — 2026-12-31 00:38-04
+
+- **Scenarios:** `primes-hard` (`--auto-profile value`)
+- **Initial live run (before fix):** `primes-hard` hit the external `900 s` timeout (`rc=124`, status `running`, fitness `255/1000`) and exposed a real workspace race: Wave 1 task `t1-60b8a5` failed with `Não foi possível criar a pasta temporária: ... fatal: could not open '.git/worktrees/zabot-slot-1/gitdir' for writing`. Another parallel `takeSlot()` thread's `git worktree prune` deleted the in-progress worktree metadata.
+- **Root cause / fix:** `takeSlot()` creation branch ran `git worktree prune` + `git worktree add` without a repository-level lock; `discardIdleSlot()` could also prune concurrently. Added an exclusive `flock` on `<slots>/<repo>/.worktrees.lock` around both creation and idle-slot prune, plus `parallelSlotCreationIsSerialized` in `tests/dev/tst_workspace.cpp` (8 threads × 5 rounds create distinct slots concurrently; passes 3/3 isolated runs and full ctest 21/21).
+- **Live re-run (`primes-hard`, `--max-waves 1`):** `limit_reached` (`rc=4`, expected with 1 wave), baseline `778.362` → best `0.896`, independent `0.902` (target `0.78` not reached); **both parallel tasks created and ran** (`t1-8291a5=1.04` discarded, `t2-391222=0.896` kept; 240 s timeouts, salvaged and measured). No slot-creation failure; `timeout_or_hang` reflects the 240 s worker timeout, `limit_reached` the explicit 1-wave cap.
+- **Commit:** `735448a` (`fix(workspace): serialize worktree prune and add during slot creation`); GitHub Actions run `52902421269` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
