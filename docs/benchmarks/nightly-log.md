@@ -184,3 +184,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** write metadata before resetting the lock; added concurrent `releasedSlotDoesNotNeedRescue` test in `workspace_unit` (20 release/take races; passes repeatedly).
 - **Commit:** `c66e66c` (`fix(workspace): publish slot metadata before releasing lock`); GitHub Actions run `52909374212` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 16 — 2026-12-31 01:45-04
+
+- **Scenarios:** `refactor-hard`, `steps` (`--auto-profile balanced`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `refactor-hard`: baseline `74` → best `20` (independent `20.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `39.69 s`, verify `OK`.
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 5 kept, 60% warm reuse, `184194` tokens, `63.41 s`, verify `OK` (best wall time so far).
+- **Defect found (inspection after Cycle 9 lock):** `discardIdleSlot()` called `removeWorktree()` (`git worktree remove`) without the per-repository `.worktrees.lock` held by `takeSlot()`; concurrent idle-slot cleanup and new slot creation could race on `.git/worktrees/<name>` metadata.
+- **Fix:** hold the same repository worktrees lock across `removeWorktree()` in the idle-slot branch; existing `workspace_unit` coverage plus full `ctest -j4` 21/21 and 22/22 workspace tests pass.
+- **Commit:** `3df5363` (`fix(workspace): serialize idle slot removal with worktree creation`); GitHub Actions run `52910605048` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
