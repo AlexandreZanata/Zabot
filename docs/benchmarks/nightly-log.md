@@ -162,3 +162,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** add `workspace_failed` anomaly detection for those task errors with a `25`-point hygiene penalty and workspace fix hint; `self_evolve.py self-test` asserts a failed slot-creation task is flagged (failed before, passes after).
 - **Commit:** `65ec4d0` (`fix(self-evolve): classify workspace setup failures as anomalies`); GitHub Actions run `52907619644` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 14 — 2026-12-31 01:30-04
+
+- **Scenarios:** `bugs`, `security` (`--auto-profile balanced`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `bugs`: baseline `8` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `39998` tokens, `25.19 s`, verify `OK`.
+  - `security`: baseline `4` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `40575` tokens, `30.93 s`, verify `OK`.
+- **Defect found (inspection of `WorkspaceManager::commitAll` bytecode exclusion):** when the stage only added then `git rm --cached`-excluded `__pycache__`/`*.pyc`/`*.pyo`, `commitAll` still ran `git commit`, which failed with “nothing added to commit”; a worker that only ran Python tests without editing source would fail its task as a commit error instead of returning `hasChanges=false`.
+- **Fix:** after excluding bytecode caches, check `git diff --cached --name-only`; if empty, return the current `HEAD` with `hasChanges=false`; only commit when staged changes remain. Added deterministic `commitAllIgnoresOnlyBytecode` test in `tests/orchestrator/tst_orchestrator.cpp` (failed before with `git commit` exit 1, passes after).
+- **Commit:** `d3a3df9` (`fix(workspace): treat bytecode-only commitAll as no changes`); GitHub Actions run `52908694175` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
