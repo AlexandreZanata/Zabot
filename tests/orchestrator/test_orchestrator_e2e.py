@@ -202,6 +202,9 @@ def test_task_wait_timeout_contract():
     result_outputs = schema["x-outputs"]["task_result"]
     check("diff" in result_outputs and "diff_ref" not in result_outputs,
           f"task_result outputs must expose diff instead of diff_ref: {result_outputs}")
+    create_outputs = schema["x-outputs"]["task_create"]
+    check("deduplicated" in create_outputs,
+          f"task_create outputs must document deduplicated: {create_outputs}")
 
 
 TESTS = [

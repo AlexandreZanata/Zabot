@@ -45,7 +45,7 @@
     { "name": "deliver", "input": "#/$defs/deliver", "scopes": ["deliver"], "phase": "exists (dev mode)", "description": "Asks to deliver the work: commit, push, PR, memory and cleanup. The owner confirms; it happens when the turn ends." }
   ],
   "x-outputs": {
-    "task_create": ["task_id", "status", "agent", "account", "warm"],
+    "task_create": ["task_id", "status", "agent", "account", "warm", "deduplicated"],
     "task_status": ["tasks[].task_id", "tasks[].status", "tasks[].substatus", "tasks[].agent"],
     "task_wait": ["changed[]", "tasks[].task_id", "tasks[].status", "timed_out"],
     "task_result": ["task_id", "status", "summary", "branch", "diffstat", "verify", "artifacts[]", "diff", "merged_commit", "wave", "metric", "metric_outcome", "error"],
