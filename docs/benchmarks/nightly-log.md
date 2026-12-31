@@ -403,6 +403,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** invalid tool calls were accepted (old) → rejected after; regression scenario reaches `goal_met`/`best=40`; live battery verified `2/2`, `fitness=1000`.
 - **Commit:** `172f30c` (`fix(orchestrator): reject empty handoff and message args`); GitHub Actions run `52983762620` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 34 — 2026-12-31 10:41-04
+
+- **Scenarios:** `bugs`, `security` (`--auto-profile balanced`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `bugs`: baseline `8` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, 50% warm, `93204` tokens, `74.26 s`, verify `OK`.
+  - `security`: baseline `4` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `76822` tokens, `70.35 s`, verify `OK`.
+- **Defect found (inspection of `OrchestratorStore::writeBoard`):** board text over the documented 4096-character limit was silently truncated to 4096 and still advanced the version, losing content while reporting success.
+- **Fix:** `writeBoard()` now rejects `text.size() > 4096` with `Texto do quadro excede 4096 caracteres.` and leaves the entry/version unchanged; `storeBoardCasArtifactsAndGoalAlerts` asserts the rejection and intact prior version/text.
+- **Numbers before → after:** oversized text silently accepted/truncated before → rejected after with unchanged v2 entry; live battery verified `2/2`, `fitness=1000` (under host load, `rsi_e2e` parallel-pool test flaked once and passed isolated; repeated full `ctest -j4` 24/24 green).
+- **Commit:** `c90b820` (`fix(orchestrator): reject oversized board writes`); GitHub Actions run `52986441519` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
