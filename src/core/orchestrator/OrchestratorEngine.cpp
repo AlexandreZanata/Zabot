@@ -1852,7 +1852,9 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     };
 
     const QString profileId = t->assignedProfile;
-    const int timeoutMs = (t->budget.maxMinutes > 0 ? t->budget.maxMinutes * 60 : m_cfg.turnTimeoutS) * 1000;
+    const qint64 timeoutMs64 = (t->budget.maxMinutes > 0 ? qint64(t->budget.maxMinutes) * 60
+                                                         : qint64(m_cfg.turnTimeoutS)) * 1000;
+    const int timeoutMs = int(qBound<qint64>(1000, timeoutMs64, 2147483647LL));
     int stepBudget = m_cfg.maxToolCalls;
     if (m_cfg.rsi.enabled && !m_opts.conversation && t->role != QLatin1String("review")
         && t->workspaceMode == QLatin1String("new") && m_cfg.rsi.workerMaxToolCalls > 0) {

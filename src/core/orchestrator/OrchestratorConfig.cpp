@@ -420,7 +420,7 @@ std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObje
     }
     cfg.maxDepth = qBound(0, lim.value("max_depth").toInt(3), 3);
     cfg.maxHours = qMax(0.0, lim.value("max_hours").toDouble(0.0));
-    cfg.turnTimeoutS = qMax(10, lim.value("turn_timeout_s").toInt(900));
+    cfg.turnTimeoutS = qBound(10, lim.value("turn_timeout_s").toInt(900), 86400);
     cfg.maxToolCalls = qBound(0, lim.value("max_tool_calls").toInt(0), 1000);
     cfg.maxWarmSessions = qBound(1, lim.value("max_warm_sessions").toInt(6), 32);
     cfg.idleTtlS = qMax(0, lim.value("idle_ttl_s").toInt(600));

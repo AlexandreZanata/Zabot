@@ -105,6 +105,18 @@ private slots:
         QVERIFY(g.allTerminal());
     }
 
+    void taskBudgetClampsOverflow()
+    {
+        const auto b = orchestrator::TaskBudget::fromJson(QJsonObject{
+            { QStringLiteral("max_tokens"), -5 },
+            { QStringLiteral("max_cost_micros"), -7 },
+            { QStringLiteral("max_minutes"), 999999999 } });
+        QCOMPARE(b.maxTokens, 0);
+        QCOMPARE(b.maxCostMicros, 0);
+        QCOMPARE(b.maxMinutes, 35791);
+        QCOMPARE(b.toJson().value(QStringLiteral("max_minutes")).toInt(), 35791);
+    }
+
     void taskGraphResumeEpoch()
     {
         orchestrator::TaskGraph g;

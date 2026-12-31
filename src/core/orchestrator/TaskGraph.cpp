@@ -26,9 +26,10 @@ QJsonObject TaskBudget::toJson() const
 TaskBudget TaskBudget::fromJson(const QJsonObject &o)
 {
     TaskBudget b;
-    b.maxTokens = qint64(o.value("max_tokens").toDouble());
-    b.maxCostMicros = qint64(o.value("max_cost_micros").toDouble());
-    b.maxMinutes = o.value("max_minutes").toInt();
+    b.maxTokens = qMax<qint64>(0, qint64(qBound(0.0, o.value("max_tokens").toDouble(0.0), 1e18)));
+    b.maxCostMicros = qMax<qint64>(0, qint64(qBound(0.0, o.value("max_cost_micros").toDouble(0.0), 1e18)));
+    // Keep max_minutes inside QTimer's int millisecond range: (2^31-1)/60000 == 35791.
+    b.maxMinutes = qBound(0, o.value("max_minutes").toInt(0), 35791);
     return b;
 }
 
