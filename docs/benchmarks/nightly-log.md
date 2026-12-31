@@ -195,3 +195,13 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** hold the same repository worktrees lock across `removeWorktree()` in the idle-slot branch; existing `workspace_unit` coverage plus full `ctest -j4` 21/21 and 22/22 workspace tests pass.
 - **Commit:** `3df5363` (`fix(workspace): serialize idle slot removal with worktree creation`); GitHub Actions run `52910605048` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 17 — 2026-12-31 01:52-04
+
+- **Scenarios:** `compression-random` (`--auto-profile performance`)
+- **Fitness:** `1000/1000` (`1/1` independently verified `goal_met`, `0` anomalies)
+  - `compression-random`: baseline `1` → best `7.8224` (independent `7.3435` vs target `4.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `539657` tokens, `302.45 s`, verify `OK`.
+- **Defect found (inspection of task failover key handling):** `OrchestratorEngine::runTaskAgent()` reused `m_taskPoolKeys[taskId]` whenever the old key was not busy, without checking the current profile. After a worker quota/timeout failover (`worker1` → `worker2`), the new profile was spawned under the old key (`slot-1|worker1`), producing wrong profile/session key correlation and potentially reusing the wrong warm slot later.
+- **Fix:** reuse `prevKey` only when its profile segment matches `t->assignedProfile`; otherwise build the key for the new profile. Added deterministic `worker_quota_failover` test in `rsi_e2e` (before: `worker2` session opened as `slot-1|worker1`; after: ends with `|worker2`, goal `40` in 1 wave).
+- **Commit:** `83f19a9` (`fix(orchestrator): use profile-matching pool key after worker failover`); GitHub Actions run `52911291708` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
