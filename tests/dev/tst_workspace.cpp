@@ -14,6 +14,7 @@ class TstWorkspace : public QObject
     Q_OBJECT
 private slots:
     void snapshotLeavesTheFolderAlone();
+    void snapshotSeesChangesHiddenFromOwnerIndex();
     void mergeKeepsTheOwnersEdits();
     void undoGivesTheFolderBack();
     void deliveryLeavesTheOwnersOldChangesOut();
@@ -53,6 +54,17 @@ void TstWorkspace::snapshotLeavesTheFolderAlone()
     const QString files = r.git({ "ls-tree", "-r", "--name-only", s.commit });
     QVERIFY(!files.contains(".env"));
     QVERIFY(!files.contains("huge.bin"));
+}
+
+void TstWorkspace::snapshotSeesChangesHiddenFromOwnerIndex()
+{
+    TestRepo r;
+    r.git({ "update-index", "--assume-unchanged", "a.txt" });
+    r.write("a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n");
+    const Snapshot s = snapshotFolder(r.path, "refs/zabot/test/one", "snapshot", 1024);
+    QVERIFY2(s.ok, qPrintable(s.error));
+    QCOMPARE(r.git({ "show", s.commit + ":a.txt" }),
+             QStringLiteral("ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight"));
 }
 
 void TstWorkspace::mergeKeepsTheOwnersEdits()

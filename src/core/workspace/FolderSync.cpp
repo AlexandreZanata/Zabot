@@ -3,8 +3,6 @@
 #include "../goals/Git.h"
 #include "../util/Command.h"
 
-#include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -62,19 +60,16 @@ Snapshot snapshotFolder(const QString &folder, const QString &ref, const QString
     }
     s.head = head.text();
 
-    // A private index: the owner's index is only copied, because its file times make `add` fast.
+    // A private index rebuilt from HEAD: copying the owner's index would reuse its stat cache and
+    // skip same-size edits made in the same second (or marked assume-unchanged) from the snapshot.
     QTemporaryDir tmp;
     const QString index = tmp.filePath(QStringLiteral("index"));
-    const QString own = QDir(root).absoluteFilePath(
-            git(root, { QStringLiteral("rev-parse"), QStringLiteral("--git-path"), QStringLiteral("index") }).text());
     QProcessEnvironment env = goals::git::environment();
     env.insert(QStringLiteral("GIT_INDEX_FILE"), index);
-    if (!QFile::copy(own, index)) {
-        const CommandResult rt = git(root, { QStringLiteral("read-tree"), QStringLiteral("HEAD") }, env);
-        if (!rt.ok()) {
-            s.error = rt.failure();
-            return s;
-        }
+    const CommandResult rt = git(root, { QStringLiteral("read-tree"), QStringLiteral("HEAD") }, env);
+    if (!rt.ok()) {
+        s.error = rt.failure();
+        return s;
     }
     QStringList add{ QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--"), QStringLiteral(".") };
     const QStringList untracked = goals::git::splitZ(
