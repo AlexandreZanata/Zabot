@@ -16,6 +16,7 @@ MCP_SERVERS = {}
 MCP_CALL_ID = 0
 PENDING_MCP = {}
 MCP_EVENTS = {}
+CANCEL_EVENTS = {}
 
 
 def send(obj):
@@ -152,6 +153,17 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} sem melhora.")
         return
 
+    if sc == "timeout_salvage":
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": f"Timeout com trabalho salvo na onda {wave}",
+            "prompt": "SCORE_TARGET=40\nSLEEP_AFTER_WRITE_MS=20000",
+            "role": "implement",
+            "idempotency_key": f"rsi-timeout-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, f"Onda {wave} após timeout.")
+        return
+
     if sc == "head1_repair":
         ok, _, st = call_hub_tool(sid, "task_create", {
             "title": "Passo com reparo HEAD~1",
@@ -166,7 +178,7 @@ def handle_orchestrator(sid, prompt_text):
     chunk(sid, "Cenário desconhecido.")
 
 
-def handle_worker(cwd, sid, prompt_text):
+def handle_worker(cwd, sid, prompt_text, cancel_event=None):
     import time
     body = prompt_text.split("\n---\n")[-1]
     if "DELAY_MS=" in body:
@@ -199,6 +211,13 @@ def handle_worker(cwd, sid, prompt_text):
     if m:
         score = int(m.group(1))
         write_score(cwd, score)
+        slow = re.search(r"SLEEP_AFTER_WRITE_MS=(\d+)", body)
+        if slow:
+            chunk(sid, f"solver.py atualizado para SCORE={score}; aguardando microbenchmark.")
+            if cancel_event and cancel_event.wait(timeout=min(int(slow.group(1)), 30000) / 1000.0):
+                return "cancelled"
+            chunk(sid, "Microbenchmark concluído.")
+            return
         chunk(sid, f"solver.py atualizado para SCORE={score}.")
         return
     chunk(sid, "Nenhuma alteração feita.")
@@ -209,14 +228,21 @@ def handle_prompt(msg, cwd):
     sid = msg["params"]["sessionId"]
     blocks = msg["params"].get("prompt", [])
     text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    cancel_event = threading.Event()
+    with LOCK:
+        CANCEL_EVENTS[sid] = cancel_event
     try:
+        stop_reason = "end_turn"
         if ARGS.role == "orchestrator":
             handle_orchestrator(sid, text)
         else:
-            handle_worker(cwd, sid, text)
-        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+            stop_reason = handle_worker(cwd, sid, text, cancel_event) or "end_turn"
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": stop_reason}})
     except Exception as exc:  # noqa: BLE001
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(exc)}})
+    finally:
+        with LOCK:
+            CANCEL_EVENTS.pop(sid, None)
 
 
 def main():
@@ -264,7 +290,11 @@ def main():
         elif method == "session/prompt":
             threading.Thread(target=handle_prompt, args=(msg, cwd), daemon=True).start()
         elif method == "session/cancel":
-            pass
+            sid = msg.get("params", {}).get("sessionId", "")
+            with LOCK:
+                ev = CANCEL_EVENTS.get(sid)
+            if ev:
+                ev.set()
         elif "id" in msg:
             send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "unsupported"}})
 

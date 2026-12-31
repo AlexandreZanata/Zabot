@@ -32,6 +32,7 @@ durable:
   - {type: orchestration.rsi_stalled, source: new, stream: run, payload: [wave, waves_without_improvement, best_metric, best_rev], projects: [], phase: early}
   - {type: orchestration.rsi_goal_confirmation, source: new, stream: task, payload: [task_id, wave, commit, metric, confirm_metric, confirmed], projects: [], phase: early}
   - {type: orchestration.rsi_goal_met, source: new, stream: run, payload: [wave, task_id, commit, metric], projects: [run.json], phase: early}
+  - {type: orchestration.rsi_timeout_salvaged, source: new, stream: task, payload: [task_id, duration_ms, step_budget_exceeded], projects: [], phase: early, note: "a writing turn timed out with dirty worktree changes; they are committed and measured instead of discarded"}
   - {type: orchestration.protected_reverted, source: new, stream: task, payload: [task_id, paths], projects: [], phase: early}
   - {type: orchestration.wait_scheduled, source: new, stream: task, payload: [role, until_ms, task_id], projects: [], phase: early}
 

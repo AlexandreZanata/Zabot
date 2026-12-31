@@ -324,6 +324,27 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
 
 
+def test_timeout_salvage(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "timeout_salvage", max_waves=1)
+        cfg["limits"]["turn_timeout_s"] = 10
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "timeout-1"])
+        assert_eq(r.returncode, 0, f"timeout_salvage rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "timeout-1")
+        assert_eq(st["status"], "goal_met", "timeout_salvage status")
+        assert_eq(st["best_metric"], 40, "timeout_salvage best_metric")
+        assert_eq(st["rsi_kept"], 1, "timeout_salvage kept")
+        events = load_journal_types(data, "timeout-1")
+        assert "orchestration.rsi_timeout_salvaged" in events, events
+        head_solver = git(repo, "show", f"{st['target_ref']}:solver.py").stdout
+        assert "SCORE = 40" in head_solver, head_solver
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--zabotctl", required=True)
@@ -338,9 +359,10 @@ def main():
         lambda: test_max_waves_limit(z),
         lambda: test_zero_json_cli_pool(z),
         lambda: test_head1_repair_collapses_commit(z),
+        lambda: test_timeout_salvage(z),
     ):
         fn()
-    print("rsi_e2e: OK (8/8 scenarios)")
+    print("rsi_e2e: OK (9/9 scenarios)")
 
 
 if __name__ == "__main__":

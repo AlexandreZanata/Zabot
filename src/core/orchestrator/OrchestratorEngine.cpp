@@ -1884,24 +1884,73 @@ void OrchestratorEngine::onTaskTurn(const QString &taskId, const pool::TurnResul
         return;
     }
     if (!r.ok()) {
-        // Retry once on another profile when available (failover).
-        if (t->attempts < 2) {
-            const QString alt = m_opts.firstChoiceOnly.contains(t->role)
-                    ? QString()
-                    : m_router.select({ t->role, int(t->seq) + t->attempts, {}, { t->assignedProfile }, {}, {}, router::Strategy::Failover });
-            if (!alt.isEmpty()) {
-                event(QStringLiteral("agents.failed_over"), QStringLiteral("task:%1").arg(taskId),
-                      QJsonObject{ { "task_id", taskId }, { "from_agent", t->assignedProfile },
-                                   { "to_agent", alt }, { "reason", r.error } });
-                t->assignedProfile = alt;
-                t->assignedAgent = m_router.profile(alt)->profile.agent;
-                reserveTaskProfile(taskId, alt);
-                ++t->attempts;
-                runTaskAgent(taskId, taskUserPrompt(*t));
+        auto retryOrFail = [this, taskId, r]() {
+            TaskRecord *cur = m_graph.find(taskId);
+            if (!cur || cur->isTerminal() || m_finished || m_stopRequested)
                 return;
+            // Retry once on another profile when available (failover).
+            if (cur->attempts < 2) {
+                const QString alt = m_opts.firstChoiceOnly.contains(cur->role)
+                        ? QString()
+                        : m_router.select({ cur->role, int(cur->seq) + cur->attempts, {}, { cur->assignedProfile }, {}, {}, router::Strategy::Failover });
+                if (!alt.isEmpty()) {
+                    event(QStringLiteral("agents.failed_over"), QStringLiteral("task:%1").arg(taskId),
+                          QJsonObject{ { "task_id", taskId }, { "from_agent", cur->assignedProfile },
+                                       { "to_agent", alt }, { "reason", r.error } });
+                    cur->assignedProfile = alt;
+                    cur->assignedAgent = m_router.profile(alt)->profile.agent;
+                    reserveTaskProfile(taskId, alt);
+                    ++cur->attempts;
+                    runTaskAgent(taskId, taskUserPrompt(*cur));
+                    return;
+                }
             }
+            failTask(taskId, r.error.isEmpty() ? QString::fromLatin1(pool::TurnResult::kindName(r.kind)) : r.error);
+        };
+        if (m_cfg.rsi.enabled && !m_opts.conversation
+            && r.kind == pool::TurnResult::Kind::Timeout
+            && t->workspaceMode == QLatin1String("new")
+            && t->role != QLatin1String("review")
+            && !t->worktreePath.isEmpty()) {
+            const QString wt = t->worktreePath;
+            const QString taskSummary = r.text.trimmed().left(2000);
+            const qint64 durationMs = r.durationMs;
+            const bool budgetExceeded = r.stepBudgetExceeded;
+            util::runInWorker(this, [wt]() {
+                const util::CommandResult st = util::git(wt, { QStringLiteral("status"), QStringLiteral("--porcelain"),
+                                                               QStringLiteral("--untracked-files=all") });
+                if (!st.ok())
+                    return false;
+                for (const QString &line : st.text().split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                    if (line.size() < 4)
+                        continue;
+                    const QString rel = line.mid(3);
+                    if (rel.contains(QLatin1String("__pycache__/")) || rel.endsWith(QLatin1String(".pyc"))
+                        || rel.endsWith(QLatin1String(".pyo")))
+                        continue;
+                    return true;
+                }
+                return false;
+            }, [this, taskId, taskSummary, durationMs, budgetExceeded, retryOrFail](bool dirty) {
+                TaskRecord *cur = m_graph.find(taskId);
+                if (m_finished || m_stopRequested || !cur || cur->isTerminal())
+                    return;
+                if (!dirty) {
+                    retryOrFail();
+                    return;
+                }
+                cur->summary = taskSummary.isEmpty()
+                        ? QStringLiteral("Tempo limite do turno; trabalho parcial preservado e avaliado.")
+                        : taskSummary;
+                event(QStringLiteral("orchestration.rsi_timeout_salvaged"), QStringLiteral("task:%1").arg(taskId),
+                      QJsonObject{ { "task_id", taskId }, { "duration_ms", double(durationMs) },
+                                   { "step_budget_exceeded", budgetExceeded } });
+                say(QStringLiteral("  ↻ %1: tempo limite do turno; trabalho parcial preservado e será avaliado.").arg(taskId));
+                finalizeWriteTask(taskId);
+            });
+            return;
         }
-        failTask(taskId, r.error.isEmpty() ? QString::fromLatin1(pool::TurnResult::kindName(r.kind)) : r.error);
+        retryOrFail();
         return;
     }
     t->summary = r.text.trimmed().left(2000);
