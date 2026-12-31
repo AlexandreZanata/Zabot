@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 
 #include <unistd.h>
@@ -199,10 +200,16 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
         sbBin = zabotSandboxPath();
 
     const QString prog = resolveProgram(*program, env);
+    QSet<QString> seenBwrapRo;
     QStringList llRoPaths;
     auto addRoTracked = [&](const QString &path) {
-        addRo(a, path);
-        llRoPaths << path;
+        const QString clean = QDir::cleanPath(path);
+        if (clean.isEmpty() || seenBwrapRo.contains(clean))
+            return;
+        seenBwrapRo.insert(clean);
+        addRo(a, clean);
+        if (!llRoPaths.contains(clean))
+            llRoPaths << clean;
     };
     auto addLandlockExecRoot = [&](const QString &execPath) {
         if (execPath.isEmpty())
@@ -283,29 +290,39 @@ void wrap(const SandboxPolicy &p, const QProcessEnvironment &env, QString *progr
     a << QStringLiteral("--");
     if (!sbBin.isEmpty() && QFileInfo::exists(sbBin)) {
         a << sbBin;
-        a << QStringLiteral("--ro") << QStringLiteral("/usr")
-          << QStringLiteral("--ro") << QStringLiteral("/lib")
-          << QStringLiteral("--ro") << QStringLiteral("/lib64")
-          << QStringLiteral("--ro") << QStringLiteral("/bin")
-          << QStringLiteral("--ro") << QStringLiteral("/sbin")
-          << QStringLiteral("--ro") << QStringLiteral("/etc")
-          << QStringLiteral("--ro") << QStringLiteral("/opt")
-          << QStringLiteral("--ro") << QStringLiteral("/var/lib")
-          << QStringLiteral("--ro") << QStringLiteral("/proc")
-          << QStringLiteral("--rw") << QStringLiteral("/dev")
-          << QStringLiteral("--rw") << QStringLiteral("/tmp")
-          << QStringLiteral("--rw") << QStringLiteral("/var/tmp");
+        QSet<QString> seenSbRo;
+        QSet<QString> seenSbRw;
+        auto addSbRo = [&](const QString &path) {
+            const QString clean = QDir::cleanPath(path);
+            if (!clean.isEmpty() && !seenSbRo.contains(clean)) {
+                seenSbRo.insert(clean);
+                a << QStringLiteral("--ro") << clean;
+            }
+        };
+        auto addSbRw = [&](const QString &path) {
+            const QString clean = QDir::cleanPath(path);
+            if (!clean.isEmpty() && !seenSbRw.contains(clean)) {
+                seenSbRw.insert(clean);
+                a << QStringLiteral("--rw") << clean;
+            }
+        };
+        for (const QString &sysRo : { QStringLiteral("/usr"), QStringLiteral("/lib"), QStringLiteral("/lib64"),
+                                      QStringLiteral("/bin"), QStringLiteral("/sbin"), QStringLiteral("/etc"),
+                                      QStringLiteral("/opt"), QStringLiteral("/var/lib"), QStringLiteral("/proc") })
+            addSbRo(sysRo);
+        for (const QString &sysRw : { QStringLiteral("/dev"), QStringLiteral("/tmp"), QStringLiteral("/var/tmp") })
+            addSbRw(sysRw);
         // The list of name servers is usually a link to a folder of the system's resolver. A program that reads it by
         // itself (Codex) has no network without it. The folder, not the file: the file is replaced when the network changes.
         const QString names = QFileInfo(QStringLiteral("/etc/resolv.conf")).canonicalPath();
         if (!unshareNet && !names.isEmpty() && names != QLatin1String("/etc"))
-            a << QStringLiteral("--ro") << names;
+            addSbRo(names);
         for (const QString &r : llRoPaths)
-            a << QStringLiteral("--ro") << r;
+            addSbRo(r);
         for (const QString &w : p.writable)
-            a << QStringLiteral("--rw") << expandHome(w);
+            addSbRw(expandHome(w));
         if (!p.cwd.isEmpty())
-            a << QStringLiteral("--rw") << p.cwd;
+            addSbRw(p.cwd);
         if (unshareNet)
             a << QStringLiteral("--no-net");
         if (!p.proxyUrl.isEmpty() && !unshareNet)

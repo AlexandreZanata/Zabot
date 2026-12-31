@@ -94,6 +94,14 @@ qt_add_library(zabotorch STATIC
     src/core/workspace/Slots.cpp
     src/core/workspace/Cleanup.h
     src/core/workspace/Cleanup.cpp
+    src/core/research/PaperCatalog.h
+    src/core/research/PaperCatalog.cpp
+    src/core/research/ProgramArchive.h
+    src/core/research/ProgramArchive.cpp
+    src/core/research/ProofEngine.h
+    src/core/research/ProofEngine.cpp
+    src/core/research/ResearchLoop.h
+    src/core/research/ResearchLoop.cpp
 )
 target_include_directories(zabotorch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(zabotorch PUBLIC zabotgoals Qt6::Core)
@@ -191,6 +199,8 @@ qt_add_executable(zabotctl
     src/tools/zabotctl/EnterpriseCommands.cpp
     src/tools/zabotctl/HubBridge.h
     src/tools/zabotctl/HubBridge.cpp
+    src/tools/zabotctl/ResearchCommands.h
+    src/tools/zabotctl/ResearchCommands.cpp
 )
 target_link_libraries(zabotctl PRIVATE zabotcore zabotorch zabotgoals)
 install(TARGETS zabotctl RUNTIME DESTINATION bin)
@@ -209,6 +219,7 @@ if(ZABOT_WARNINGS_AS_ERRORS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/pool/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/router/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/workspace/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/research/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/i18n/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/secrets/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/store/*.cpp
@@ -310,6 +321,11 @@ if(ZABOT_BUILD_TESTS)
     target_link_libraries(tst_orchestrator PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
     add_test(NAME orchestrator_unit COMMAND tst_orchestrator)
     set_tests_properties(orchestrator_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    qt_add_executable(tst_research tests/research/tst_research.cpp)
+    target_link_libraries(tst_research PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
+    add_test(NAME research_unit COMMAND tst_research)
+    set_tests_properties(research_unit PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     qt_add_executable(tst_enterprise tests/enterprise/tst_enterprise.cpp)
     target_link_libraries(tst_enterprise PRIVATE zabotcore zabotorch zabotgoals Qt6::Test)
@@ -426,6 +442,10 @@ if(ZABOT_BUILD_TESTS)
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/orchestrator/test_rsi_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(rsi_e2e PROPERTIES TIMEOUT 300 COST 8)
+        add_test(NAME research_e2e
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/research/test_research_e2e.py
+                         --zabotctl $<TARGET_FILE:zabotctl>)
+        set_tests_properties(research_e2e PROPERTIES TIMEOUT 180 COST 8)
         add_test(NAME enterprise_e2e
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/enterprise/test_sandbox_and_daemon_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>
@@ -442,5 +462,8 @@ if(ZABOT_BUILD_TESTS)
         add_test(NAME self_evolve_unit
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/self_evolve.py self-test)
         set_tests_properties(self_evolve_unit PROPERTIES TIMEOUT 30)
+        add_test(NAME research_evolve_unit
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/research_evolve.py self-test)
+        set_tests_properties(research_evolve_unit PROPERTIES TIMEOUT 30)
     endif()
 endif()

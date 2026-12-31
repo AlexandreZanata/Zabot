@@ -2,7 +2,7 @@
 # Durable: written to ev_events in the same transaction as the projections; delivered to clients after the commit.
 # Ephemeral: only in the core-rpc live stream, never persisted.
 version: 1
-updated: "2026-12-30"
+updated: "2026-12-31"
 
 convention:
   type: "<module>.<past_tense_action> (snake_case, in English)"
@@ -153,6 +153,15 @@ durable:
   - {type: goals.wait_scheduled, source: new, stream: run, payload: [until_ms, lane], projects: [], phase: early, note: "per lane: every agent of a role it needs is cooling down"}
   - {type: goals.stop_requested, source: new, stream: run, payload: [reason, status], projects: [], phase: early}
   - {type: goals.run_finished, source: new, stream: run, payload: [status, reason, iteration, best_commit, best_metric], projects: [run.json], phase: early}
+
+  # --- research (ADR-0028) ---
+  - {type: research.run_started, source: new, stream: research, payload: [run_id, domain, num_islands, waves_per_epoch, max_epochs, papers, base_rev, counterproof_enabled], projects: [research-state.json], phase: exists}
+  - {type: research.epoch_started, source: new, stream: research, payload: [epoch, island, tactic, base_rev], projects: [research-state.json], phase: exists}
+  - {type: research.counterproof_passed, source: new, stream: research, payload: [epoch, island, candidate_id, rev, metric, duration_ms], projects: [research-state.json, archive.json], phase: exists}
+  - {type: research.counterproof_failed, source: new, stream: research, payload: [epoch, island, candidate_id, rev, reason, duration_ms], projects: [archive.json], phase: exists}
+  - {type: research.island_reset, source: new, stream: research, payload: [epoch, island, seed_rev], projects: [research-state.json, archive.json], phase: exists}
+  - {type: research.epoch_finished, source: new, stream: research, payload: [epoch, island, improved, counterproof_passed, tokens, wall_ms, exit_code, best_proven_metric], projects: [research-state.json, archive.json], phase: exists}
+  - {type: research.run_finished, source: new, stream: research, payload: [status, reason, exit_code, epochs, best_proven_metric, best_proven_rev], projects: [research-state.json], phase: exists}
 
 ephemeral:
   - {method: turn/delta, feeds: [Chat.partial, Chat.partialBlocks], coalesce_ms: 33}

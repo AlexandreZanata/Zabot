@@ -6,6 +6,7 @@
 #include "DevCommands.h"
 #include "EnterpriseCommands.h"
 #include "HubBridge.h"
+#include "ResearchCommands.h"
 #include "core/i18n/Translator.h"
 #include "core/goals/GoalControl.h"
 #include "core/goals/GoalEngine.h"
@@ -82,6 +83,7 @@ int usage(int code)
          "      [--min-delta N] [--samples N] [--confirm-samples N] [--max-waves N] [--max-concurrent N]\n"
          "      [--selection best_candidate|wave_integrate] [--turn-timeout S] [--max-hours H] [--run-id ID] [--accept-unsandboxed]\n"
          "  zabotctl rsi resume|stop|status|list|clean ...\n"
+         "  zabotctl research papers|start|status|archive|stop|prove ...   (ADR-0028)\n"
          "\n"
          "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
          "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
@@ -1199,6 +1201,13 @@ int main(int argc, char **argv)
         if (!rest.isEmpty())
             return usage(1);
         return zabot::ctl::runAcpServer(cfgPath, accept);
+    }
+
+    if (top == QLatin1String("research")) {
+        const int code = zabot::ctl::runResearchCommand(args.mid(1));
+        out().flush();
+        err().flush();
+        return code;
     }
 
     if (top == QLatin1String("run") || top == QLatin1String("rsi")) {

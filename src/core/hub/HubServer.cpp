@@ -2,6 +2,7 @@
 #include "../i18n/Translator.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -200,14 +201,19 @@ bool HubServer::start(const QString &socketPath, bool enableHttp, QString *error
 {
     stop();
     if (!socketPath.isEmpty()) {
-        QDir().mkpath(QFileInfo(socketPath).absolutePath());
-        ::unlink(socketPath.toUtf8().constData());
         struct sockaddr_un addr {};
-        if (socketPath.toUtf8().size() >= int(sizeof(addr.sun_path))) {
-            if (error)
-                *error = QStringLiteral("Caminho de socket hub muito longo: %1").arg(socketPath);
-            return false;
+        QString bindPath = socketPath;
+        if (bindPath.toUtf8().size() >= int(sizeof(addr.sun_path))) {
+            const QByteArray digest = QCryptographicHash::hash(socketPath.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+            bindPath = QStringLiteral("/tmp/zh-%1.sock").arg(QString::fromLatin1(digest));
+            if (bindPath.toUtf8().size() >= int(sizeof(addr.sun_path))) {
+                if (error)
+                    *error = QStringLiteral("Caminho de socket hub muito longo: %1").arg(socketPath);
+                return false;
+            }
         }
+        QDir().mkpath(QFileInfo(bindPath).absolutePath());
+        ::unlink(bindPath.toUtf8().constData());
         const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) {
             if (error)
@@ -215,24 +221,24 @@ bool HubServer::start(const QString &socketPath, bool enableHttp, QString *error
             return false;
         }
         addr.sun_family = AF_UNIX;
-        std::strncpy(addr.sun_path, socketPath.toUtf8().constData(), sizeof(addr.sun_path) - 1);
+        std::strncpy(addr.sun_path, bindPath.toUtf8().constData(), sizeof(addr.sun_path) - 1);
         if (::bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
             ::close(fd);
             if (error)
                 *error = QStringLiteral("Falha ao associar hub.sock: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
             return false;
         }
-        ::chmod(socketPath.toUtf8().constData(), 0600);
+        ::chmod(bindPath.toUtf8().constData(), 0600);
         if (::listen(fd, 32) != 0) {
             ::close(fd);
-            ::unlink(socketPath.toUtf8().constData());
+            ::unlink(bindPath.toUtf8().constData());
             if (error)
                 *error = QStringLiteral("Falha ao ouvir hub.sock.");
             return false;
         }
         setNonBlocking(fd);
         m_unixListenFd = fd;
-        m_socketPath = socketPath;
+        m_socketPath = bindPath;
         m_unixAccept = new QSocketNotifier(fd, QSocketNotifier::Read, this);
         connect(m_unixAccept, &QSocketNotifier::activated, this, [this]() { acceptUnix(); });
     }

@@ -2,7 +2,7 @@
 # Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
 # state: exists | partial | planned. Cited lines checked on 2026-12-18.
 version: 1
-updated: "2026-12-22"
+updated: "2026-12-31"
 
 processes:
   zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
@@ -471,6 +471,24 @@ modules:
     adr: [ADR-0010, ADR-0012, ADR-0013, ADR-0014, ADR-0015, ADR-0005, ADR-0008]
     notes: "zabotgoals library (QtCore only) in CMake; uses AcpClient. State lives in the run's files until the F0 store (journal imported into ev_events)."
 
+
+  - id: research
+    process: zabotd
+    target: src/core/research/
+    state: exists
+    source:
+      - "src/core/research/PaperCatalog.*: curated catalog of 7 Google DeepMind papers + custom JSON loader"
+      - "src/core/research/ProgramArchive.*: multi-island MAP-Elites, FunSearch softmax sampling, SKEST cross-island sharing, failure memory, atomic QSaveFile persistence"
+      - "src/core/research/ProofEngine.*: deterministic 10,000-iter permutation test, 95% bootstrap CI, Cliff's delta, Cohen's d, counterproof falsification gate"
+      - "src/core/research/ResearchLoop.*: event-driven multi-epoch research loop over OrchestratorEngine with sandboxed Stage-3 counterproof and cross-epoch quota cooldown"
+      - "src/tools/zabotctl/ResearchCommands.*: zabotctl research papers|start|status|archive|stop|prove CLI"
+      - "bench/research/: 5 calibrated scientific scenarios with Stage-3 adversarial counterproofs"
+    responsibility: scientific RSI research engine grounded in Google DeepMind papers with multi-island evolution, adversarial counterproof, and formal A/B statistical proof
+    target_classes: [PaperCatalog, ProgramArchive, ProofEngine, ResearchLoop]
+    events: [research.*]
+    phase: "exists (ADR-0028)"
+    adr: [ADR-0027, ADR-0028]
+    notes: "Linked into zabotorch; verified by research_unit, research_e2e, research_evolve_unit, and 20 live OpenCode runs."
 
   - id: zabot-sandbox
     process: helper

@@ -31,5 +31,6 @@ One decision per file, numbered and **immutable once accepted**. To change a dec
 | [0025](0025-github-account-and-broker.md) | GitHub account connected to Zabot, with the core as the only holder of the token | accepted | 2026-12-22 |
 | [0026](0026-account-spaces.md) | Account spaces that let two logins of the same agent work side by side | accepted | 2026-12-22 |
 | [0027](0027-dynamic-rsi-loop-and-model-pool.md) | Dynamic RSI metric-seeking orchestration loop and declarative multi-provider model pool | accepted | 2026-12-30 |
+| [0028](0028-rsi-scientific-research-module.md) | RSI scientific research module grounded in Google DeepMind papers with Stage-3 counterproof | accepted | 2026-12-31 |
 
 Template: [0000-template.md](0000-template.md). Possible statuses: `proposed`, `accepted`, `superseded`, `rejected`.
