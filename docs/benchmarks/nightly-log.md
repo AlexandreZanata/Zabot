@@ -427,6 +427,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Numbers before → after:** unit fails before → passes after; live battery verified `2/2`, `fitness=980` (timeout signal from real worker).
 - **Commit:** `710cebc` (`fix(orchestrator): clamp task priority to documented range`); GitHub Actions run `52989529025` green.
 - **Validation:** `-Werror` build clean, `ctest -j4` 24/24 (worktree), `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty, secret scan clean.
+
+## Cycle 36 — 2026-12-31 11:20-04
+
+- **Scenarios:** `refactor-hard`, `steps` (`--auto-profile balanced`).
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`; `cooldown_or_quota` on both)
+  - `refactor-hard`: baseline `74` → best `20` (independent `20.0`), `goal_met` (`rc=0`), 1 wave, 1 orchestrator turn, `69761` tokens, `79.44 s`, avg first event `13878 ms`, avg dispatch `15616.5 µs`, verify `OK`.
+  - `steps`: baseline `30` → best `15` (independent `15.0`), `goal_met` (`rc=0`), 5 waves, 5 orchestrator turns, 80% warm, `194385` tokens, `99.82 s`, avg first event `3135.8 ms`, avg dispatch `5395.0 µs`, verify `OK`.
+- **Defect/improvement found (harness report gap):** the Markdown report omitted the latency fields the JSON perf summary collects (`avg_first_event_ms`, `avg_dispatch_us`), so cycle analysis had to inspect JSON for them.
+- **Fix:** `render_markdown()` now includes `First ms` and `Dispatch µs` columns (`—` when no measured tasks); `self-test` asserts headers and formatted values (`123.4 → 123`, `56.7 → 57`).
+- **Numbers before → after:** columns absent before → present with values after (`self_evolve: OK`); live battery verified `2/2`, `fitness=1000`.
+- **Commit:** `11bc101` (`feat(self-evolve): show latency columns in markdown report`); GitHub Actions run `52990524905` green.
+- **Validation:** `ctest -R self_evolve_unit` pass, `check_docs.py` OK, `.deb` built, full `ctest -j4` 24/24 passed before this Python-only change, `git diff ui/qml/` empty.
 ## Pending resolution — 2026-12-31
 
 - **Full QML app:** configured `build-app` with `/data/dev/Qt/6.8.3/gcc_64`, built `zabot`/`zabotctl`/`zabotd` and all UI/test targets; offscreen `ZABOT_SMOKE_TEST=1` exited `0`; `ctest --test-dir build-app -j4` **24/24**. Fixed `tst_icons` resource registration in `CMakeLists.txt` (`PREFIX "/assets"` + absolute `ui/assets` files/base) so `:/assets/icons/*.svg` resolves; before, planets/logos rendered transparent. No `ui/qml/` edits.
