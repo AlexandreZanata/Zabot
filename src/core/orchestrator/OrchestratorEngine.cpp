@@ -623,7 +623,8 @@ QString OrchestratorEngine::orchestratorSystemPrompt() const
                 "4. Sempre consulte o placar RSI e `board_read` para NÃO repetir ideias já descartadas e para evoluir a partir do melhor resultado atual (`best`).\n"
                 "5. Registre descobertas e hipóteses descartadas com `board_write`.\n"
                 "6. Fluxo assíncrono rápido: após disparar as tarefas paralelas da onda com `task_create`, ENCERRE o turno imediatamente com um resumo curto — não fique fazendo loop de `task_wait`/`task_status`, pois o Zabot executa, verifica, mede e acorda você automaticamente quando a onda terminar.\n"
-                "7. Enquanto a meta NÃO for atingida, não conclua cedo: termine cada onda com um resumo curto da lição aprendida para o Zabot iniciar a próxima onda.\n")
+                "7. Enquanto a meta NÃO for atingida, não conclua cedo: termine cada onda com um resumo curto da lição aprendida para o Zabot iniciar a próxima onda.\n"
+                "8. Nos prompts das tarefas, peça no máximo 2 execuções do comando de métrica e encerramento imediato após uma solução válida; proíba loops de microbenchmark ou micro-otimização — o Zabot mede sozinho após o turno.\n")
                 .arg(m_cfg.metricCommand,
                      dirWord,
                      m_cfg.metricTarget ? QStringLiteral(" até alvo ") + QString::number(*m_cfg.metricTarget, 'g', 10) : QString(),
@@ -1731,7 +1732,9 @@ QString OrchestratorEngine::taskSystemPrompt(const TaskRecord &t) const
         if (!m_cfg.rsi.protectedPaths.isEmpty())
             s += QStringLiteral("NUNCA altere os caminhos protegidos: %1. ").arg(m_cfg.rsi.protectedPaths.join(QStringLiteral(", ")));
         if (!m_cfg.verifyCommand.isEmpty())
-            s += QStringLiteral("A verificação `%1` e a métrica rodam sem rede após o seu turno.").arg(m_cfg.verifyCommand);
+            s += QStringLiteral("A verificação `%1` e a métrica rodam sem rede após o seu turno. ").arg(m_cfg.verifyCommand);
+        if (t.role != QLatin1String("review"))
+            s += QStringLiteral("Orçamento de medição: rode o comando de métrica no máximo 2 vezes e encerre o turno assim que tiver uma solução válida; não continue microbenchmarkando nem testando variantes depois disso.");
         s += QLatin1Char('\n');
     }
     return s;
@@ -1748,6 +1751,12 @@ QString OrchestratorEngine::taskUserPrompt(const TaskRecord &t) const
                         .arg(d->taskId, d->title, d->branchRef, d->summary.left(600));
             }
         }
+    }
+    if (m_cfg.rsi.enabled && !m_opts.conversation && t.role != QLatin1String("review")) {
+        s += QStringLiteral("\n## Orçamento de medição RSI (obrigatório)\n"
+                            "Rode o comando de métrica no máximo 2 vezes e encerre o turno assim que tiver uma solução correta e válida; "
+                            "não continue microbenchmarkando nem iterando micro-otimizações depois disso. "
+                            "O Zabot mede e verifica de novo após o seu turno.\n");
     }
     return s;
 }

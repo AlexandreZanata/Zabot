@@ -153,6 +153,17 @@ def handle_orchestrator(sid, prompt_text):
         chunk(sid, f"Onda {wave} sem melhora.")
         return
 
+    if sc == "measurement_budget":
+        ok, _, st = call_hub_tool(sid, "task_create", {
+            "title": f"Orçamento de medição onda {wave}",
+            "prompt": "SCORE_TARGET=40\nCHECK_GUIDANCE=1",
+            "role": "implement",
+            "idempotency_key": f"rsi-budget-w{wave}-01"})
+        if ok:
+            call_hub_tool(sid, "task_wait", {"task_ids": [st["task_id"]], "until": "all", "timeout_s": 40})
+        chunk(sid, f"Onda {wave} com orçamento de medição.")
+        return
+
     if sc == "timeout_salvage":
         ok, _, st = call_hub_tool(sid, "task_create", {
             "title": f"Timeout com trabalho salvo na onda {wave}",
@@ -211,6 +222,11 @@ def handle_worker(cwd, sid, prompt_text, cancel_event=None):
     if m:
         score = int(m.group(1))
         write_score(cwd, score)
+        if "CHECK_GUIDANCE=1" in body and "no máximo 2" not in body:
+            chunk(sid, f"solver.py atualizado para SCORE={score}; sem orçamento explícito de medição.")
+            if cancel_event and cancel_event.wait(timeout=20):
+                return "cancelled"
+            return
         slow = re.search(r"SLEEP_AFTER_WRITE_MS=(\d+)", body)
         if slow:
             chunk(sid, f"solver.py atualizado para SCORE={score}; aguardando microbenchmark.")

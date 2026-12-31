@@ -324,6 +324,26 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
 
 
+def test_measurement_budget(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "measurement_budget", max_waves=1)
+        cfg["limits"]["turn_timeout_s"] = 10
+        cfg_path = os.path.join(td, "cfg.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        r = run_zabotctl(zabotctl, data, ["rsi", "start", cfg_path, "--run-id", "budget-1"])
+        assert_eq(r.returncode, 0, f"measurement_budget rc (stdout={r.stdout}\nstderr={r.stderr})")
+        st = load_run_state(data, "budget-1")
+        assert_eq(st["status"], "goal_met", "measurement_budget status")
+        assert_eq(st["best_metric"], 40, "measurement_budget best_metric")
+        events = load_journal_types(data, "budget-1")
+        assert "orchestration.rsi_timeout_salvaged" not in events, events
+        task = [t for t in st["graph"]["tasks"] if t.get("wave") == 1][0]
+        assert task["usage"]["duration_ms"] < 5000, task
+
+
 def test_timeout_salvage(zabotctl):
     with tempfile.TemporaryDirectory() as td:
         repo, _ = make_repo(td)
@@ -359,10 +379,11 @@ def main():
         lambda: test_max_waves_limit(z),
         lambda: test_zero_json_cli_pool(z),
         lambda: test_head1_repair_collapses_commit(z),
+        lambda: test_measurement_budget(z),
         lambda: test_timeout_salvage(z),
     ):
         fn()
-    print("rsi_e2e: OK (9/9 scenarios)")
+    print("rsi_e2e: OK (10/10 scenarios)")
 
 
 if __name__ == "__main__":
