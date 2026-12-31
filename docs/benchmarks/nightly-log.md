@@ -173,3 +173,14 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Fix:** after excluding bytecode caches, check `git diff --cached --name-only`; if empty, return the current `HEAD` with `hasChanges=false`; only commit when staged changes remain. Added deterministic `commitAllIgnoresOnlyBytecode` test in `tests/orchestrator/tst_orchestrator.cpp` (failed before with `git commit` exit 1, passes after).
 - **Commit:** `d3a3df9` (`fix(workspace): treat bytecode-only commitAll as no changes`); GitHub Actions run `52908694175` green.
 - **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 15 — 2026-12-31 01:36-04
+
+- **Scenarios:** `knapsack`, `routes` (`--auto-profile performance`)
+- **Fitness:** `980/1000` (`2/2` independently verified `goal_met`, `1` anomaly)
+  - `knapsack`: baseline `11684` → best `14923` (independent `14923.0`), `goal_met` (`rc=0`), 1 wave, `45.20 s`, verify `OK`.
+  - `routes`: baseline `434258` → best `43861` (independent `43861.0`), `goal_met` (`rc=0`), 1 wave, `270.17 s`, verify `OK`; task `t2-087bf8` hit the 240 s turn timeout but was salvaged and accepted (`14` tool calls), so `timeout_or_hang` (`-20`) remains the performance signal.
+- **Defect found (inspection of slot release ordering):** `Slots.cpp::releaseSlot()` dropped the lock before writing updated metadata (`saved_rev`/`owner`), leaving a window where the next `takeSlot()` could acquire the slot and misread the old `saved_rev`, creating an unnecessary rescue ref/ref-snapshot.
+- **Fix:** write metadata before resetting the lock; added concurrent `releasedSlotDoesNotNeedRescue` test in `workspace_unit` (20 release/take races; passes repeatedly).
+- **Commit:** `c66e66c` (`fix(workspace): publish slot metadata before releasing lock`); GitHub Actions run `52909374212` green.
+- **Validation:** `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
