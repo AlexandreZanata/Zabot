@@ -146,6 +146,8 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
         low = content.lower()
         if "--- resposta [failed:" in low and "falha ao commitar" in low:
             add("commit_error", f"{os.path.basename(path)}: commit failure in log")
+        if "--- resposta [quota" in low:
+            add("cooldown_or_quota", f"{os.path.basename(path)}: quota failure in log")
         if "--- resposta [timeout" in low or "turno do orquestrador falhou (timeout)" in low:
             add("timeout_or_hang", f"{os.path.basename(path)}: timeout in log")
 
@@ -635,6 +637,10 @@ def cmd_self_test(_args):
     assert "commit_error" not in classify_anomalies(sample_state, [], prose_commit, ind_ok)
     real_commit = {"task.log": "--- resposta [failed: Falha ao commitar alterações] ---"}
     assert "commit_error" in classify_anomalies(sample_state, [], real_commit, ind_ok)
+    prose_quota = {"task.log": "o agente comentou sobre quota e rate limit no texto"}
+    assert "cooldown_or_quota" not in classify_anomalies(sample_state, [], prose_quota, ind_ok)
+    real_quota = {"orchestrator.log": "--- resposta [quota: Free usage limit reached] ---"}
+    assert "cooldown_or_quota" in classify_anomalies(sample_state, [], real_quota, ind_ok)
 
     results = [{
         "id": "steps",
