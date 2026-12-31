@@ -26,3 +26,18 @@ Live cycles run through `tools/self_evolve.py` + `bench/rsi/suite.json` with the
 - **Live re-run (`primes-hard`):** baseline `683.397`. All four writing tasks across Waves 1–2 hit `turn_timeout_s=240 s`; each emitted `orchestration.rsi_timeout_salvaged` and was committed/verified/measured instead of discarded: Wave 1 `t1-38127d=0.915` discarded / `t2-62ddfc=0.856` kept; Wave 2 `t3-ade79e=0.841` kept / `t4-399585=0.955` discarded. The harness hit its external `900 s` scenario timeout while Wave 3 was still running (`rc=124`, status `running`, reported best `0.841`, independent `0.884` vs target `0.78`, verify `OK`, protected paths intact). The external kill left the integration checkout/slots for the harness to report as `slot_or_worktree_leak`, and the two salvaged-but-worse candidates are counted as `wave_regression`; `timeout_or_hang` comes from the 240 s worker turns. Target not reached; workers still burn the full 240 s microbenchmarking after writing a solution (next cycle target). Before this fix, all four timed-out tasks would have been marked failed without any measurement.
 - **Commit:** `6bf283a` (`fix(rsi): salvage dirty worktree work on task timeout`); GitHub Actions run `52888229128` green (2m2s).
 - **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
+
+## Cycle 2 — 2026-12-30 22:46-04
+
+- **Scenarios:** `aggregation`, `csv` (`--auto-profile value`)
+- **Fitness:** `1000/1000` (`2/2` independently verified `goal_met`, `0` anomalies)
+  - `aggregation`: baseline `7` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 kept, `41611` tokens, `49.25 s` wall, verify `OK`.
+  - `csv`: baseline `9` → best `0` (independent `0.0`), `goal_met` (`rc=0`), 1 wave, 1 kept, `52598` tokens, `47.48 s` wall, verify `OK`.
+- **Defect found (live timeout re-run from Cycle 1):** RSI writing workers kept microbenchmarking until `turn_timeout_s=240 s` even after writing a valid solution; all four tasks in the Cycle 1 `primes-hard` re-run timed out (salvaged only at the timeout boundary). Orchestrator-generated task prompts explicitly asked workers to “run … several times” and “iterate micro-optimizations”, overriding generic hints.
+- **Fix:** appended a mandatory RSI measurement budget to the writing worker's user prompt (`taskUserPrompt()`) and its system prompt, telling it to run the metric command at most 2 times and stop as soon as it has a valid solution; added rule 8 to the RSI orchestrator system prompt forbidding it from asking workers for repeated microbenchmarks/micro-optimization loops.
+- **Numbers before → after (`measurement_budget` regression in `tests/orchestrator/test_rsi_e2e.py`):**
+  - Before: worker ignored budget, ran until timeout (`rsi_timeout_salvaged` event, `12.3 s` test, task duration `10 s`).
+  - After: worker ended immediately after writing the valid solution, no timeout event, `3.6 s` test (including baseline/setup; task duration `< 5 s`).
+- **Live re-run (`primes-hard`):** with the strengthened user-prompt budget, Wave 1–2 tasks finished naturally (`182.8 s`, `222.0 s`, `158.6 s`, `83.3 s`; 15–17 tool calls) and produced **0 `rsi_timeout_salvaged` events** vs **4/4 timeout salvages** in the Cycle 1 re-run; Wave 1 best `0.919` kept / `0.888` kept, Wave 2 `0.959` discarded / `no_changes`. Target `0.78` still not reached (best `0.888` at Wave 2) and the harness external `900 s` timeout ended the run while Wave 3 was working; verify and protected paths stay `OK`.
+- **Commit:** `d2e8b90` (`perf(rsi): budget worker metric measurement turns`); GitHub Actions run `52888523796` green.
+- **Validation:** `-Werror` build clean, `ctest -j4` 21/21, `check_docs.py` OK, `.deb` built, `git diff ui/qml/` empty.
