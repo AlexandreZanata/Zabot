@@ -89,7 +89,7 @@
       "properties": {
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "prompt": { "type": "string", "minLength": 1, "maxLength": 32768 },
-        "role": { "enum": ["implement", "review", "test", "research", "integrate"], "default": "implement" },
+        "role": { "enum": ["implement", "algorithm", "heavy", "repair", "review", "test", "research", "integrate"], "default": "implement" },
         "agent": { "type": "string", "description": "Native agent id (e.g. codex). If omitted, the router chooses." },
         "bot_id": { "type": "string" },
         "model": { "type": "string" },

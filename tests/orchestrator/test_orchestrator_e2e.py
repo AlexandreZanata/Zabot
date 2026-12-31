@@ -193,6 +193,9 @@ def test_task_wait_timeout_contract():
     with open(schema_path, encoding="utf-8") as f:
         schema = json.load(f)
     check(schema["$defs"]["task_wait"]["properties"]["timeout_s"]["maximum"] == 300, schema["$defs"]["task_wait"])
+    roles = schema["$defs"]["task_create"]["properties"]["role"]["enum"]
+    for role in ("implement", "review", "test", "research", "integrate", "algorithm", "heavy", "repair"):
+        check(role in roles, f"task_create role enum missing {role!r}: {roles}")
 
 
 TESTS = [
