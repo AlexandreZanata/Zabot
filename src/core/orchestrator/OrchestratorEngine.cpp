@@ -132,7 +132,7 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
     connect(&m_pool, &pool::AgentPool::sessionClosed, this, [this](const QString &key, const QString &reason) {
         event(QStringLiteral("execution.session_closed"), QStringLiteral("session:%1").arg(key),
               QJsonObject{ { "session_id", key }, { "reason", reason } });
-        if (reason == QLatin1String("idle_ttl") && key.startsWith(QLatin1String("slot-"))) {
+        if (key.startsWith(QLatin1String("slot-"))) {
             bool ok = false;
             const int num = key.section(QLatin1Char('|'), 0, 0).mid(5).toInt(&ok);
             if (ok && m_idleWarmSlots.contains(num)) {
@@ -617,7 +617,7 @@ QString OrchestratorEngine::orchestratorSystemPrompt() const
                 "- Caminhos protegidos (NUNCA altere): %5\n"
                 "- Concorrência máxima: %6 tarefas paralelas por onda\n\n"
                 "Protocolo obrigatório:\n"
-                "1. Você NÃO edita arquivos do repositório diretamente; toda mudança de código vai em `task_create` (`role: \"implement\"`, `\"algorithm\"` ou `\"heavy\"`).\n"
+                "1. Você NÃO edita arquivos e NÃO roda benchmarks, scripts de teste ou experimentos no shell; toda hipótese, implementação e medição vai em `task_create` (`role: \"implement\"`, `\"algorithm\"` ou `\"heavy\"`). Faça no máximo uma leitura rápida do código/placar e dispare as tarefas imediatamente.\n"
                 "2. Em cada onda, proponha de 1 até %6 hipóteses concretas e diversas em paralelo (cada tarefa recebe seu próprio workspace isolado; no modo `best_candidate`, cada candidata é medida isoladamente — a melhor avança `best`, e as piores são descartadas sem conflito de merge!).\n"
                 "3. Use `idempotency_key` único (8+ caracteres) em todo `task_create`.\n"
                 "4. Sempre consulte o placar RSI e `board_read` para NÃO repetir ideias já descartadas e para evoluir a partir do melhor resultado atual (`best`).\n"
@@ -892,7 +892,10 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
     m_router.setBusyDelta(profileId, 1);
     emit turnStarted();
     say(QStringLiteral("Orquestrador (%1) — turno %2").arg(profileId).arg(m_state.orchestratorTurns));
-    m_pool.runTurn(sc, prompt, m_cfg.turnTimeoutS * 1000, m_cfg.maxToolCalls,
+    const int orchMaxToolCalls = (m_cfg.rsi.enabled && !m_opts.conversation)
+            ? (m_cfg.maxToolCalls > 0 ? qMin(m_cfg.maxToolCalls, 15) : 15)
+            : m_cfg.maxToolCalls;
+    m_pool.runTurn(sc, prompt, m_cfg.turnTimeoutS * 1000, orchMaxToolCalls,
                    [this, profileId](const pool::TurnResult &r) {
         m_router.setBusyDelta(profileId, -1);
         if (const QString sid = m_pool.sessionId(m_orchKey); m_opts.conversation && !sid.isEmpty())
@@ -1544,12 +1547,12 @@ void OrchestratorEngine::takeTaskSlot(const QString &taskId)
         return;
     }
     // Reuse a held warm slot (locked by us with a live ACP process) before calling workspace::takeSlot().
+    // Key by (slot, profile) only: AcpClient::startFreshSession() sets effort natively on each session/new.
     if (m_cfg.rsi.enabled && m_cfg.rsi.warmSlots && !m_opts.conversation
         && m_opts.toolsFolder.isEmpty() && !m_idleWarmSlots.isEmpty()) {
-        const QString wantEffort = m_taskEfforts.value(taskId);
         int chosenNum = -1;
         for (auto it = m_idleWarmSlots.cbegin(); it != m_idleWarmSlots.cend(); ++it) {
-            const QString candKey = QStringLiteral("slot-%1|%2|%3").arg(it.key()).arg(t->assignedProfile, wantEffort);
+            const QString candKey = QStringLiteral("slot-%1|%2").arg(it.key()).arg(t->assignedProfile);
             if (m_pool.isWarm(candKey) && !m_pool.isBusy(candKey)) {
                 chosenNum = it.key();
                 break;
@@ -1558,7 +1561,7 @@ void OrchestratorEngine::takeTaskSlot(const QString &taskId)
         if (chosenNum < 0)
             chosenNum = m_idleWarmSlots.cbegin().key();
         workspace::Slot warmSlot = m_idleWarmSlots.take(chosenNum);
-        const QString wantKey = QStringLiteral("slot-%1|%2|%3").arg(chosenNum).arg(t->assignedProfile, wantEffort);
+        const QString wantKey = QStringLiteral("slot-%1|%2").arg(chosenNum).arg(t->assignedProfile);
         const QString slotPrefix = QStringLiteral("slot-%1|").arg(chosenNum);
         for (const QString &k : m_pool.keys()) {
             if (k.startsWith(slotPrefix) && k != wantKey && !m_pool.isBusy(k))
@@ -1687,8 +1690,8 @@ void OrchestratorEngine::closeTask(const QString &taskId)
         const bool keepWarmSlot = pk.startsWith(QLatin1String("slot-"))
                 && m_cfg.rsi.enabled && m_cfg.rsi.warmSlots
                 && !m_finished && !m_stopRequested
-                && t && t->status == QLatin1String("completed")
-                && !m_pool.isBusy(pk);
+                && t && (t->status == QLatin1String("completed") || t->status == QLatin1String("failed"))
+                && m_pool.isWarm(pk) && !m_pool.isBusy(pk);
         if (!keepWarmSlot) {
             if (!pk.isEmpty())
                 m_pool.evict(pk);
@@ -1773,9 +1776,9 @@ void OrchestratorEngine::runTaskAgent(const QString &taskId, const QString &prom
     } else if (m_cfg.rsi.enabled && m_cfg.rsi.warmSlots && !m_opts.conversation
                && m_opts.toolsFolder.isEmpty()
                && m_taskSlots.contains(taskId) && m_taskSlots.value(taskId).number > 0) {
-        const QString slotKey = QStringLiteral("slot-%1|%2|%3")
+        const QString slotKey = QStringLiteral("slot-%1|%2")
                 .arg(m_taskSlots.value(taskId).number)
-                .arg(t->assignedProfile, assignedEffort);
+                .arg(t->assignedProfile);
         if (!m_pool.isBusy(slotKey)) {
             poolKey = slotKey;
             freshOnWarmSlot = (t->attempts == 1 && t->verifyAttempts == 0);

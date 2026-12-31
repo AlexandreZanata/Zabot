@@ -59,3 +59,60 @@ Pool: `opencode-go/deepseek-v4.1-flash`, `opencode/deepseek-v4.1-flash-free` (`-
 |---|---|---|---|
 | 1 | **CI failure on `1cd18be` — `dev_sessions_2` (`TstSession::deliversFromACopyAndDeletesIt`, `tests/dev/tst_session.cpp:477`):** `DevSession::onTurnFinished()` launched an untracked async `checkpoint()` worker right before `onIdle()`. Calling `sessions/close` (or `finishDelivery()`) immediately afterward could race with `checkpoint()` on the same slot (`zabot-slot-1`); if `discardIdleSlot()` failed with `"em uso por ..."`, `DevSession::close()` silently ignored `-1` and replied OK, leaving the linked worktree with detached `HEAD = commit` so `git gc --prune=now` could never prune `commit`. | Tracked in-flight checkpoints in `DevSession` (`m_checkpointsInFlight`, `m_afterCheckpoint`, `m_closing`, `runAfterCheckpoints()`), deferred both `finishDelivery()` and `close()` behind active checkpoints (guarding callbacks with `QPointer<DevSession>`), logged `qWarning` when `discardIdleSlot()` fails in `close()`, added one `waitUntilUnused` retry on transient `"em uso por ..."` in `Slots.cpp::discardIdleSlot()`, and asserted `b.slotFolders() == 0` right after `sessions/close` in `tst_session.cpp`. | 6/6 dev/workspace tests passed (`dev_unit`, `workspace_unit`, `dev_sessions_1..3`, `dev_kill`) and 5/5 consecutive `deliversFromACopyAndDeletesIt` runs passed (~1.38 s each). |
 | 2 | **Warm ACP worker `cwd` conflict with `Slots.cpp`:** `workspace::takeSlot()` refuses to reuse a slot whose folder still contains a live process's `cwd`, which caused Wave 2 of `test_hill_climb` to fail when a warm worker remained alive after `releaseSlot()`. | Added `OrchestratorEngine::m_idleWarmSlots` to retain the slot `flock` while its warm ACP worker stays alive, resetting cleanly with `git reset --hard <baseRev> && git clean -fd` on reuse and releasing after `m_pool.shutdownAll()` in `finishRun()`. | `tests/orchestrator/test_rsi_e2e.py` asserts Wave 2 has `usage.warm == True`, **same OS PID**, and **different `sid`** (passed). |
+
+## Cycle 4 — Effort-Agnostic Warm Reuse, Anti-Loop Fix & CI Optimization (2026-12-30)
+
+### Engine Optimizations & Fixes (Cycle 4)
+
+| # | Change | Details |
+|---|---|---|
+| 1 | **Effort-agnostic warm-slot key** | Keyed warm worker pool entries by `slot-N\|<profile>` instead of `slot-N\|<profile>\|<effort>` in `OrchestratorEngine::{takeTaskSlot,runTaskAgent}` because `AcpClient::startFreshSession()` already passes `cfg.profile.effort` on every `session/new`. |
+| 2 | **Retain healthy warm slots on rejected candidates** | In `OrchestratorEngine::closeTask()`, kept warm slots alive on `completed` or `failed` tasks whenever `m_pool.isWarm(pk) && !m_pool.isBusy(pk)` (since `AgentPool::finishTurn()` drops crashed/timed-out clients). |
+| 3 | **Release idle slots on any `sessionClosed`** | In `OrchestratorEngine`, released `m_idleWarmSlots` whenever its `slot-N\|...` session closes (not only `idle_ttl`). |
+| 4 | **Curb RSI orchestrator shell loops** | Strengthened `orchestratorSystemPrompt()` rule 1 (forbid running benchmarks, test scripts, or shell experiments in the orchestrator turn) and capped RSI orchestrator `maxToolCalls` at `15` (or `min(maxToolCalls, 15)` when set). |
+
+### `steps` Progression (Cycle 1 → Cycle 3 → Cycle 4)
+
+| Metric | Cycle 1 (`steps`) | Cycle 3 (`steps`) | Cycle 4 (`steps`) | Total Delta |
+|---|---|---|---|---|
+| **Status / Verified** | `goal_met` (`15.0`) | `goal_met` (`15.0`) | **`goal_met` (`15.0`)** | 0 anomalies |
+| **Warm% (`opencode acp`)** | `0%` (`0/5`) | `60%` (`3/5`) | **`80%` (`4/5`, W2–W5 all warm)** | **`+80 pp`** |
+| **Dispatch latency (avg)** | — | `362.8 µs` | **`181.4 µs`** (`80–96 µs` on W2–W5) | **~6.5× vs cold (`558 µs`)** |
+| **First event latency (avg)** | — | `1634.8 ms` | **`1600.6 ms`** (`995 ms` min warm) | Faster |
+| **Total tokens** | — | `285,292` | **`182,060`** | **`-36.2%`** |
+| **Wall time** | `118.77 s` | `81.28 s` | **`58.14 s`** | **`-60.63 s` (`-51.0%`, `2.04×` faster)** |
+
+Per-wave breakdown for Cycle 4 `steps`:
+
+| Wave | Task | Profile | Warm | First Event (ms) | Dispatch (µs) | Duration (ms) | Tokens | Metric |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `t1-495634` | `opencode-go-deepseek-v4-1-flash` | `false` | `1958` | `558` | `8347` | `44105` | `27` |
+| 2 | `t2-286c1f` | `opencode-go-deepseek-v4-1-flash` | **`true`** | **`1198`** | **`80`** | `5040` | `34274` | `24` |
+| 3 | `t3-3e80e1` | `opencode-go-deepseek-v4-1-flash` | **`true`** | **`995`** | **`86`** | `5513` | `34761` | `21` |
+| 4 | `t4-46c55d` | `opencode-go-deepseek-v4-1-flash` | **`true`** | `2427` | **`87`** | `9690` | `34623` | `18` |
+| 5 | `t5-f4fbea` | `opencode-go-deepseek-v4-1-flash` | **`true`** | `1425` | **`96`** | `6056` | `34297` | `15` |
+
+### `primes-hard` — Before / After Orchestrator Anti-Loop Fix
+
+| Metric | Before Fix (`task-1832`) | After Fix (`task-1886`) |
+|---|---|---|
+| **Orchestrator shell calls** | 18–30+ (2 × `240 s` timeouts = **8 min wasted**) | **0** (Wave 1 & 2 dispatched in `< 30 s` each) |
+| **Waves started** | `0` | **`1`** (Wave 2 dispatched and running at 900 s) |
+| **Measured worker tasks** | `0` | **`2`** (`t1-7e0a6b`, `t2-a3b54d`) |
+| **Total tokens** | `0` | `1,670,135` (`903,190` + `766,945`) |
+| **Outcome / Anomalies** | `running` (`rc=124`, `900.08 s`, `timeout_or_hang`, `slot_or_worktree_leak`) | `running` (`rc=124`, `900.1 s`, `timeout_or_hang`, `slot_or_worktree_leak`) |
+
+- **Next Cycle 5 target uncovered:** both Wave 1 workers (`t1-7e0a6b` and `t2-a3b54d`) wrote `primes.py` early, then spent 20+ shell calls micro-benchmarking until hitting `turn_timeout_s = 240 s`. Porting `GoalEngine`'s dirty-worktree salvage-on-timeout (plus an explicit worker step budget) into `OrchestratorEngine` will capture that work instead of discarding it.
+
+### GitHub Actions CI Speed Optimization
+
+- **Changes (`67002b0` + `0951c00`):**
+  - `CMakeLists.txt`: enabled `CMAKE_OPTIMIZE_DEPENDENCIES ON`, extracted `zabot_chat_compat` so monolith test sources compile in parallel with `zabotctl`, and added CTest `COST` properties for LPT parallel scheduling.
+  - `.github/workflows/goals.yml`: switched to **Ninja**, **ccache** (`actions/cache@v4` with dynamic `CCACHE_DIR`/`CCACHE_BASEDIR` in build step env), **lld** (`-fuse-ld=lld`), pip caching, and `ctest -j "$(nproc)"` — keeping `-DZABOT_WARNINGS_AS_ERRORS=ON`, `bwrap` verification, all 24 tests, `.deb` dry-run, and `docs` checks intact.
+  - `tests/dev/tst_session.cpp`: deleted `refs/remotes/origin/zabot` in `forgotten()` alongside `refs/zabot` (fixes deterministic CI failure caused by Git `2.56.1` creating remote-tracking refs on `pushCommit()` URL pushes).
+
+| CI Run | Commit | Cache | Build | Test (24/24) | Total Job Time | Result |
+|---|---|---|---|---|---|---|
+| `52872540916` *(baseline)* | `c385f10` | None | `172 s` | `203 s` | `7m10s` (`430 s`) | `23/24` (`dev_sessions_2` failed) |
+| `52875378235` *(optimized)* | `0951c00` | Cold `ccache` | `153 s` | **`34 s` (`6×` faster)** | **`4m14s` (`254 s`, `-41%`)** | **`24/24` GREEN** |
+| *(warm-cache run recorded on Commit 2 push)* | — | Warm `ccache` | — | — | — | — |
