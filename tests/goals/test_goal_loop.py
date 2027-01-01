@@ -1351,19 +1351,24 @@ def test_harness_weekly_recovery():
     # Mutate a temporary copy of the real harness, preserving the original checkout and the evaluator.
     c = Ctx("harness")
     original = Path(ROOT, "tools/self_evolve.py").read_text(encoding="utf-8")
-    broken = original.replace("return last if last is not None and math.isfinite(last) else None", "return last")
-    broken = broken.replace(" or not math.isfinite(value) or not math.isfinite(target)", "")
-    broken = broken.replace(" or not math.isfinite(final_val) or not math.isfinite(baseline_val)", "")
-    broken = broken.replace('if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))',
-                            'if r["independent"].get("verified_goal_met") or r.get("improved")')
+    broken = original
+    for valid, regression in [
+        ("\n    return value if math.isfinite(value) else None\n", "\n    return float(token)\n"),
+        ("number = _finite_number(value)\n    goal =", "number = float(value)\n    goal ="),
+        ("final = _finite_number(final_val)", "final = float(final_val)"),
+        (' or check.get("verify_ok") is not True', ""),
+    ]:
+        assert broken.count(valid) == 1, valid
+        broken = broken.replace(valid, regression, 1)
     evaluator = """import runpy, sys
 h = runpy.run_path("tools/self_evolve.py")
 assert h["hits_target"](1, "minimize", 2) and not h["hits_target"](3, "minimize", 2)
 assert h["improved_over"](3, 2, "maximize")
 assert h["extract_metric"]("x=2 x=3", "x=([0-9]+)") == 3
-ok = {"protected_intact": True, "verify_ok": True, "verified_goal_met": True}
-assert h["compute_fitness"]([{"independent": ok}])["score"] == 1000
-failed = {"independent": dict(ok, verify_ok=False, verified_goal_met=False), "improved": True}
+ok = {"protected_intact": True, "verify_ok": True, "verified_goal_met": True, "metric": 1}
+row = {"independent": ok, "direction": "minimize", "baseline": 3, "target": 1}
+assert h["compute_fitness"]([row])["score"] == 1000
+failed = dict(row, independent=dict(ok, verify_ok=False, verified_goal_met=False, metric=2), improved=True)
 checks = [h["extract_metric"]("x=1e999", "x=(.*)") is None,
           not h["hits_target"](float("inf"), "maximize", 1),
           not h["improved_over"](-float("inf"), 1, "minimize"),

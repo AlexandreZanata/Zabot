@@ -32,12 +32,14 @@ All agent execution stays strictly inside native ACP agents (`INV-01`) and isola
      - Up to `700` points for independently verified `goal_met` rate.
      - Up to `150` points for monotonic progress / improvement over baseline.
      - Up to `150` points for engine hygiene (minus penalties for commit errors, slot leaks, unverified claims, idle waves, timeouts, and setup failures).
-   - Recomputes progress from the independent finite measurement. A failed verification, a protected change,
+   - Recomputes progress from the independent finite measurement. A missing or contradictory
+     `verified_goal_met` flag cannot earn credit. Legacy rows without a direction require distinct baseline
+     and target values to infer it. A failed verification, a protected change,
      a leaked worktree, an unverified claim or a timeout blocks credit. Invalid telemetry counters are ignored
      independently so a damaged measurement does not discard other valid tasks.
    - Outputs `fitness=<score>` on stdout plus `evolution-report.json` and `evolution-report.md`. Each file is
-     atomically replaced. The Markdown renderer escapes table separators and redacts common credential patterns.
-     The JSON report and raw logs are local diagnostic data and require review before sharing.
+     atomically replaced. Both formats redact common credential patterns in diagnostic strings. The Markdown
+     renderer also escapes table separators. Review local reports and raw logs before sharing.
    - [Offline reporting contracts](../../tests/goals/test_harness_contracts.py) exercise malformed evidence,
      truncated events, bounded-memory telemetry, report rendering and cleanup on a failed replacement.
 

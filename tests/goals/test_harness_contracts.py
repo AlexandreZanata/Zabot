@@ -2,11 +2,11 @@
 
 import json
 import math
-from pathlib import Path
 import random
 import runpy
 import tempfile
 import tracemalloc
+from pathlib import Path
 
 src = Path(__file__).resolve().parents[2] / "tools/self_evolve.py"
 h = runpy.run_path(str(src))
@@ -23,37 +23,37 @@ get, hit, imp, fitness, anom, perf = (
         "aggregate_perf",
     )
 )
-ok = dict(protected_intact=True, verify_ok=True, metric=n, verified_goal_met=True, slot_leak=False)
-item = dict(
-    id="sample",
-    rc=0,
-    wall_s=2,
-    status="goal_met",
-    baseline=n + 3,
-    target=n,
-    best_metric=n,
-    direction="minimize",
-    waves=1,
-    kept=1,
-    discarded=0,
-    improved=True,
-    independent=ok,
-    anomalies={},
-    tasks_summary=[],
-    usage={"total_tokens": n},
-)
+ok = {"protected_intact": True, "verify_ok": True, "metric": n, "verified_goal_met": True, "slot_leak": False}
+item = {
+    "id": "sample",
+    "rc": 0,
+    "wall_s": 2,
+    "status": "goal_met",
+    "baseline": n + 3,
+    "target": n,
+    "best_metric": n,
+    "direction": "minimize",
+    "waves": 1,
+    "kept": 1,
+    "discarded": 0,
+    "improved": True,
+    "independent": ok,
+    "anomalies": {},
+    "tasks_summary": [],
+    "usage": {"total_tokens": n},
+}
 
 
 def report(row):
-    return dict(
-        timestamp="test",
-        pool=["test"],
-        auto_profile="value",
-        fitness=fitness([row]),
-        pool_usage={},
-        anomaly_summary=[],
-        scenarios=[row],
-    )
+    return {
+        "timestamp": "test",
+        "pool": ["test"],
+        "auto_profile": "value",
+        "fitness": fitness([row]),
+        "pool_usage": {},
+        "anomaly_summary": [],
+        "scenarios": [row],
+    }
 
 
 assert get("v=1 v=" + str(n), r"v=([0-9]+)") == n
@@ -68,7 +68,7 @@ assert not fitness([dict(item, independent=dict(ok, verify_ok=False))])["progres
 assert "1000/1000" in h["render_markdown"](report(item))
 assert (
     h["aggregate_pool_usage"](
-        [dict(item, tasks_summary=[dict(profile="p", status="completed", metric_outcome="kept")])]
+        [dict(item, tasks_summary=[{"profile": "p", "status": "completed", "metric_outcome": "kept"}])]
     )["p"]["kept"]
     == 1
 )
@@ -95,7 +95,7 @@ def no_credit(**updates):
 
 
 for value in (None, True, float("nan"), float("inf"), "missing"):
-    contract("invalid proof metric " + str(value), lambda: no_credit(metric=value))
+    contract("invalid proof metric " + str(value), lambda value=value: no_credit(metric=value))
 contract("reject contradictory target proof", lambda: no_credit(metric_hits_target=False))
 contract("reject unsuccessful verification with absent proof", lambda: no_credit(verify_ok=None))
 contract("reject missing proof object", lambda: fitness([dict(item, independent=None)])["progress_pts"] == 0)
@@ -211,13 +211,13 @@ contract(
             dict(
                 report(item),
                 anomaly_summary=[
-                    dict(
-                        kind="commit_error",
-                        count=1,
-                        scenarios=["a"],
-                        recommendation="check",
-                        samples=["Bearer sentinel"],
-                    )
+                    {
+                        "kind": "commit_error",
+                        "count": 1,
+                        "scenarios": ["a"],
+                        "recommendation": "check",
+                        "samples": ["Bearer sentinel"],
+                    }
                 ],
             )
         )
@@ -244,10 +244,10 @@ contract("clean temporary files on replace failure", atomic_cleanup)
 
 
 def memory():
-    sample = dict(usage=dict(total_tokens=7, first_event_ms=n, dispatch_latency_us=n + 1, warm=True))
+    sample = {"usage": {"total_tokens": 7, "first_event_ms": n, "dispatch_latency_us": n + 1, "warm": True}}
     tracemalloc.start()
     try:
-        result = perf((sample for _ in range(18000)))
+        result = perf(sample for _ in range(18000))
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -264,3 +264,33 @@ contract("stream telemetry in bounded memory", memory)
 failures = [label for label, passed in scores.items() if not passed]
 assert len(scores) == 40
 assert not failures, failures
+
+# Two additional cases from differential testing of damaged checkpoints.
+missing_claim = dict(ok, metric_hits_target=True)
+del missing_claim["verified_goal_met"]
+assert fitness([dict(item, independent=missing_claim)])["progress_pts"] == 0
+ambiguous = dict(
+    item, baseline=n, independent=dict(ok, metric=n - 1, verified_goal_met=False, metric_hits_target=False)
+)
+del ambiguous["direction"]
+assert fitness([ambiguous])["progress_pts"] == 0
+assert no_credit(verified_goal_met=False, metric_hits_target=True)
+assert no_credit(metric=n + 1)
+
+# Nested streams may only be consumed once. Do not lose valid tasks after a bad record.
+tasks = iter([{"profile": "a", "status": "completed"}, None, {"profile": "a", "status": "failed"}])
+counts = h["aggregate_pool_usage"](iter([{"tasks_summary": tasks}]))
+assert counts["a"] == {"tasks": 2, "completed": 1, "failed": 1, "cancelled": 0, "kept": 0}
+events = ({"type": "orchestration.rsi_stalled", "payload": {"wave": i}} for i in range(10))
+assert anom({}, events, {}, ok)["stall_triggered"] == [f"wave={i} stalled=None" for i in range(3)]
+rows = ({"id": name, "anomalies": {"commit_error": ["issue"]}} for name in ("b", "a", "b", [], [], "c"))
+result = h["summarize_anomalies"](rows)[0]
+assert result["count"] == 6 and result["scenarios"] == ["b", "a", [], "c"]
+assert len(result["samples"]) == 4
+
+with tempfile.TemporaryDirectory() as td:
+    sample = "bEaReR sentinel api_key=sentinel"
+    diagnostic = dict(report(item), anomaly_summary=[{"kind": "commit_error", "samples": [sample]}])
+    for path in h["write_reports"](td, diagnostic):
+        assert "sentinel" not in Path(path).read_text()
+    assert diagnostic["anomaly_summary"][0]["samples"] == [sample]

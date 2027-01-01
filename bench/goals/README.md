@@ -172,3 +172,19 @@ with elapsed `seconds`). Record five positive throughput `scores` and an `input_
 the ordered held-out inputs. Set `eligible` only for uninterrupted, independently verified arms.
 The comparator checks pair compatibility. It cannot verify the provenance of an input bundle.
 The 3% threshold is a practical reporting convention. Four blocks are exploratory.
+
+## Offline reporting throughput
+
+From the repository root with the baseline commit available locally, run
+
+```sh
+work=$(mktemp -d)
+git show 3c043ac94fe65d28b33f96f9a14e5c278630ad4b:tools/self_evolve.py > "$work/reference.py"
+ZABOT_DATA_DIR="$work/data" python3 -I bench/goals/harness_throughput.py "$work/reference.py"
+```
+
+The script checks the reference digest before loading it. Use a reviewed checkout for the current
+harness. No agents or provider access are required. The default nine deterministic inputs include
+incomplete counters and malformed latencies. Each batch compares the complete output for equality,
+alternates execution order and measures process CPU time. An index of 100 means parity with the
+40-contract reference. A larger number means faster local processing across the six functions.

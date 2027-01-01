@@ -270,11 +270,11 @@ def main():
                 with open(path, encoding="utf-8") as f:
                     source = f.read()
                 for old, new in [
-                    ("    return last\n", "    return last if last is not None and math.isfinite(last) else None\n"),
-                    ("if value is None or target is None:", "if value is None or target is None or not math.isfinite(value) or not math.isfinite(target):"),
-                    ("if final_val is None or baseline_val is None:", "if final_val is None or baseline_val is None or not math.isfinite(final_val) or not math.isfinite(baseline_val):"),
-                    ('if r["independent"].get("verified_goal_met") or r.get("improved")',
-                     'if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))'),
+                    ("\n    return float(token)\n", "\n    return value if math.isfinite(value) else None\n"),
+                    ("number = float(value)\n    goal =", "number = _finite_number(value)\n    goal ="),
+                    ("final = float(final_val)", "final = _finite_number(final_val)"),
+                    ('if check.get("protected_intact") is not True:',
+                     'if check.get("protected_intact") is not True or check.get("verify_ok") is not True:'),
                 ]:
                     if old in source:
                         with open(path, "w", encoding="utf-8") as f:

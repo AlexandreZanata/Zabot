@@ -61,9 +61,12 @@ RECOMMENDATIONS = {
 
 def _finite_number(value):
     """Return value as a finite float, or None for non-numeric/non-finite input."""
-    if isinstance(value, bool) or isinstance(value, complex):
+    if value is None:
         return None
-    if not isinstance(value, numbers.Number):
+    if type(value) is float:
+        return value if math.isfinite(value) else None
+    # Most measurements are JSON integers. Still check overflow on conversion.
+    if type(value) is not int and (isinstance(value, (bool, complex)) or not isinstance(value, numbers.Number)):
         return None
     try:
         result = float(value)
@@ -73,16 +76,35 @@ def _finite_number(value):
 
 
 def _nonnegative_number(value):
+    if type(value) is int and value.bit_length() <= 53:
+        return value if value >= 0 else None
+    if type(value) is float:
+        return value if value >= 0 and math.isfinite(value) else None
     result = _finite_number(value)
     return result if result is not None and result >= 0 else None
 
 
 def _direction_or_none(direction):
-    if isinstance(direction, str):
-        normalized = direction.strip().lower()
-        if normalized in ("minimize", "maximize"):
-            return normalized
-    return None
+    if not isinstance(direction, str):
+        return None
+    if direction in ("minimize", "maximize"):
+        return direction
+    normalized = direction.strip().lower()
+    return normalized if normalized in ("minimize", "maximize") else None
+
+
+def _records(value):
+    """Iterate a single record, a batch or a one-shot stream without copying it."""
+    if isinstance(value, (list, tuple)):
+        return value
+    if isinstance(value, dict):
+        return (value,)
+    if value is None or isinstance(value, (str, bytes, bytearray)):
+        return ()
+    try:
+        return iter(value)
+    except TypeError:
+        return ()
 
 
 def _anomaly_kind_names(anomalies):
@@ -104,19 +126,25 @@ def _anomaly_kind_names(anomalies):
 
 
 def _redact_secrets(text):
-    text = re.sub(r"Bearer\s+\S+", "Bearer [REDACTED]", text, flags=re.IGNORECASE)
-    text = re.sub(
+    if "b" in text or "B" in text:
+        text = re.sub(r"Bearer\s+\S+", "Bearer [REDACTED]", text, flags=re.IGNORECASE)
+    if ":" not in text and "=" not in text:
+        return text
+    return re.sub(
         r"\b(api[_-]?key|access[_-]?token|password|passwd|secret)(\s*[:=]\s*)\S+",
         r"\1\2[REDACTED]",
         text,
         flags=re.IGNORECASE,
     )
-    return text
 
 
 def _report_text(value, none_text=""):
     if value is None:
         return none_text
+    if type(value) in (int, float, bool):
+        return str(value)
+    if isinstance(value, str) and value.isidentifier():
+        return value
     if isinstance(value, (bytes, bytearray)):
         text = bytes(value).decode("utf-8", errors="replace")
     elif isinstance(value, str):
@@ -130,6 +158,8 @@ def _report_text(value, none_text=""):
 
 
 def _report_number(value, default="0"):
+    if type(value) is int and value.bit_length() <= 53:
+        return str(value)
     number = _finite_number(value)
     if number is None and isinstance(value, str):
         try:
@@ -231,32 +261,22 @@ def extract_metric(text, pattern):
         return None
     if isinstance(rx.pattern, bytes):
         return None
-    last = None
-    try:
-        for match in rx.finditer(text):
-            try:
-                raw = match.group(1)
-            except (IndexError, TypeError):
-                last = None
-                continue
-            if isinstance(raw, (bytes, bytearray)):
-                raw = bytes(raw).decode("utf-8", errors="replace")
-            if not isinstance(raw, str):
-                last = None
-                continue
-            token = raw.strip()
-            if not token or "_" in token:
-                last = None
-                continue
-            try:
-                value = float(token)
-            except (OverflowError, ValueError):
-                last = None
-                continue
-            last = value if math.isfinite(value) else None
-    except (TypeError, ValueError, OverflowError, re.error):
+    if not rx.groups:
         return None
-    return last
+    # Only the last match matters, even when it contains an invalid sample.
+    last = None
+    for match in rx.finditer(text):
+        last = match
+    if last is None:
+        return None
+    token = last.group(1)
+    if not token or "_" in token:
+        return None
+    try:
+        value = float(token)
+    except (OverflowError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def hits_target(value, direction, target):
@@ -303,7 +323,7 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
         if isinstance(raw_tasks, (list, tuple)):
             tasks = raw_tasks
         elif isinstance(raw_tasks, dict):
-            tasks = list(raw_tasks.values())
+            tasks = raw_tasks.values()
 
     if status == "limit_reached":
         add("limit_reached", stop_reason or "max_waves reached without hitting target")
@@ -312,34 +332,39 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
     elif status == "failed" and ("baseline" in stop_reason.lower() or "prepar" in stop_reason.lower()):
         add("setup_failed", stop_reason)
 
-    if journal_events is None or isinstance(journal_events, (str, bytes, dict)):
-        events = []
-    else:
-        try:
-            events = iter(journal_events)
-        except TypeError:
-            events = []
-    for ev in events:
+    event_kinds = {
+        "orchestration.protected_reverted": "protected_tamper",
+        "orchestration.wait_scheduled": "cooldown_or_quota",
+        "orchestration.rsi_stalled": "stall_triggered",
+        "orchestration.rsi_wave_finished": "mcp_hub_idle_wave",
+        "orchestration.rsi_wave_reverted": "wave_regression",
+    }
+    for ev in _records(journal_events):
         if not isinstance(ev, dict):
             continue
-        etype = ev.get("type", "")
-        raw_payload = ev.get("payload", {})
+        etype = ev.get("type")
+        kind = event_kinds.get(etype) if isinstance(etype, str) else None
+        if not kind or len(anomalies.get(kind, ())) >= 3:
+            continue
+        raw_payload = ev.get("payload")
         pl = raw_payload if isinstance(raw_payload, dict) else {}
         if etype == "orchestration.protected_reverted":
-            add("protected_tamper", f"reverted paths: {pl.get('paths')}")
+            add(kind, f"reverted paths: {pl.get('paths')}")
         elif etype == "orchestration.wait_scheduled":
-            add("cooldown_or_quota", f"role={pl.get('role')} task={pl.get('task_id')}")
+            add(kind, f"role={pl.get('role')} task={pl.get('task_id')}")
         elif etype == "orchestration.rsi_stalled":
-            add("stall_triggered", f"wave={pl.get('wave')} stalled={pl.get('waves_without_improvement')}")
+            add(kind, f"wave={pl.get('wave')} stalled={pl.get('waves_without_improvement')}")
         elif etype == "orchestration.rsi_wave_finished" and pl.get("tasks_in_wave", 0) == 0:
-            add("mcp_hub_idle_wave", f"wave={pl.get('wave')} finished with 0 tasks created")
+            add(kind, f"wave={pl.get('wave')} finished with 0 tasks created")
         elif etype == "orchestration.rsi_wave_reverted":
-            add("wave_regression", f"wave={pl.get('wave')} reason={pl.get('reason')}")
+            add(kind, f"wave={pl.get('wave')} reason={pl.get('reason')}")
 
     for t in tasks:
         if not isinstance(t, dict):
             continue
-        raw_err = t.get("error", "") or ""
+        raw_err = t.get("error")
+        if not raw_err:
+            continue
         err = raw_err if isinstance(raw_err, str) else str(raw_err)
         low = err.lower()
         if "falha ao commitar" in low or "git add" in low:
@@ -384,29 +409,21 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
 
 
 def compute_fitness(scenario_results):
-    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
-        rows = []
-    elif isinstance(scenario_results, dict):
-        rows = [scenario_results]
-    else:
-        try:
-            rows = list(scenario_results)
-        except TypeError:
-            rows = []
-    total = len(rows)
-    if total == 0:
-        return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0,
-                "penalty": 0, "verified_goal_met": 0, "total": 0}
-
+    total = 0
     blocking = {"protected_tamper", "timeout_or_hang", "unverified_claim", "slot_or_worktree_leak"}
     verified_ok = 0
     progressed = 0
     penalty = 0
-    for raw_row in rows:
-        row = raw_row if isinstance(raw_row, dict) else {}
-        kinds = _anomaly_kind_names(row.get("anomalies"))
-        for kind in kinds:
-            penalty += HYGIENE_PENALTIES.get(kind, 0)
+    for row in _records(scenario_results):
+        total += 1
+        if not isinstance(row, dict):
+            continue
+        anomalies = row.get("anomalies")
+        if anomalies:
+            kinds = _anomaly_kind_names(anomalies)
+            penalty += sum(HYGIENE_PENALTIES.get(kind, 0) for kind in kinds)
+            if not blocking.isdisjoint(kinds):
+                continue
 
         check = row.get("independent")
         if not isinstance(check, dict):
@@ -418,42 +435,42 @@ def compute_fitness(scenario_results):
             continue
         if check.get("slot_leak"):
             continue
-        if blocking.intersection(kinds):
-            continue
 
-        verified_present = "verified_goal_met" in check
-        hits_present = "metric_hits_target" in check
-        verified_claim = check.get("verified_goal_met") if verified_present else None
-        hits_claim = check.get("metric_hits_target") if hits_present else None
-        if verified_present and not isinstance(verified_claim, bool):
+        verified_claim = check.get("verified_goal_met")
+        hits_claim = check.get("metric_hits_target")
+        if type(verified_claim) is not bool:
             continue
-        if hits_present and not isinstance(hits_claim, bool):
+        if "metric_hits_target" in check and type(hits_claim) is not bool:
             continue
-        if verified_claim is True and hits_claim is False:
+        if hits_claim is not None and hits_claim != verified_claim:
             continue
 
         baseline = _finite_number(row.get("baseline"))
         if baseline is None:
             baseline = _finite_number(row.get("baseline_metric"))
-        target = row.get("target")
-        if "direction" in row and row.get("direction") is not None:
-            direction = _direction_or_none(row.get("direction"))
+        target = _finite_number(row.get("target"))
+        raw_direction = row.get("direction")
+        if raw_direction is None and baseline is not None and target is not None and baseline != target:
+            # Infer direction for old reports only when the two values distinguish it.
+            direction = "minimize" if target <= baseline else "maximize"
         else:
-            # Older summaries may omit direction; infer it from baseline/target.
-            target_number = _finite_number(target)
-            if baseline is not None and target_number is not None:
-                direction = "minimize" if target_number <= baseline else "maximize"
-            else:
-                direction = None
+            direction = _direction_or_none(raw_direction)
+        if direction is None:
+            continue
 
-        recomputed_hits = hits_target(metric, direction, target)
-        recomputed_improved = improved_over(metric, baseline, direction)
-        is_verified = recomputed_hits and hits_claim is not False
-        if is_verified:
+        minimize = direction == "minimize"
+        hit = target is not None and (metric <= target if minimize else metric >= target)
+        if hit != verified_claim:
+            continue
+        if hit:
             verified_ok += 1
-        if is_verified or recomputed_improved:
+            progressed += 1
+        elif baseline is not None and (metric < baseline - 1e-12 if minimize else metric > baseline + 1e-12):
             progressed += 1
 
+    if not total:
+        return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0,
+                "penalty": 0, "verified_goal_met": 0, "total": 0}
     verified_pts = round(700.0 * verified_ok / total)
     progress_pts = round(150.0 * progressed / total)
     hygiene_pts = max(0, 150 - penalty)
@@ -526,7 +543,10 @@ def render_markdown(report):
         perf = perf_raw if isinstance(perf_raw, dict) else {}
         usage_raw = r.get("usage")
         usage = usage_raw if isinstance(usage_raw, dict) else {}
-        anom = ", ".join(sorted(_report_text(kind) for kind in _anomaly_kind_names(r.get("anomalies")))) or "none"
+        anomalies = r.get("anomalies")
+        anom = "none"
+        if anomalies:
+            anom = ", ".join(sorted(map(_report_text, _anomaly_kind_names(anomalies)))) or "none"
         vmark = "OK" if ind.get("verified_goal_met") is True else ("WARN" if ind.get("protected_intact") is True else "FAIL")
         warm_number = _finite_number(perf.get("warm_rate_pct"))
         if warm_number is None and isinstance(perf.get("warm_rate_pct"), str):
@@ -541,7 +561,7 @@ def render_markdown(report):
         first_s = f"{first:.0f}" if first is not None else "—"
         disp_s = f"{disp:.0f}" if disp is not None else "—"
         tok_raw = usage.get("total_tokens") if "total_tokens" in usage else perf.get("total_tokens", 0)
-        tok_s = _report_number(tok_raw, default=_report_text(tok_raw))
+        tok_s = _report_number(tok_raw, default=None) or _report_text(tok_raw)
         scenario_id = r.get("id") if r.get("id") is not None else "unknown"
         lines.append(
             f"| `{cell(scenario_id)}` | `{cell(r.get('baseline'))}` | `{cell(r.get('target'))}` | `{cell(r.get('best_metric'))}` | "
@@ -598,32 +618,28 @@ def render_markdown(report):
 
 def summarize_anomalies(scenario_results):
     agg = {}
-    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
-        rows = []
-    elif isinstance(scenario_results, dict):
-        rows = [scenario_results]
-    else:
-        try:
-            rows = list(scenario_results)
-        except TypeError:
-            rows = []
+    seen_ids = {}
 
     def note(kind, scenario_id, snippets):
-        ent = agg.setdefault(kind, {"kind": kind, "count": 0, "scenarios": [], "samples": [],
-                                     "recommendation": RECOMMENDATIONS.get(kind, "Inspect logs.")})
+        ent = agg.get(kind)
+        if ent is None:
+            ent = {"kind": kind, "count": 0, "scenarios": [], "samples": [],
+                   "recommendation": RECOMMENDATIONS.get(kind, "Inspect logs.")}
+            agg[kind] = ent
+            seen_ids[kind] = set()
         ent["count"] += 1
-        if scenario_id not in ent["scenarios"]:
-            ent["scenarios"].append(scenario_id)
-        if snippets is None:
-            samples = []
-        elif isinstance(snippets, str):
-            samples = [snippets]
-        elif isinstance(snippets, dict):
-            samples = list(snippets.keys())
-        elif isinstance(snippets, (list, tuple, set, frozenset)):
-            samples = list(snippets)
-        else:
-            samples = [snippets]
+        ids = seen_ids[kind]
+        try:
+            if scenario_id not in ids:
+                ids.add(scenario_id)
+                ent["scenarios"].append(scenario_id)
+        except TypeError:
+            # Preserve malformed, unhashable IDs in first-seen order too.
+            if scenario_id not in ent["scenarios"]:
+                ent["scenarios"].append(scenario_id)
+        if snippets is None or len(ent["samples"]) >= 4:
+            return
+        samples = snippets if isinstance(snippets, (dict, list, tuple, set, frozenset)) else (snippets,)
         for sn in samples:
             if len(ent["samples"]) >= 4:
                 break
@@ -632,10 +648,12 @@ def summarize_anomalies(scenario_results):
             text = sn if isinstance(sn, str) else str(sn)
             ent["samples"].append(f"[{scenario_id}] {_redact_secrets(text)}")
 
-    for raw_row in rows:
+    for raw_row in _records(scenario_results):
         if not isinstance(raw_row, dict):
             continue
         anomalies = raw_row.get("anomalies")
+        if not anomalies:
+            continue
         scenario_id = raw_row.get("id") if raw_row.get("id") is not None else "unknown"
         if isinstance(anomalies, dict):
             for kind_raw, snippets in anomalies.items():
@@ -659,16 +677,7 @@ def aggregate_perf(tasks_summary):
     first_count = 0
     dispatch_sum = 0.0
     dispatch_count = 0
-    if tasks_summary is None or isinstance(tasks_summary, (str, bytes, bytearray)):
-        tasks = []
-    elif isinstance(tasks_summary, dict):
-        tasks = [tasks_summary]
-    else:
-        try:
-            tasks = iter(tasks_summary)
-        except TypeError:
-            tasks = []
-    for t in tasks:
+    for t in _records(tasks_summary):
         if not isinstance(t, dict):
             continue
         u = t.get("usage")
@@ -701,29 +710,10 @@ def aggregate_perf(tasks_summary):
 
 def aggregate_pool_usage(scenario_results):
     usage = {}
-    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
-        rows = []
-    elif isinstance(scenario_results, dict):
-        rows = [scenario_results]
-    else:
-        try:
-            rows = list(scenario_results)
-        except TypeError:
-            rows = []
-    for raw_row in rows:
-        if not isinstance(raw_row, dict):
+    for row in _records(scenario_results):
+        if not isinstance(row, dict):
             continue
-        tasks_raw = raw_row.get("tasks_summary")
-        if tasks_raw is None or isinstance(tasks_raw, (str, bytes, bytearray)):
-            continue
-        if isinstance(tasks_raw, dict):
-            tasks = [tasks_raw]
-        else:
-            try:
-                tasks = list(tasks_raw)
-            except TypeError:
-                continue
-        for t in tasks:
+        for t in _records(row.get("tasks_summary")):
             if not isinstance(t, dict):
                 continue
             prof_raw = t.get("profile")
@@ -733,7 +723,10 @@ def aggregate_pool_usage(scenario_results):
                 prof = "unassigned"
             else:
                 prof = str(prof_raw)
-            st = usage.setdefault(prof, {"tasks": 0, "completed": 0, "failed": 0, "cancelled": 0, "kept": 0})
+            st = usage.get(prof)
+            if st is None:
+                st = {"tasks": 0, "completed": 0, "failed": 0, "cancelled": 0, "kept": 0}
+                usage[prof] = st
             st["tasks"] += 1
             status = t.get("status")
             if status in ("completed", "failed", "cancelled"):
@@ -1025,11 +1018,22 @@ def atomic_write(path, contents):
         raise
 
 
+def _redacted_report(value):
+    """Keep diagnostic strings safe in the JSON checkpoint without mutating the running suite."""
+    if isinstance(value, str):
+        return _redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: _redacted_report(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_redacted_report(v) for v in value]
+    return value
+
+
 def write_reports(out_dir, report):
     os.makedirs(out_dir, exist_ok=True)
     json_path = os.path.join(out_dir, "evolution-report.json")
     md_path = os.path.join(out_dir, "evolution-report.md")
-    atomic_write(json_path, json.dumps(report, indent=2, allow_nan=False))
+    atomic_write(json_path, json.dumps(_redacted_report(report), indent=2, allow_nan=False))
     atomic_write(md_path, render_markdown(report))
     return json_path, md_path
 
