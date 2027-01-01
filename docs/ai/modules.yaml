@@ -466,6 +466,8 @@ modules:
       - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
       - "src/core/goals/Sandbox.*: bubblewrap policy for agents and commands (first step of zabot-sandbox, ADR-0003)"
       - "bench/goals/: benchmark harness with real agents (scenarios, structures, quota probe, report)"
+      - "tools/self_evolve.py: independent RSI evidence, streaming telemetry, anomaly classification and atomic reports"
+      - "tests/goals/test_harness_contracts.py: offline metric, evidence, telemetry and reporting contracts"
     responsibility: continuous goal (autonomous research and goal loop) — the orchestrator's first flow model
     target_classes: [GoalSpec, GoalEngine, GoalControl, AgentSlot, RunStore, ProcessTask]
     events: [goals.*]

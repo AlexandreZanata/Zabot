@@ -461,6 +461,8 @@ if(ZABOT_BUILD_TESTS)
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/router/test_auto_router_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(autorouter_e2e PROPERTIES TIMEOUT 180)
+        add_test(NAME harness_contracts
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_harness_contracts.py)
         add_test(NAME adaptive_compare
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_compare_adaptive.py)
         add_test(NAME bench_probe

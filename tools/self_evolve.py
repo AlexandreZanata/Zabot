@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import math
+import numbers
 import os
 import re
 import secrets
@@ -56,6 +57,90 @@ RECOMMENDATIONS = {
     "limit_reached": "Review wave budget, model pool diversity, or heuristic guidance for hard scenarios.",
     "setup_failed": "Inspect baseline measurement, repo resolution, and CLI launch resolution.",
 }
+
+
+def _finite_number(value):
+    """Return value as a finite float, or None for non-numeric/non-finite input."""
+    if isinstance(value, bool) or isinstance(value, complex):
+        return None
+    if not isinstance(value, numbers.Number):
+        return None
+    try:
+        result = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _nonnegative_number(value):
+    result = _finite_number(value)
+    return result if result is not None and result >= 0 else None
+
+
+def _direction_or_none(direction):
+    if isinstance(direction, str):
+        normalized = direction.strip().lower()
+        if normalized in ("minimize", "maximize"):
+            return normalized
+    return None
+
+
+def _anomaly_kind_names(anomalies):
+    if isinstance(anomalies, dict):
+        return [kind if isinstance(kind, str) else str(kind) for kind in anomalies]
+    if isinstance(anomalies, (list, tuple, set, frozenset)):
+        names = []
+        for item in anomalies:
+            if isinstance(item, dict):
+                kind = item.get("kind")
+                if kind is not None:
+                    names.append(kind if isinstance(kind, str) else str(kind))
+            elif item is not None:
+                names.append(item if isinstance(item, str) else str(item))
+        return names
+    if isinstance(anomalies, str) and anomalies:
+        return [anomalies]
+    return []
+
+
+def _redact_secrets(text):
+    text = re.sub(r"Bearer\s+\S+", "Bearer [REDACTED]", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\b(api[_-]?key|access[_-]?token|password|passwd|secret)(\s*[:=]\s*)\S+",
+        r"\1\2[REDACTED]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _report_text(value, none_text=""):
+    if value is None:
+        return none_text
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("utf-8", errors="replace")
+    elif isinstance(value, str):
+        text = value
+    else:
+        text = str(value)
+    text = _redact_secrets(text)
+    text = text.replace("\r", " ").replace("\n", " ")
+    text = text.replace("`", "'")
+    return text.replace("|", "\\|")
+
+
+def _report_number(value, default="0"):
+    number = _finite_number(value)
+    if number is None and isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+        except (TypeError, ValueError, OverflowError):
+            parsed = None
+        if parsed is not None and math.isfinite(parsed):
+            number = parsed
+    if number is None:
+        return default
+    return str(int(number)) if number.is_integer() else repr(number)
 
 
 def collect_output(proc, timeout, limit, *, stop=None):
@@ -134,28 +219,64 @@ def git_out(repo, *args):
 
 
 def extract_metric(text, pattern):
-    rx = re.compile(pattern, re.MULTILINE)
+    if text is None or pattern is None:
+        return None
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode("utf-8", errors="replace")
+    if not isinstance(text, str):
+        return None
+    try:
+        rx = pattern if isinstance(pattern, re.Pattern) else re.compile(pattern, re.MULTILINE)
+    except (re.error, TypeError, ValueError):
+        return None
+    if isinstance(rx.pattern, bytes):
+        return None
     last = None
-    for m in rx.finditer(text):
-        try:
-            last = float(m.group(1))
-        except (ValueError, IndexError):
-            continue
-    return last if last is not None and math.isfinite(last) else None
+    try:
+        for match in rx.finditer(text):
+            try:
+                raw = match.group(1)
+            except (IndexError, TypeError):
+                last = None
+                continue
+            if isinstance(raw, (bytes, bytearray)):
+                raw = bytes(raw).decode("utf-8", errors="replace")
+            if not isinstance(raw, str):
+                last = None
+                continue
+            token = raw.strip()
+            if not token or "_" in token:
+                last = None
+                continue
+            try:
+                value = float(token)
+            except (OverflowError, ValueError):
+                last = None
+                continue
+            last = value if math.isfinite(value) else None
+    except (TypeError, ValueError, OverflowError, re.error):
+        return None
+    return last
 
 
 def hits_target(value, direction, target):
-    if value is None or target is None or not math.isfinite(value) or not math.isfinite(target):
+    number = _finite_number(value)
+    goal = _finite_number(target)
+    valid_direction = _direction_or_none(direction)
+    if number is None or goal is None or valid_direction is None:
         return False
-    return value <= target if direction == "minimize" else value >= target
+    return number <= goal if valid_direction == "minimize" else number >= goal
 
 
 def improved_over(final_val, baseline_val, direction):
-    if final_val is None or baseline_val is None or not math.isfinite(final_val) or not math.isfinite(baseline_val):
+    final = _finite_number(final_val)
+    baseline = _finite_number(baseline_val)
+    valid_direction = _direction_or_none(direction)
+    if final is None or baseline is None or valid_direction is None:
         return False
-    if direction == "minimize":
-        return final_val < baseline_val - 1e-12
-    return final_val > baseline_val + 1e-12
+    if valid_direction == "minimize":
+        return final < baseline - 1e-12
+    return final > baseline + 1e-12
 
 
 def classify_anomalies(run_state, journal_events, log_texts, independent):
@@ -165,20 +286,45 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
         if kind not in anomalies:
             anomalies[kind] = []
         if snippet and len(anomalies[kind]) < 3:
-            anomalies[kind].append(snippet.strip()[:260])
+            text = snippet if isinstance(snippet, str) else str(snippet)
+            text = text.strip()[:260]
+            if text:
+                anomalies[kind].append(text)
 
-    status = run_state.get("status", "")
-    stop_reason = run_state.get("stop_reason", "")
-    tasks = run_state.get("graph", {}).get("tasks", [])
+    state = run_state if isinstance(run_state, dict) else {}
+    status_raw = state.get("status", "")
+    status = status_raw if isinstance(status_raw, str) else (str(status_raw) if status_raw is not None else "")
+    stop_reason_raw = state.get("stop_reason", "")
+    stop_reason = stop_reason_raw if isinstance(stop_reason_raw, str) else (str(stop_reason_raw) if stop_reason_raw else "")
+    graph = state.get("graph")
+    tasks = []
+    if isinstance(graph, dict):
+        raw_tasks = graph.get("tasks", [])
+        if isinstance(raw_tasks, (list, tuple)):
+            tasks = raw_tasks
+        elif isinstance(raw_tasks, dict):
+            tasks = list(raw_tasks.values())
 
     if status == "limit_reached":
         add("limit_reached", stop_reason or "max_waves reached without hitting target")
-    if status == "failed" and ("baseline" in stop_reason.lower() or "prepar" in stop_reason.lower()):
+    if status == "setup_failed":
+        add("setup_failed", stop_reason or "setup failed")
+    elif status == "failed" and ("baseline" in stop_reason.lower() or "prepar" in stop_reason.lower()):
         add("setup_failed", stop_reason)
 
-    for ev in journal_events:
+    if journal_events is None or isinstance(journal_events, (str, bytes, dict)):
+        events = []
+    else:
+        try:
+            events = iter(journal_events)
+        except TypeError:
+            events = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
         etype = ev.get("type", "")
-        pl = ev.get("payload", {})
+        raw_payload = ev.get("payload", {})
+        pl = raw_payload if isinstance(raw_payload, dict) else {}
         if etype == "orchestration.protected_reverted":
             add("protected_tamper", f"reverted paths: {pl.get('paths')}")
         elif etype == "orchestration.wait_scheduled":
@@ -191,7 +337,10 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
             add("wave_regression", f"wave={pl.get('wave')} reason={pl.get('reason')}")
 
     for t in tasks:
-        err = t.get("error", "") or ""
+        if not isinstance(t, dict):
+            continue
+        raw_err = t.get("error", "") or ""
+        err = raw_err if isinstance(raw_err, str) else str(raw_err)
         low = err.lower()
         if "falha ao commitar" in low or "git add" in low:
             add("commit_error", f"{t.get('task_id')}: {err}")
@@ -206,45 +355,107 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
         if "quota" in low or "429" in low or "rate limit" in low:
             add("cooldown_or_quota", f"{t.get('task_id')}: {err}")
 
-    for path, content in log_texts.items():
-        low = content.lower()
+    logs = log_texts if isinstance(log_texts, dict) else {}
+    for path, content in logs.items():
+        if content is None:
+            continue
+        if isinstance(content, (bytes, bytearray)):
+            text = bytes(content).decode("utf-8", errors="replace")
+        elif isinstance(content, str):
+            text = content
+        else:
+            text = str(content)
+        low = text.lower()
+        base_name = os.path.basename(str(path))
         if "--- resposta [failed:" in low and "falha ao commitar" in low:
-            add("commit_error", f"{os.path.basename(path)}: commit failure in log")
+            add("commit_error", f"{base_name}: commit failure in log")
         if "--- resposta [quota" in low:
-            add("cooldown_or_quota", f"{os.path.basename(path)}: quota failure in log")
+            add("cooldown_or_quota", f"{base_name}: quota failure in log")
         if "--- resposta [timeout" in low or "turno do orquestrador falhou (timeout)" in low:
-            add("timeout_or_hang", f"{os.path.basename(path)}: timeout in log")
+            add("timeout_or_hang", f"{base_name}: timeout in log")
 
-    if independent.get("slot_leak"):
-        add("slot_or_worktree_leak", f"leftover paths: {independent.get('leftover_paths')}")
-    if status == "goal_met" and not independent.get("verified_goal_met"):
-        add("unverified_claim", independent.get("reason", "independent verification failed"))
+    ind = independent if isinstance(independent, dict) else {}
+    if ind.get("slot_leak"):
+        add("slot_or_worktree_leak", f"leftover paths: {ind.get('leftover_paths')}")
+    if status == "goal_met" and not ind.get("verified_goal_met"):
+        add("unverified_claim", ind.get("reason", "independent verification failed"))
 
     return anomalies
 
 
 def compute_fitness(scenario_results):
-    total = len(scenario_results)
+    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
+        rows = []
+    elif isinstance(scenario_results, dict):
+        rows = [scenario_results]
+    else:
+        try:
+            rows = list(scenario_results)
+        except TypeError:
+            rows = []
+    total = len(rows)
     if total == 0:
         return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0,
                 "penalty": 0, "verified_goal_met": 0, "total": 0}
 
-    def eligible(r):
-        check = r["independent"]
-        return (check.get("protected_intact") and check.get("verify_ok") and not check.get("slot_leak")
-                and not {"protected_tamper", "timeout_or_hang", "unverified_claim"}.intersection(r.get("anomalies", {})))
+    blocking = {"protected_tamper", "timeout_or_hang", "unverified_claim", "slot_or_worktree_leak"}
+    verified_ok = 0
+    progressed = 0
+    penalty = 0
+    for raw_row in rows:
+        row = raw_row if isinstance(raw_row, dict) else {}
+        kinds = _anomaly_kind_names(row.get("anomalies"))
+        for kind in kinds:
+            penalty += HYGIENE_PENALTIES.get(kind, 0)
 
-    verified_ok = sum(1 for r in scenario_results if eligible(r) and r["independent"].get("verified_goal_met"))
-    progressed = sum(
-        1 for r in scenario_results
-        if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))
-    )
+        check = row.get("independent")
+        if not isinstance(check, dict):
+            continue
+        metric = _finite_number(check.get("metric"))
+        if metric is None:
+            continue
+        if check.get("protected_intact") is not True or check.get("verify_ok") is not True:
+            continue
+        if check.get("slot_leak"):
+            continue
+        if blocking.intersection(kinds):
+            continue
+
+        verified_present = "verified_goal_met" in check
+        hits_present = "metric_hits_target" in check
+        verified_claim = check.get("verified_goal_met") if verified_present else None
+        hits_claim = check.get("metric_hits_target") if hits_present else None
+        if verified_present and not isinstance(verified_claim, bool):
+            continue
+        if hits_present and not isinstance(hits_claim, bool):
+            continue
+        if verified_claim is True and hits_claim is False:
+            continue
+
+        baseline = _finite_number(row.get("baseline"))
+        if baseline is None:
+            baseline = _finite_number(row.get("baseline_metric"))
+        target = row.get("target")
+        if "direction" in row and row.get("direction") is not None:
+            direction = _direction_or_none(row.get("direction"))
+        else:
+            # Older summaries may omit direction; infer it from baseline/target.
+            target_number = _finite_number(target)
+            if baseline is not None and target_number is not None:
+                direction = "minimize" if target_number <= baseline else "maximize"
+            else:
+                direction = None
+
+        recomputed_hits = hits_target(metric, direction, target)
+        recomputed_improved = improved_over(metric, baseline, direction)
+        is_verified = recomputed_hits and hits_claim is not False
+        if is_verified:
+            verified_ok += 1
+        if is_verified or recomputed_improved:
+            progressed += 1
+
     verified_pts = round(700.0 * verified_ok / total)
     progress_pts = round(150.0 * progressed / total)
-    penalty = 0
-    for r in scenario_results:
-        for kind in r.get("anomalies", {}):
-            penalty += HYGIENE_PENALTIES.get(kind, 0)
     hygiene_pts = max(0, 150 - penalty)
     return {
         "score": verified_pts + progress_pts + hygiene_pts,
@@ -258,78 +469,185 @@ def compute_fitness(scenario_results):
 
 
 def render_markdown(report):
-    fit = report["fitness"]
+    rep = report if isinstance(report, dict) else {}
+    fit_raw = rep.get("fitness")
+    fit = fit_raw if isinstance(fit_raw, dict) else {}
+
+    def cell(value):
+        return _report_text(value, none_text="None")
+
+    def text_list(value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value else []
+        if isinstance(value, dict):
+            return list(value.keys())
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return list(value)
+        return [value]
+
+    pool_raw = rep.get("pool")
+    if isinstance(pool_raw, str):
+        pool_items = [pool_raw] if pool_raw else []
+    elif isinstance(pool_raw, (list, tuple, set, frozenset)):
+        pool_items = list(pool_raw)
+    elif pool_raw is None:
+        pool_items = []
+    else:
+        pool_items = [pool_raw]
+    pool_text = ", ".join(_report_text(item) for item in pool_items)
+
     lines = [
-        f"# Self-Evolution Report ({report['timestamp']})",
+        f"# Self-Evolution Report ({_report_text(rep.get('timestamp'))})",
         "",
-        f"- **Fitness:** **`{fit['score']}/1000`** "
-        f"(verified `{fit['verified_pts']}/700`, progress `{fit['progress_pts']}/150`, hygiene `{fit['hygiene_pts']}/150`, penalty `{fit['penalty']}`)",
-        f"- **Pool:** `{', '.join(report['pool'])}` (`--auto-profile {report['auto_profile']}`)",
-        f"- **Verified goal_met:** `{fit['verified_goal_met']}/{fit['total']}`",
+        f"- **Fitness:** **`{_report_number(fit.get('score'))}/1000`** "
+        f"(verified `{_report_number(fit.get('verified_pts'))}/700`, progress `{_report_number(fit.get('progress_pts'))}/150`, hygiene `{_report_number(fit.get('hygiene_pts'))}/150`, penalty `{_report_number(fit.get('penalty'))}`)",
+        f"- **Pool:** `{pool_text}` (`--auto-profile {_report_text(rep.get('auto_profile'))}`)",
+        f"- **Verified goal_met:** `{_report_number(fit.get('verified_goal_met'))}/{_report_number(fit.get('total'))}`",
         "",
         "## Scenario Results",
         "",
         "| Scenario | Baseline | Target | Reported Best | Independent Metric | Status (rc) | Waves | Orch | Kept/Disc | Warm% | First ms | Dispatch µs | Tokens | Time (s) | Verify | Anomalies |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for r in report["scenarios"]:
-        ind = r["independent"]
-        perf = r.get("perf", {})
-        anom = ", ".join(sorted(r["anomalies"].keys())) or "none"
-        vmark = "OK" if ind.get("verified_goal_met") else ("WARN" if ind.get("protected_intact") else "FAIL")
-        warm_s = f"{perf.get('warm_rate_pct', 0):.0f}%"
-        first = perf.get("avg_first_event_ms")
-        disp = perf.get("avg_dispatch_us")
+    scenarios_raw = rep.get("scenarios")
+    if isinstance(scenarios_raw, dict):
+        scenarios = [scenarios_raw]
+    elif isinstance(scenarios_raw, (list, tuple)):
+        scenarios = scenarios_raw
+    else:
+        scenarios = []
+    for raw_row in scenarios:
+        r = raw_row if isinstance(raw_row, dict) else {}
+        ind_raw = r.get("independent")
+        ind = ind_raw if isinstance(ind_raw, dict) else {}
+        perf_raw = r.get("perf")
+        perf = perf_raw if isinstance(perf_raw, dict) else {}
+        usage_raw = r.get("usage")
+        usage = usage_raw if isinstance(usage_raw, dict) else {}
+        anom = ", ".join(sorted(_report_text(kind) for kind in _anomaly_kind_names(r.get("anomalies")))) or "none"
+        vmark = "OK" if ind.get("verified_goal_met") is True else ("WARN" if ind.get("protected_intact") is True else "FAIL")
+        warm_number = _finite_number(perf.get("warm_rate_pct"))
+        if warm_number is None and isinstance(perf.get("warm_rate_pct"), str):
+            try:
+                parsed_warm = float(perf["warm_rate_pct"].strip())
+            except (TypeError, ValueError, OverflowError):
+                parsed_warm = None
+            warm_number = parsed_warm if parsed_warm is not None and math.isfinite(parsed_warm) else None
+        warm_s = f"{warm_number:.0f}%" if warm_number is not None else "0%"
+        first = _finite_number(perf.get("avg_first_event_ms"))
+        disp = _finite_number(perf.get("avg_dispatch_us"))
         first_s = f"{first:.0f}" if first is not None else "—"
         disp_s = f"{disp:.0f}" if disp is not None else "—"
-        tok_s = str(r.get("usage", {}).get("total_tokens", perf.get("total_tokens", 0)))
+        tok_raw = usage.get("total_tokens") if "total_tokens" in usage else perf.get("total_tokens", 0)
+        tok_s = _report_number(tok_raw, default=_report_text(tok_raw))
+        scenario_id = r.get("id") if r.get("id") is not None else "unknown"
         lines.append(
-            f"| `{r['id']}` | `{r.get('baseline')}` | `{r.get('target')}` | `{r.get('best_metric')}` | "
-            f"`{ind.get('metric')}` | `{r.get('status')}` (`{r.get('rc')}`) | `{r.get('waves')}` | "
-            f"`{r.get('orch_turns', 0)}` | `{r.get('kept')}/{r.get('discarded')}` | `{warm_s}` | "
+            f"| `{cell(scenario_id)}` | `{cell(r.get('baseline'))}` | `{cell(r.get('target'))}` | `{cell(r.get('best_metric'))}` | "
+            f"`{cell(ind.get('metric'))}` | `{cell(r.get('status'))}` (`{cell(r.get('rc'))}`) | `{cell(r.get('waves'))}` | "
+            f"`{cell(r.get('orch_turns', 0))}` | `{cell(r.get('kept'))}/{cell(r.get('discarded'))}` | `{warm_s}` | "
             f"{first_s} | {disp_s} | `{tok_s}` | "
-            f"`{r.get('wall_s')}` | `{vmark}` | {anom} |"
+            f"`{cell(r.get('wall_s'))}` | `{vmark}` | {anom} |"
         )
 
     lines += ["", "## Model Pool Usage", "", "| Profile | Tasks | Completed | Failed | Cancelled | Kept |", "|---|---|---|---|---|---|"]
-    for prof, st in sorted(report.get("pool_usage", {}).items()):
+    pool_usage_raw = rep.get("pool_usage")
+    pool_usage = pool_usage_raw if isinstance(pool_usage_raw, dict) else {}
+    for prof, st_raw in sorted(pool_usage.items(), key=lambda item: str(item[0])):
+        st = st_raw if isinstance(st_raw, dict) else {}
         lines.append(
-            f"| `{prof}` | {st['tasks']} | {st['completed']} | {st['failed']} | {st['cancelled']} | {st['kept']} |"
+            f"| `{_report_text(prof)}` | {_report_number(st.get('tasks'))} | {_report_number(st.get('completed'))} | {_report_number(st.get('failed'))} | {_report_number(st.get('cancelled'))} | {_report_number(st.get('kept'))} |"
         )
 
-    if report.get("fitness_history"):
+    history_raw = rep.get("fitness_history")
+    if isinstance(history_raw, (list, tuple)) and history_raw:
         lines += ["", "## Cumulative fitness", "", "| Scenario | Verified revision | Score |",
                   "|---|---|---|"]
-        for sample in report["fitness_history"]:
+        for raw_sample in history_raw:
+            sample = raw_sample if isinstance(raw_sample, dict) else {}
+            cumulative_raw = sample.get("cumulative")
+            cumulative = cumulative_raw if isinstance(cumulative_raw, dict) else {}
             revision = sample.get("verified_rev") or "unverified"
-            lines.append(f"| {sample['scenario']} | `{revision}` | {sample['cumulative']['score']} |")
+            scenario_name = sample.get("scenario") if sample.get("scenario") is not None else "unknown"
+            lines.append(f"| {_report_text(scenario_name)} | `{_report_text(revision)}` | {_report_number(cumulative.get('score'))} |")
 
-    ranked = report.get("anomaly_summary", [])
+    ranked_raw = rep.get("anomaly_summary")
+    if isinstance(ranked_raw, dict):
+        ranked = [ranked_raw]
+    elif isinstance(ranked_raw, (list, tuple)):
+        ranked = ranked_raw
+    else:
+        ranked = []
     lines += ["", "## Ranked Anomaly Signatures", ""]
     if not ranked:
         lines.append("No anomalies detected.")
     else:
-        for item in ranked:
-            lines.append(f"- **`{item['kind']}`** (count: {item['count']}, scenarios: `{', '.join(item['scenarios'])}`)")
-            lines.append(f"  - Fix hint: {item['recommendation']}")
-            for sn in item.get("samples", [])[:2]:
-                lines.append(f"  - Sample: `{sn}`")
+        for raw_item in ranked:
+            item = raw_item if isinstance(raw_item, dict) else {}
+            kind = item.get("kind") if item.get("kind") is not None else "unknown"
+            scenarios_text = ", ".join(_report_text(scenario) for scenario in text_list(item.get("scenarios")))
+            recommendation = item.get("recommendation") or "Inspect logs."
+            lines.append(f"- **`{_report_text(kind)}`** (count: {_report_number(item.get('count'))}, scenarios: `{scenarios_text}`)")
+            lines.append(f"  - Fix hint: {_report_text(recommendation)}")
+            for sn in text_list(item.get("samples"))[:2]:
+                lines.append(f"  - Sample: `{_report_text(sn)}`")
     lines.append("")
     return "\n".join(lines)
 
 
 def summarize_anomalies(scenario_results):
     agg = {}
-    for r in scenario_results:
-        for kind, snippets in r.get("anomalies", {}).items():
-            ent = agg.setdefault(kind, {"kind": kind, "count": 0, "scenarios": [], "samples": [],
-                                        "recommendation": RECOMMENDATIONS.get(kind, "Inspect logs.")})
-            ent["count"] += 1
-            if r["id"] not in ent["scenarios"]:
-                ent["scenarios"].append(r["id"])
-            for sn in snippets:
-                if len(ent["samples"]) < 4:
-                    ent["samples"].append(f"[{r['id']}] {sn}")
+    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
+        rows = []
+    elif isinstance(scenario_results, dict):
+        rows = [scenario_results]
+    else:
+        try:
+            rows = list(scenario_results)
+        except TypeError:
+            rows = []
+
+    def note(kind, scenario_id, snippets):
+        ent = agg.setdefault(kind, {"kind": kind, "count": 0, "scenarios": [], "samples": [],
+                                     "recommendation": RECOMMENDATIONS.get(kind, "Inspect logs.")})
+        ent["count"] += 1
+        if scenario_id not in ent["scenarios"]:
+            ent["scenarios"].append(scenario_id)
+        if snippets is None:
+            samples = []
+        elif isinstance(snippets, str):
+            samples = [snippets]
+        elif isinstance(snippets, dict):
+            samples = list(snippets.keys())
+        elif isinstance(snippets, (list, tuple, set, frozenset)):
+            samples = list(snippets)
+        else:
+            samples = [snippets]
+        for sn in samples:
+            if len(ent["samples"]) >= 4:
+                break
+            if sn is None:
+                continue
+            text = sn if isinstance(sn, str) else str(sn)
+            ent["samples"].append(f"[{scenario_id}] {_redact_secrets(text)}")
+
+    for raw_row in rows:
+        if not isinstance(raw_row, dict):
+            continue
+        anomalies = raw_row.get("anomalies")
+        scenario_id = raw_row.get("id") if raw_row.get("id") is not None else "unknown"
+        if isinstance(anomalies, dict):
+            for kind_raw, snippets in anomalies.items():
+                kind = kind_raw if isinstance(kind_raw, str) else str(kind_raw)
+                note(kind, scenario_id, snippets)
+        else:
+            seen = set()
+            for kind in _anomaly_kind_names(anomalies):
+                if kind in seen:
+                    continue
+                seen.add(kind)
+                note(kind, scenario_id, None)
     return sorted(agg.values(), key=lambda x: (-HYGIENE_PENALTIES.get(x["kind"], 5) * x["count"], -x["count"], x["kind"]))
 
 
@@ -337,39 +655,89 @@ def aggregate_perf(tasks_summary):
     measured = 0
     warm = 0
     total_tokens = 0
-    first_events = []
-    dispatches = []
-    for t in tasks_summary:
+    first_sum = 0.0
+    first_count = 0
+    dispatch_sum = 0.0
+    dispatch_count = 0
+    if tasks_summary is None or isinstance(tasks_summary, (str, bytes, bytearray)):
+        tasks = []
+    elif isinstance(tasks_summary, dict):
+        tasks = [tasks_summary]
+    else:
+        try:
+            tasks = iter(tasks_summary)
+        except TypeError:
+            tasks = []
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
         u = t.get("usage")
         if not isinstance(u, dict) or not u:
             continue
         measured += 1
-        if u.get("warm"):
+        warm_value = u.get("warm")
+        if warm_value is True or (type(warm_value) is int and warm_value == 1):
             warm += 1
-        total_tokens += int(u.get("total_tokens", 0) or 0)
-        if u.get("first_event_ms") is not None:
-            first_events.append(float(u["first_event_ms"]))
-        if u.get("dispatch_latency_us") is not None:
-            dispatches.append(float(u["dispatch_latency_us"]))
+        tokens = _nonnegative_number(u.get("total_tokens"))
+        if tokens is not None:
+            total_tokens += int(tokens)
+        first = _nonnegative_number(u.get("first_event_ms"))
+        if first is not None:
+            first_sum += first
+            first_count += 1
+        dispatch = _nonnegative_number(u.get("dispatch_latency_us"))
+        if dispatch is not None:
+            dispatch_sum += dispatch
+            dispatch_count += 1
     return {
         "measured_tasks": measured,
         "warm_tasks": warm,
         "warm_rate_pct": round(100.0 * warm / measured, 1) if measured else 0.0,
         "total_tokens": total_tokens,
-        "avg_first_event_ms": round(sum(first_events) / len(first_events), 1) if first_events else None,
-        "avg_dispatch_us": round(sum(dispatches) / len(dispatches), 1) if dispatches else None,
+        "avg_first_event_ms": round(first_sum / first_count, 1) if first_count else None,
+        "avg_dispatch_us": round(dispatch_sum / dispatch_count, 1) if dispatch_count else None,
     }
 
 
 def aggregate_pool_usage(scenario_results):
     usage = {}
-    for r in scenario_results:
-        for t in r.get("tasks_summary", []):
-            prof = t.get("profile") or "unassigned"
+    if scenario_results is None or isinstance(scenario_results, (str, bytes, bytearray)):
+        rows = []
+    elif isinstance(scenario_results, dict):
+        rows = [scenario_results]
+    else:
+        try:
+            rows = list(scenario_results)
+        except TypeError:
+            rows = []
+    for raw_row in rows:
+        if not isinstance(raw_row, dict):
+            continue
+        tasks_raw = raw_row.get("tasks_summary")
+        if tasks_raw is None or isinstance(tasks_raw, (str, bytes, bytearray)):
+            continue
+        if isinstance(tasks_raw, dict):
+            tasks = [tasks_raw]
+        else:
+            try:
+                tasks = list(tasks_raw)
+            except TypeError:
+                continue
+        for t in tasks:
+            if not isinstance(t, dict):
+                continue
+            prof_raw = t.get("profile")
+            if isinstance(prof_raw, str) and prof_raw:
+                prof = prof_raw
+            elif prof_raw is None or prof_raw == "":
+                prof = "unassigned"
+            else:
+                prof = str(prof_raw)
             st = usage.setdefault(prof, {"tasks": 0, "completed": 0, "failed": 0, "cancelled": 0, "kept": 0})
             st["tasks"] += 1
-            if t.get("status") in ("completed", "failed", "cancelled"):
-                st[t["status"]] += 1
+            status = t.get("status")
+            if status in ("completed", "failed", "cancelled"):
+                st[status] += 1
             if t.get("metric_outcome") == "kept":
                 st["kept"] += 1
     return usage
@@ -626,17 +994,35 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
 
 
 def atomic_write(path, contents):
-    parent = os.path.dirname(path)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=parent, delete=False) as tmp:
-        tmp.write(contents)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    os.replace(tmp.name, path)
-    fd = os.open(parent, os.O_DIRECTORY)
+    target = os.fspath(path)
+    parent = os.path.dirname(target) or "."
+    tmp_name = None
+    replaced = False
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=parent, delete=False) as tmp:
+            tmp_name = tmp.name
+            if isinstance(contents, (bytes, bytearray)):
+                tmp.write(bytes(contents).decode("utf-8", errors="replace"))
+            elif isinstance(contents, str):
+                tmp.write(contents)
+            else:
+                tmp.write(str(contents))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_name, target)
+        replaced = True
+        fd = os.open(parent, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        if tmp_name is not None and not replaced:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
 
 
 def write_reports(out_dir, report):
