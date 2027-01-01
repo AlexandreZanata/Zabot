@@ -1,6 +1,7 @@
 // Unit tests for the continuous-goal spec and the JSON extractor (ADR-0010).
 
 #include "core/goals/GoalEngine.h"
+#include "core/goals/AdaptiveSwarm.h"
 #include "core/goals/GoalSpec.h"
 #include "core/goals/RunSupport.h"
 
@@ -51,6 +52,25 @@ private:
     }
 
 private slots:
+    void adaptiveSelection()
+    {
+        QJsonArray memory;
+        QCOMPARE(swarm::chooseSize(memory, 10), 3);
+        for (int size : {1, 3, 5, 10}) {
+            memory.append(QJsonObject{{"size", size}, {"kept", false}});
+            QCOMPARE(swarm::chooseSize(memory, 10), size == 1 ? 3 : size == 3 ? 5 : 10);
+            QVERIFY(swarm::chooseSize(memory, 3) <= 3);
+        }
+        memory.append(QJsonObject{{"size", 10}, {"kept", true}, {"analysis_used", true}});
+        QCOMPARE(swarm::chooseSize(memory, 10), 5);
+        memory.append(QJsonObject{{"size", 5}, {"kept", true}});
+        QCOMPARE(swarm::chooseSize(memory, 10), 1);
+        QVERIFY(swarm::approved(R"({"verdict":"approve","issues":[]})"));
+        QVERIFY(!swarm::approved(R"({"verdict":"approve","issues":["fix"]})"));
+        QVERIFY(!swarm::approved(R"({"verdict":"approve"})"));
+        QVERIFY(!swarm::approved(R"(no {"verdict":"approve","issues":[]})"));
+    }
+
     void initTestCase()
     {
         QVERIFY(m_dir.isValid());

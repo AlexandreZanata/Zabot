@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QString>
@@ -85,6 +86,7 @@ struct RunState {
     qint64 deadlineMs = 0;
     QJsonObject usage;
     QJsonObject pendingRef;
+    QJsonArray cooperation;  // bounded adaptive attempt memory
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 

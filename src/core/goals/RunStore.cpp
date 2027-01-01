@@ -133,6 +133,8 @@ QJsonObject RunState::toJson() const
     for (const HistoryEntry &e : history)
         hist.append(e.toJson());
     o.insert("history", hist);
+    if (!cooperation.isEmpty())
+        o.insert("cooperation", cooperation);
     QJsonObject h;
     for (auto it = health.begin(); it != health.end(); ++it) {
         QJsonObject a;
@@ -227,6 +229,7 @@ RunState RunState::fromJson(const QJsonObject &o)
     }
     s.deadlineMs = o.value("deadline_ms").toInteger();
     s.usage = o.value("usage").toObject();
+    s.cooperation = o.value("cooperation").toArray();
     s.pendingRef = o.value("pending_ref").toObject();
     return s;
 }

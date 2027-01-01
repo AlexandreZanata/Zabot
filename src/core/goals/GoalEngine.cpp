@@ -1,4 +1,5 @@
 #include "GoalEngine.h"
+#include "AdaptiveSwarm.h"
 #include "RunSupport.h"
 
 #include "Git.h"
@@ -220,6 +221,8 @@ bool GoalEngine::start(QString *error)
     }
     m_state.deadlineMs = runs::deadline(m_state.createdAtMs, m_spec.maxHours);
     const bool specChanged = m_opts.resume && m_state.specHash != QString::fromLatin1(m_spec.specHash);
+    if (specChanged)
+        m_state.cooperation = {};
     m_state.specPath = m_spec.specPath;
     m_state.specHash = QString::fromLatin1(m_spec.specHash);
     m_state.status = QStringLiteral("running");
@@ -791,8 +794,9 @@ void GoalEngine::startAttempt(int k)
         finishIfIdle();
         return;
     }
-    // Every role in use needs at least one agent that is not in cooldown.
-    const qint64 wakeAt = earliestAvailability(rolesInUse());
+    // Optional adaptive readers in cooldown must not hold the author.
+    const qint64 wakeAt = earliestAvailability(m_spec.adaptive ? QStringList{m_spec.nodes[m_spec.author].role}
+                                                             : rolesInUse());
     if (wakeAt > now()) {
         const int waitS = int((wakeAt - now() + 999) / 1000);
         QJsonObject p;
@@ -852,6 +856,8 @@ void GoalEngine::startAttempt(int k)
     p.insert("lane", k + 1);
     p.insert("base_commit", l.base);
     event(QStringLiteral("goals.iteration_started"), p);
+    if (m_spec.adaptive)
+        planTeam(l);
     persist();
     if (m_spec.lanes > 1)
         say(QStringLiteral("Faixa %1 · iteração %2 — melhor atual %3.").arg(k + 1).arg(l.iteration).arg(fmtMetric(m_state.bestMetric)));
@@ -889,15 +895,23 @@ void GoalEngine::scheduleNodes(int k)
     bool allDone = true;
     for (int i : std::as_const(m_spec.topoOrder)) {
         NodeRun &nr = lane.nodes[i];
-        if (nr.st != NodeRun::St::Done)
-            allDone = false;
-        if (nr.st != NodeRun::St::Pending)
+        if (nr.st == NodeRun::St::Done)
             continue;
+        if (nr.st != NodeRun::St::Pending) {
+            allDone = false;
+            continue;
+        }
         bool ready = true;
         for (int p : m_spec.preds[i]) {
             if (lane.nodes[p].st != NodeRun::St::Done)
                 ready = false;
         }
+        if (ready && m_spec.adaptive && i == m_spec.integration && canSkipIntegration(lane)) {
+            nr.st = NodeRun::St::Done;
+            lane.integrationSkipped = true;
+            continue;
+        }
+        allDone = false;
         if (!ready)
             continue;
         if (m_spec.nodes[i].type == NodeType::Agent)
@@ -945,7 +959,10 @@ void GoalEngine::startAgentNode(int k, int i)
                                 QStringLiteral("nenhum agente disponível para o papel \"%1\" na etapa \"%2\"").arg(node.role, node.id));
         return;
     }
-    AgentSlot *slot = obtainSlot(slotKey, profile, lane.dir);
+    AgentSlot *slot = obtainSlot(slotKey, profile, lane.dir, m_spec.adaptive && node.access == NodeAccess::Read);
+    if (m_spec.adaptive && i == m_spec.author && lane.teamSize > 1
+        && slot->turnsInSession() + 2 > m_spec.sessionMaxTurns)
+        slot->renewSession();
     nr.st = NodeRun::St::Running;
     nr.profile = profile;
     nr.slotKey = slotKey;
@@ -985,8 +1002,12 @@ void GoalEngine::onAgentTurn(quint64 gen, int k, int i, const TurnResult &r)
         nr.output = r.text;
         if (!lane.agentsUsed.contains(nr.profile))
             lane.agentsUsed << nr.profile;
-        if (!r.text.isEmpty())
-            lane.summary = summarize(r.text);
+        if (!r.text.isEmpty() && (!m_spec.adaptive || node.access == NodeAccess::Write)) {
+            QString text = r.text.trimmed();
+            if (m_spec.adaptive && text.contains(QLatin1Char('\n')) && text.section(QLatin1Char('\n'), -1).contains("\"used\""))
+                text = text.section(QLatin1Char('\n'), 0, -2);
+            lane.summary = summarize(text);
+        }
         scheduleNodes(k);
         return;
     }
@@ -1460,7 +1481,7 @@ void GoalEngine::verifyLane(int k, std::function<void()> next)
         failLane(k, QStringLiteral("stopped"), QStringLiteral("parada pedida"));
         return;
     }
-    verifyCandidate(k, laneAlive(k), [this, k, next](bool ok, const QString &err) {
+    verifyWithAnalysis(k, [this, k, next](bool ok, const QString &err) {
         if (!ok) {
             Lane &l = m_lanes[k];
             if (m_stopRequested) {
@@ -1723,6 +1744,8 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
         p.insert("best_metric", *m_state.bestMetric);
     p.insert("wall_ms", now() - m_state.lanes[k].startedMs);
     p.insert("usage", m_state.lanes[k].usage);
+    if (m_spec.adaptive && !stopped)
+        rememberTeam(l, kept);
     m_state.lanes[k].startedMs = 0;
     event(QStringLiteral("goals.iteration_finished"), p);
     persist();
@@ -2665,7 +2688,7 @@ qint64 GoalEngine::earliestAvailability(const QStringList &roles) const
     return wake;
 }
 
-AgentSlot *GoalEngine::obtainSlot(const QString &key, const QString &profile, const QString &cwd)
+AgentSlot *GoalEngine::obtainSlot(const QString &key, const QString &profile, const QString &cwd, bool readOnly)
 {
     AgentSlot *slot = m_slots.value(key);
     if (!slot) {
@@ -2690,8 +2713,13 @@ AgentSlot *GoalEngine::obtainSlot(const QString &key, const QString &profile, co
         QString logName = key;
         logName.replace(QLatin1Char('|'), QLatin1Char('-'));
         const AgentProfile prof = m_spec.agents.value(profile);
+        auto policy = agentSandbox(prof, cwd);
+        if (readOnly) {
+            policy.writable.removeAll(cwd);
+            policy.guarded << cwd;
+        }
         slot = new AgentSlot(prof, cwd, m_runDir + QStringLiteral("/logs/agents/%1.log").arg(logName),
-                             m_spec.allowPermissions, agentSandbox(prof, cwd), this);
+                             m_spec.allowPermissions, policy, this);
         slot->setMaxToolCalls(m_spec.maxToolCalls);
         m_slots.insert(key, slot);
         m_slotEpoch.insert(key, m_sessionEpoch);
@@ -2713,6 +2741,15 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
                                            || (m_opts.resume && m_state.attempts == m_attemptsOnResume));
     runs::accumulate(m_state.usage, usage);
     const int lane = where.value("lane").toInt() - 1;
+    if (m_spec.adaptive && lane >= 0 && lane < m_lanes.size()) {
+        auto &all = m_lanes[lane].contributions;
+        auto entry = all.value(profile).toObject();
+        entry.insert("turns", entry.value("turns").toInt() + 1);
+        entry.insert("ms", entry.value("ms").toInteger() + r.durationMs);
+        entry.insert("tokens", entry.value("tokens").toInteger() + usage.value("total_tokens").toInteger());
+        entry.insert("failures", entry.value("failures").toInt() + int(!r.ok()));
+        all.insert(profile, entry);
+    }
     if (lane >= 0 && lane < m_state.lanes.size())
         runs::accumulate(m_state.lanes[lane].usage, usage);
     h.busyMs += r.durationMs;
@@ -3075,6 +3112,8 @@ QString GoalEngine::agentPrompt(int k, int i, AgentSlot *slot, const QString &sl
         s += QStringLiteral("## Saídas das etapas anteriores desta faixa\n%1").arg(prev);
     s += QStringLiteral("## Sua tarefa nesta etapa\n%1\n\n").arg(node.task);
     s += rulesBlock(k, node);
+    if (m_spec.adaptive)
+        s += swarm::guidance(m_spec, i, m_state.cooperation);
     return s;
 }
 

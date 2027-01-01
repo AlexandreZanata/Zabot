@@ -175,6 +175,50 @@ flowchart TD
   - With `goal.metric.paired`, "beats" means: beats its base and the current best, each measured on the option's own
     seeds; between a combination and the candidate alone, the larger gain over the current best wins.
 
+### Adaptive cooperation
+
+Set `graph.adaptive` to `true` to opt in. Existing plans keep the full DAG. An adaptive goal requires
+one sandboxed lane, a command metric and a verifier. Graph patches are disabled. Use a read-only
+analysis fork, one writing author, a read-only review fork, then an integration node that continues
+the author. The allowed numbers of analysts and reviewers are (1, 1), (3, 1) and (7, 2).
+Each fork joins directly at the next writer. The graph validator rejects extra nodes, commands,
+edges and continuations. Reserve at least two turns per session and one warm slot per team member.
+
+For example, use this graph with declared roles `analysis`, `author` and `review`.
+
+```json
+{
+  "adaptive": true,
+  "lanes": 1,
+  "nodes": [
+    {"id":"idea", "role":"analysis", "access":"read", "task":"Propose a testable improvement."},
+    {"id":"edit", "role":"author", "access":"write", "task":"Implement the strongest idea."},
+    {"id":"check", "role":"review", "access":"read", "task":"Review the changes."},
+    {"id":"integrate", "continue":"edit", "access":"write", "task":"Address review findings."}
+  ],
+  "edges": [["idea","edit"],["edit","check"],["check","integrate"]]
+}
+```
+
+- The first attempt uses three agents. A discard or failure increases the requested size by
+  one step along 1, 3, 5 and 10, up to the graph capacity. A kept attempt with an applied review
+  requests three. An applied analysis in a larger team reduces its size by one step. Other successes
+  return to the author alone. Reader cooldowns can reduce the actual size. The author still waits for availability.
+- Reader worktrees are mounted read-only. The author renews before editing if there is no room for
+  the integration turn. A review skips integration only when **every** selected reviewer returns
+  exactly the JSON object `{"verdict":"approve","issues":[]}`. Unclear or missing decisions keep
+  integration. The usual protected paths, measurements, verification, repairs and confirmation remain in force.
+- While an improving candidate undergoes verification, an existing analyst can research the next
+  hypothesis. Both callbacks finish before another write. This can add up to a 45-second analysis
+  budget, subject to the analyst timeout. A failed forecast cannot veto verification. Only a kept
+  candidate carries its forecast forward. There is no forecast on a repair or known final attempt.
+- The author reports applied predecessor IDs in a final `{"used":["idea"]}` line. Treat these as
+  self-reports. The journal records team selection, per-profile turns, time, tokens, failures and
+  attributed suggestions alongside the independently measured result. A speculative turn has
+  `speculative: true`. The checkpoint stores the last 12 completed attempt records in `cooperation`.
+  The last three, without accounting details, are passed to subsequent agents as untrusted data.
+  A changed spec clears this memory. Recovery of older runs defaults to an empty array.
+
 ## 2. When the loop stops
 
 Only for one of these reasons:

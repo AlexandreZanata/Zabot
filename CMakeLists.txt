@@ -46,6 +46,9 @@ qt_add_library(zabotgoals STATIC
     src/core/goals/GoalControl.cpp
     src/core/goals/GoalEngine.h
     src/core/goals/GoalEngine.cpp
+    src/core/goals/AdaptiveSwarm.cpp
+    src/core/goals/GoalCooperation.cpp
+    src/core/goals/AdaptiveSwarm.h
     src/core/goals/GoalSpec.h
     src/core/goals/GoalSpec.cpp
     src/core/goals/ProcessTask.h
@@ -458,6 +461,8 @@ if(ZABOT_BUILD_TESTS)
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/router/test_auto_router_e2e.py
                          --zabotctl $<TARGET_FILE:zabotctl>)
         set_tests_properties(autorouter_e2e PROPERTIES TIMEOUT 180)
+        add_test(NAME adaptive_compare
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_compare_adaptive.py)
         add_test(NAME bench_probe
                  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/goals/test_bench_probe.py)
         set_tests_properties(bench_probe PROPERTIES TIMEOUT 120 COST 8)

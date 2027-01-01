@@ -139,6 +139,7 @@ def main():
     ap.add_argument("--probe", action="append", default=[])
     ap.add_argument("--repair", default="fix", choices=["fix", "none", "revert", "touch", "cheat", "hang"])
     ap.add_argument("--hang-first", action="store_true")
+    ap.add_argument("--swarm", choices=["approve", "revise", "ambiguous"])
     args = ap.parse_args()
     global FILE
     FILE = args.file
@@ -234,6 +235,35 @@ def main():
                   monitor_role="MONITOR" in text, judge_role="JUIZ" in text,
                   paired_note="Medição pareada" in text)
             mode = args.mode
+            if args.swarm:
+                if read_only:
+                    try:
+                        with open(os.path.join(cwd, "value.txt"), "a"):
+                            pass
+                    except OSError:
+                        trace(args.trace, event="readonly_ok")
+                    else:
+                        raise AssertionError("read-only agent can write")
+                    if "## Próxima hipótese" in text:
+                        reply = "Medir o próximo valor."
+                    elif "REVIEW-TEST" in text:
+                        reply = {"approve": '{"verdict":"approve","issues":[]}',
+                                 "revise": '{"verdict":"revise","issues":["valor"]}',
+                                 "ambiguous": "Talvez."}[args.swarm]
+                    else:
+                        reply = "Testar value.txt."
+                elif 'etapa "integrate"' in text:
+                    reply = 'Integrado.\n{"used":["review","invented"]}'
+                else:
+                    value = read_value(cwd)
+                    if args.floor is None or value > args.floor:
+                        write_value(cwd, value - 1)
+                    reply = 'Melhoria.\n{"used":["analysis"]}'
+                trace(args.trace, event="swarm", memory="## Memória compartilhada" in text,
+                      hypothesis="Medir o próximo valor." in text)
+                chunk(sid, reply)
+                send({"jsonrpc":"2.0", "id":mid, "result":{"stopReason":"end_turn"}})
+                continue
             if mode == "harness" and not read_only:
                 # One deterministic repair per ACP turn. Only the independent evaluator sees the score.
                 path = os.path.join(cwd, "tools", "self_evolve.py")

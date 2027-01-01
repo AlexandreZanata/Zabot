@@ -114,6 +114,12 @@ struct GoalSpec {
     QHash<QString, AgentProfile> agents;
     QHash<QString, RoleSpec> roles;
 
+    // Indices inferred from the validated fork/join graph. No node is added at run time.
+    bool adaptive = false;
+    int author = -1;
+    int integration = -1;
+    QVector<int> analysts;
+    QVector<int> reviewers;
     int lanes = 1;
     QVector<NodeSpec> nodes;
     QVector<QPair<int, int>> edges;  // indices into nodes

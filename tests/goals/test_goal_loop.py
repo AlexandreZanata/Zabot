@@ -1470,6 +1470,93 @@ def test_attempt_watchdog_and_expired_budget():
     assert len(c.events("goals.iteration_started")) == before
 
 
+def adaptive_case(review, steps=2, floor=None):
+    c = Ctx("swarm")
+    c.init_repo()
+    agents = {}
+    for name in ("analysis", "author", "review"):
+        agents[name] = c.agent("improve", floor=floor)
+        agents[name]["args"] += ["--swarm", review]
+    graph = {"adaptive": True, "nodes": [
+        {"id":"analysis", "role":"analysis", "access":"read", "task":"Avalie."},
+        {"id":"author", "role":"author", "task":"Implemente."},
+        {"id":"review", "role":"review", "access":"read", "task":"REVIEW-TEST"},
+        {"id":"integrate", "continue":"author", "task":"Integre."}],
+        "edges":[["analysis","author"],["author","review"],["review","integrate"]]}
+    spec = c.spec(agents=agents, roles={name:{"agents":[name]} for name in agents},
+                  graph=graph, loop={"max_iterations":steps, "stop_on_goal":False})
+    spec["goal"]["verify"] = {"command": "test -f value.txt"}
+    spec["resilience"]["session_max_turns"] = 3
+    c.spec(**spec)
+    return c
+
+
+def test_adaptive_swarm_approval():
+    if not HAS_BWRAP:
+        return
+    c = adaptive_case("approve", 3, 19)
+    c.run_goal(expect=4)
+    records = c.state()["cooperation"]
+    assert [row["size"] for row in records] == [3, 1, 3], records
+    assert records[0]["verified"] and records[0]["integration_skipped"]
+    assert records[0]["contributions"]["analysis"]["used"] == 1
+    assert records[0]["next"] == "Medir o próximo valor."
+    turns = [e["payload"] for e in c.events("goals.turn_finished")]
+    assert not any(t.get("node") == "integrate" for t in turns)
+    assert sum(bool(t.get("speculative")) for t in turns) == 1
+    assert len([e for e in c.traces() if e["event"] == "readonly_ok"]) == 5
+    assert any(t.get("memory") and t.get("hypothesis") for t in c.traces())
+    assert len(c.events("goals.team_evaluated")) == 3
+    assert c.best_file("value.txt").strip() == "19"
+
+
+def test_adaptive_swarm_context():
+    if not HAS_BWRAP:
+        return
+    for verdict in ("revise", "ambiguous"):
+        c = adaptive_case(verdict)
+        c.run_goal(expect=4)
+        turns = [e["payload"] for e in c.events("goals.turn_finished")]
+        assert [t["fresh_session"] for t in turns if t.get("node") == "integrate"] == [False, False], turns
+        assert [t["fresh_session"] for t in turns if t.get("node") == "author"] == [True, True]
+        assert all(r["review_used"] and not r["integration_skipped"] for r in c.state()["cooperation"])
+        assert "invented" not in str(c.state()["cooperation"])
+
+
+def test_adaptive_swarm_expands_on_stall():
+    if not HAS_BWRAP:
+        return
+    c = adaptive_case("approve", 3, 20)
+    spec = json.loads(Path(c.spec_path).read_text())
+    graph = spec["graph"]
+    for i in range(2, 8):
+        name = f"idea{i}"
+        graph["nodes"].append({"id":name, "role":"analysis", "access":"read", "task":"Avalie."})
+        graph["edges"].append([name, "author"])
+    spec["agents"]["other"] = c.agent("improve")
+    spec["agents"]["other"]["args"] += ["--swarm", "revise"]
+    spec["roles"]["other"] = {"agents":["other"]}
+    graph["nodes"].append({"id":"extra", "role":"other", "access":"read", "task":"REVIEW-TEST"})
+    graph["edges"].extend([["author", "extra"], ["extra", "integrate"]])
+    spec["resilience"]["max_warm_sessions"] = 10
+    c.spec(**spec)
+    c.run_goal(expect=4)
+    rows = c.state()["cooperation"]
+    assert [r["size"] for r in rows] == [3, 5, 10], rows
+    assert [r["integration_skipped"] for r in rows] == [True, True, False]
+    assert all(not r["kept"] for r in rows)
+    assert sum(e["payload"].get("node") == "integrate" for e in c.events("goals.turn_finished")) == 1
+
+
+def test_adaptive_invalid_graph():
+    c = adaptive_case("approve")
+    s = json.loads(Path(c.spec_path).read_text())
+    for field, value in (("sandbox", {"mode":"none"}), ("resilience", {"session_max_turns":1}),
+                         ("graph", dict(s["graph"], lanes=2))):
+        c.spec(**dict(s, **{field:value}))
+        assert c.ctl("validate", c.spec_path).returncode != 0
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 

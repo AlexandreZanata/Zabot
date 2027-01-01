@@ -93,6 +93,10 @@ private:
         QString base;                       // best commit the attempt started from
         std::optional<double> baseMetric;   // best metric when the attempt started
         QVector<NodeRun> nodes;
+        int teamSize = 0;
+        bool integrationSkipped = false;
+        QString nextHypothesis;
+        QJsonObject contributions;
         bool failed = false;
         QString failReason;
         QString failKind;  // stable reason code (see events.yaml: goals.lane_failed.kind)
@@ -152,6 +156,10 @@ private:
     void startAttempt(int lane);
     void scheduleLane(int lane, int delayS, const QString &why);
     void scheduleNodes(int lane);
+    void planTeam(Lane &lane);
+    bool canSkipIntegration(const Lane &lane) const;
+    void rememberTeam(const Lane &lane, bool kept);
+    void verifyWithAnalysis(int lane, std::function<void(bool, QString)> done);
     void startAgentNode(int lane, int node);
     void onAgentTurn(quint64 gen, int lane, int node, const TurnResult &r);
     bool salvageNode(int lane, int node);
@@ -221,7 +229,7 @@ private:
     bool profileAvailable(const QString &profile) const;
     qint64 earliestAvailability(const QStringList &roles) const;
     QStringList rolesInUse() const;
-    AgentSlot *obtainSlot(const QString &key, const QString &profile, const QString &cwd);
+    AgentSlot *obtainSlot(const QString &key, const QString &profile, const QString &cwd, bool readOnly = false);
     void recordTurn(const QString &profile, const TurnResult &r, const QString &context,
                     const QJsonObject &where = QJsonObject());
 

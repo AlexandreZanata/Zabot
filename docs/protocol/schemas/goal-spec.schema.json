@@ -285,6 +285,11 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "adaptive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt in to adaptive selection on a single verified, sandboxed fork/join graph. See continuous-goals.md for topology and session constraints."
+        },
         "lanes": {
           "type": "integer",
           "minimum": 1,

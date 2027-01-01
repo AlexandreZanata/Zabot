@@ -153,3 +153,22 @@ Useful options:
 
 `report.py` exports only metrics and short reasons, with local paths and the user name replaced by placeholders,
 plus an automatic "what to improve" note per run.
+
+
+## Adaptive versus fixed teams
+
+Use the [adaptive goal graph](../../docs/architecture/continuous-goals.md#adaptive-cooperation)
+with a single author and the 7/2 reader layout to allow all four sizes. Use the corresponding fixed
+1, 3, 5 and 10 agent DAGs as controls. Keep the baseline source, protected evaluator, author model,
+workload, CPU settings, duration and verification policy identical within each block. Rotate the
+control order and alternate the author between blocks. Preserve interrupted windows for diagnostics.
+
+For 25-minute throughput trials, compare independent result bundles with
+`python3 -I bench/goals/compare_adaptive.py adaptive.json controls.json`. Each file has a
+`trials` array. Each trial has a block number, `author`, `team` (integer or `"adaptive"`),
+`started` and `deadline` in milliseconds, `status`, `first_kept_s` (nullable), `failed_turns`,
+`usage` (including `total_tokens` and `unmetered_turns`), and `progress` (accepted changes
+with elapsed `seconds`). Record five positive throughput `scores` and an `input_id` identifying
+the ordered held-out inputs. Set `eligible` only for uninterrupted, independently verified arms.
+The comparator checks pair compatibility. It cannot verify the provenance of an input bundle.
+The 3% threshold is a practical reporting convention. Four blocks are exploratory.

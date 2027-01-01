@@ -1,6 +1,7 @@
 #include "GoalSpec.h"
 
 #include "Sandbox.h"
+#include "AdaptiveSwarm.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -396,7 +397,8 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
 
     // --- graph ---
     const QJsonObject graph = r.object(o, "graph", "goal.json", true);
-    r.unknownKeys(graph, { "lanes", "nodes", "edges" }, QStringLiteral("graph"));
+    r.unknownKeys(graph, { "lanes", "nodes", "edges", "adaptive" }, QStringLiteral("graph"));
+    spec.adaptive = r.boolean(graph, "adaptive", "graph", false);
     spec.lanes = r.integer(graph, "lanes", "graph", 1, 1, 16);
     const QJsonArray nodes = graph.value("nodes").toArray();
     if (nodes.isEmpty())
@@ -654,6 +656,10 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
     if (spec.sandbox.mode == SandboxMode::Bwrap && !sandbox::available())
         r.error(QStringLiteral("sandbox.mode é \"bwrap\", mas o bwrap (bubblewrap) não está instalado."));
 
+    if (errors->isEmpty() && spec.adaptive && !swarm::configure(spec))
+        r.error(QStringLiteral("graph.adaptive exige uma faixa, sandbox ativo, métrica por comando, verificação, "
+                               "1/3/7 analistas → autor → 1/1/2 revisores → continuação do autor, sessões suficientes "
+                               "para a equipe e ao menos dois turnos por sessão. Não permite mudanças no grafo."));
     if (!errors->isEmpty())
         return std::nullopt;
     return spec;

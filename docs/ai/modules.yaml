@@ -2,7 +2,7 @@
 # Use by agents: locate the module before touching it; respect "process" (where the code runs) and "phase".
 # state: exists | partial | planned. Cited lines checked on 2026-12-18.
 version: 1
-updated: "2026-12-31"
+updated: "2027-01-01"
 
 processes:
   zabotd: core without QtGui (F0-F1 as the libzabotcore library inside the zabot executable)
@@ -459,6 +459,7 @@ modules:
       - "src/core/goals/GoalSpec.*: reading and validation of goal.json (graph, roles, profiles, validateGoalGraph)"
       - "src/core/goals/GoalControl.*: shared goal_status/goal_stop control and alerts.jsonl helpers (also used by Chat.cpp)"
       - "src/core/goals/GoalEngine.*: asynchronous lanes (per-lane attempt loop), per-lane graph, measurement, serialized CAS proposals with rebase and re-measurement, monitor (optional graph_patch), alerts, stop"
+      - "src/core/goals/AdaptiveSwarm.*, GoalCooperation.cpp: optional team selection, unanimous review, author session reservation, read-only lookahead and bounded cooperation history"
       - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, step budget (max_tool_calls), failure classification"
       - "src/core/goals/RunStore.*: run.json with committed offsets, journal.jsonl, results.tsv, report.json"
       - "src/core/goals/RunSupport.*: shared deadline, heartbeat, catalog pricing, log bounds, journal recovery and atomic reports"
