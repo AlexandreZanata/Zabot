@@ -1,0 +1,95 @@
+{
+  "seed": "zabot-20270101",
+  "samples": [
+    {
+      "aggregate_perf": 2.6584,
+      "compute_fitness": 3.9604,
+      "render_markdown": 5.4524,
+      "classify_anomalies": 3.5611,
+      "aggregate_pool_usage": 1.6741,
+      "summarize_anomalies": 3.2881,
+      "index": 322.5104
+    },
+    {
+      "aggregate_perf": 2.6577,
+      "compute_fitness": 3.81,
+      "render_markdown": 5.5613,
+      "classify_anomalies": 3.4081,
+      "aggregate_pool_usage": 1.7171,
+      "summarize_anomalies": 3.1926,
+      "index": 318.9148
+    },
+    {
+      "aggregate_perf": 2.7913,
+      "compute_fitness": 3.857,
+      "render_markdown": 5.6022,
+      "classify_anomalies": 3.4231,
+      "aggregate_pool_usage": 1.6797,
+      "summarize_anomalies": 3.4221,
+      "index": 325.379
+    },
+    {
+      "aggregate_perf": 2.7121,
+      "compute_fitness": 3.8466,
+      "render_markdown": 5.5996,
+      "classify_anomalies": 3.1864,
+      "aggregate_pool_usage": 1.6835,
+      "summarize_anomalies": 3.2402,
+      "index": 317.0337
+    },
+    {
+      "aggregate_perf": 2.6897,
+      "compute_fitness": 3.9436,
+      "render_markdown": 5.5084,
+      "classify_anomalies": 3.2351,
+      "aggregate_pool_usage": 1.681,
+      "summarize_anomalies": 3.2313,
+      "index": 317.6194
+    },
+    {
+      "aggregate_perf": 2.682,
+      "compute_fitness": 3.8596,
+      "render_markdown": 5.5545,
+      "classify_anomalies": 3.4154,
+      "aggregate_pool_usage": 1.703,
+      "summarize_anomalies": 3.2201,
+      "index": 320.1551
+    },
+    {
+      "aggregate_perf": 2.7095,
+      "compute_fitness": 4.0746,
+      "render_markdown": 5.5991,
+      "classify_anomalies": 3.3775,
+      "aggregate_pool_usage": 1.7015,
+      "summarize_anomalies": 3.2297,
+      "index": 323.5549
+    },
+    {
+      "aggregate_perf": 2.7412,
+      "compute_fitness": 3.8416,
+      "render_markdown": 5.5761,
+      "classify_anomalies": 3.2538,
+      "aggregate_pool_usage": 1.6636,
+      "summarize_anomalies": 3.1026,
+      "index": 315.495
+    },
+    {
+      "aggregate_perf": 2.692,
+      "compute_fitness": 3.8891,
+      "render_markdown": 5.2706,
+      "classify_anomalies": 3.4257,
+      "aggregate_pool_usage": 1.7461,
+      "summarize_anomalies": 3.1624,
+      "index": 318.4933
+    }
+  ],
+  "medians": {
+    "aggregate_perf": 2.692,
+    "compute_fitness": 3.8596,
+    "render_markdown": 5.5613,
+    "classify_anomalies": 3.4081,
+    "aggregate_pool_usage": 1.6835,
+    "summarize_anomalies": 3.2297,
+    "index": 318.9148
+  }
+}

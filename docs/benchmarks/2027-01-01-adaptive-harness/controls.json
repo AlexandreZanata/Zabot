@@ -1,0 +1,649 @@
+{
+  "trials": [
+    {
+      "team": 1,
+      "block": 1,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.323,
+      "first_kept_s": 124.717,
+      "failed_turns": 1,
+      "started": 1505173,
+      "deadline": 3005173,
+      "usage": {
+        "total_tokens": 11926111,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 124.717
+        },
+        {
+          "seconds": 242.68
+        },
+        {
+          "seconds": 366.488
+        },
+        {
+          "seconds": 871.512
+        },
+        {
+          "seconds": 993.05
+        },
+        {
+          "seconds": 1180.008
+        }
+      ],
+      "scores": [
+        420.4747,
+        414.7272,
+        420.5508,
+        409.5835,
+        425.5519
+      ],
+      "input_id": "6e4133c6d2610f831e4a0d645f87eed192256887201ca12f7225877e67ad2814"
+    },
+    {
+      "team": 3,
+      "block": 1,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.031,
+      "first_kept_s": 340.062,
+      "failed_turns": 1,
+      "started": 0,
+      "deadline": 1500000,
+      "usage": {
+        "total_tokens": 6945984,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 340.062
+        },
+        {
+          "seconds": 533.888
+        },
+        {
+          "seconds": 974.25
+        },
+        {
+          "seconds": 1234.478
+        }
+      ],
+      "scores": [
+        380.4044,
+        392.0114,
+        404.8036,
+        376.5946,
+        370.7385
+      ],
+      "input_id": "6e4133c6d2610f831e4a0d645f87eed192256887201ca12f7225877e67ad2814"
+    },
+    {
+      "team": 5,
+      "block": 1,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.035,
+      "first_kept_s": 998.757,
+      "failed_turns": 3,
+      "started": 3011992,
+      "deadline": 4511992,
+      "usage": {
+        "total_tokens": 3997201,
+        "unmetered_turns": 2
+      },
+      "progress": [
+        {
+          "seconds": 998.757
+        },
+        {
+          "seconds": 1330.192
+        }
+      ],
+      "scores": [
+        341.1688,
+        342.1251,
+        340.1179,
+        340.1773,
+        344.1924
+      ],
+      "input_id": "6e4133c6d2610f831e4a0d645f87eed192256887201ca12f7225877e67ad2814"
+    },
+    {
+      "team": 10,
+      "block": 1,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.328,
+      "first_kept_s": 392.938,
+      "failed_turns": 1,
+      "started": 4516621,
+      "deadline": 6016621,
+      "usage": {
+        "total_tokens": 9531583,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 392.938
+        },
+        {
+          "seconds": 839.042
+        },
+        {
+          "seconds": 1273.305
+        }
+      ],
+      "scores": [
+        391.0822,
+        341.0769,
+        364.8581,
+        356.8524,
+        393.9262
+      ],
+      "input_id": "6e4133c6d2610f831e4a0d645f87eed192256887201ca12f7225877e67ad2814"
+    },
+    {
+      "team": 1,
+      "block": 2,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.082,
+      "first_kept_s": 399.657,
+      "failed_turns": 1,
+      "started": 9171176,
+      "deadline": 10671176,
+      "usage": {
+        "total_tokens": 14566507,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 399.657
+        },
+        {
+          "seconds": 512.836
+        },
+        {
+          "seconds": 599.486
+        },
+        {
+          "seconds": 933.586
+        },
+        {
+          "seconds": 1266.691
+        },
+        {
+          "seconds": 1414.243
+        },
+        {
+          "seconds": 1471.619
+        }
+      ],
+      "scores": [
+        396.0878,
+        399.1861,
+        391.2718,
+        420.0241,
+        392.1641
+      ],
+      "input_id": "669b06d7238379879986a65c6f517dd6379952f6a2bb4450fbf63e9fc9389e2e"
+    },
+    {
+      "team": 3,
+      "block": 2,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.1,
+      "first_kept_s": 357.999,
+      "failed_turns": 1,
+      "started": 10677873,
+      "deadline": 12177873,
+      "usage": {
+        "total_tokens": 10503475,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 357.999
+        },
+        {
+          "seconds": 569.355
+        },
+        {
+          "seconds": 737.517
+        }
+      ],
+      "scores": [
+        294.6158,
+        289.4688,
+        280.7589,
+        283.986,
+        289.9437
+      ],
+      "input_id": "669b06d7238379879986a65c6f517dd6379952f6a2bb4450fbf63e9fc9389e2e"
+    },
+    {
+      "team": 5,
+      "block": 2,
+      "author": "muse",
+      "eligible": false,
+      "status": "stopped",
+      "resumptions": 3,
+      "elapsed_s": 1096.045,
+      "first_kept_s": null,
+      "failed_turns": 7,
+      "started": 7588399,
+      "deadline": 9088399,
+      "usage": {
+        "total_tokens": 600496,
+        "unmetered_turns": 0
+      },
+      "progress": []
+    },
+    {
+      "team": 5,
+      "block": 2,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.024,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 25798183,
+      "deadline": 27298183,
+      "usage": {
+        "total_tokens": 571861,
+        "unmetered_turns": 4
+      },
+      "progress": [],
+      "scores": [
+        100.9258,
+        100.3706,
+        99.7801,
+        99.8402,
+        99.6001
+      ],
+      "input_id": "669b06d7238379879986a65c6f517dd6379952f6a2bb4450fbf63e9fc9389e2e"
+    },
+    {
+      "team": 10,
+      "block": 2,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.129,
+      "first_kept_s": 1081.271,
+      "failed_turns": 4,
+      "started": 24292714,
+      "deadline": 25792714,
+      "usage": {
+        "total_tokens": 6413286,
+        "unmetered_turns": 2
+      },
+      "progress": [
+        {
+          "seconds": 1081.271
+        },
+        {
+          "seconds": 1364.691
+        }
+      ],
+      "scores": [
+        328.5935,
+        318.6087,
+        327.2274,
+        333.1837,
+        321.0505
+      ],
+      "input_id": "669b06d7238379879986a65c6f517dd6379952f6a2bb4450fbf63e9fc9389e2e"
+    },
+    {
+      "team": 10,
+      "block": 2,
+      "author": "muse",
+      "eligible": false,
+      "status": "stopped",
+      "resumptions": 0,
+      "elapsed_s": 1459.054,
+      "first_kept_s": 495.198,
+      "failed_turns": 1,
+      "started": 6028692,
+      "deadline": 7528692,
+      "usage": {
+        "total_tokens": 12254647,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 495.198
+        },
+        {
+          "seconds": 769.427
+        },
+        {
+          "seconds": 1069.472
+        }
+      ]
+    },
+    {
+      "team": 1,
+      "block": 3,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.304,
+      "first_kept_s": 313.052,
+      "failed_turns": 1,
+      "started": 16749533,
+      "deadline": 18249533,
+      "usage": {
+        "total_tokens": 8499596,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 313.052
+        },
+        {
+          "seconds": 768.536
+        },
+        {
+          "seconds": 916.965
+        }
+      ],
+      "scores": [
+        460.4395,
+        458.3631,
+        471.2267,
+        410.1964,
+        433.9656
+      ],
+      "input_id": "20df7c74aeaaebb72cf3f5e7494680f17f3a14eeed3ecc5392d86355aa6e818c"
+    },
+    {
+      "team": 3,
+      "block": 3,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.095,
+      "first_kept_s": 320.505,
+      "failed_turns": 0,
+      "started": 13705076,
+      "deadline": 15205076,
+      "usage": {
+        "total_tokens": 8400997,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 320.505
+        },
+        {
+          "seconds": 566.241
+        },
+        {
+          "seconds": 1078.135
+        }
+      ],
+      "scores": [
+        325.404,
+        316.6552,
+        321.7847,
+        337.3212,
+        319.1419
+      ],
+      "input_id": "20df7c74aeaaebb72cf3f5e7494680f17f3a14eeed3ecc5392d86355aa6e818c"
+    },
+    {
+      "team": 5,
+      "block": 3,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.046,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 12187291,
+      "deadline": 13687291,
+      "usage": {
+        "total_tokens": 2045512,
+        "unmetered_turns": 4
+      },
+      "progress": [],
+      "scores": [
+        100.1396,
+        101.626,
+        101.9936,
+        104.9086,
+        98.3106
+      ],
+      "input_id": "20df7c74aeaaebb72cf3f5e7494680f17f3a14eeed3ecc5392d86355aa6e818c"
+    },
+    {
+      "team": 10,
+      "block": 3,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1512.882,
+      "first_kept_s": 822.172,
+      "failed_turns": 3,
+      "started": 15213811,
+      "deadline": 16713811,
+      "usage": {
+        "total_tokens": 8369087,
+        "unmetered_turns": 3
+      },
+      "progress": [
+        {
+          "seconds": 822.172
+        },
+        {
+          "seconds": 1294.53
+        }
+      ],
+      "scores": [
+        358.8485,
+        343.7439,
+        345.4546,
+        344.132,
+        339.7326
+      ],
+      "input_id": "20df7c74aeaaebb72cf3f5e7494680f17f3a14eeed3ecc5392d86355aa6e818c"
+    },
+    {
+      "team": 1,
+      "block": 4,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.168,
+      "first_kept_s": 302.028,
+      "failed_turns": 1,
+      "started": 18268129,
+      "deadline": 19768129,
+      "usage": {
+        "total_tokens": 18434725,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 302.028
+        },
+        {
+          "seconds": 470.909
+        },
+        {
+          "seconds": 577.527
+        },
+        {
+          "seconds": 755.028
+        },
+        {
+          "seconds": 865.763
+        },
+        {
+          "seconds": 1377.342
+        }
+      ],
+      "scores": [
+        424.3255,
+        427.8159,
+        411.6646,
+        428.6421,
+        424.2327
+      ],
+      "input_id": "d0cabd8793b85cf704d9f8f4ba6e2e4f09de1cd837e3be51d5762b5c934c07e5"
+    },
+    {
+      "team": 3,
+      "block": 4,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1501.755,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 27303028,
+      "deadline": 28803028,
+      "usage": {
+        "total_tokens": 199038,
+        "unmetered_turns": 4
+      },
+      "progress": [],
+      "scores": [
+        100.2365,
+        99.9786,
+        99.9338,
+        99.7274,
+        100.2338
+      ],
+      "input_id": "d0cabd8793b85cf704d9f8f4ba6e2e4f09de1cd837e3be51d5762b5c934c07e5"
+    },
+    {
+      "team": 3,
+      "block": 4,
+      "author": "muse",
+      "eligible": false,
+      "status": "limit_reached",
+      "resumptions": 1,
+      "elapsed_s": 1500.013,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 21279786,
+      "deadline": 22779786,
+      "usage": {
+        "total_tokens": 415117,
+        "unmetered_turns": 4
+      },
+      "progress": []
+    },
+    {
+      "team": 5,
+      "block": 4,
+      "author": "muse",
+      "eligible": false,
+      "status": "limit_reached",
+      "resumptions": 1,
+      "elapsed_s": 1500.024,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 22788548,
+      "deadline": 24288548,
+      "usage": {
+        "total_tokens": 1967177,
+        "unmetered_turns": 3
+      },
+      "progress": []
+    },
+    {
+      "team": 5,
+      "block": 4,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.019,
+      "first_kept_s": null,
+      "failed_turns": 4,
+      "started": 28809786,
+      "deadline": 30309786,
+      "usage": {
+        "total_tokens": 638074,
+        "unmetered_turns": 4
+      },
+      "progress": [],
+      "scores": [
+        100.4511,
+        100.6599,
+        100.1207,
+        100.5836,
+        101.0371
+      ],
+      "input_id": "d0cabd8793b85cf704d9f8f4ba6e2e4f09de1cd837e3be51d5762b5c934c07e5"
+    },
+    {
+      "team": 10,
+      "block": 4,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.035,
+      "first_kept_s": 380.684,
+      "failed_turns": 2,
+      "started": 19775370,
+      "deadline": 21275370,
+      "usage": {
+        "total_tokens": 13395231,
+        "unmetered_turns": 2
+      },
+      "progress": [
+        {
+          "seconds": 380.684
+        },
+        {
+          "seconds": 682.994
+        },
+        {
+          "seconds": 968.592
+        },
+        {
+          "seconds": 1384.579
+        }
+      ],
+      "scores": [
+        346.4046,
+        338.8923,
+        333.3769,
+        348.6156,
+        343.0181
+      ],
+      "input_id": "d0cabd8793b85cf704d9f8f4ba6e2e4f09de1cd837e3be51d5762b5c934c07e5"
+    }
+  ]
+}

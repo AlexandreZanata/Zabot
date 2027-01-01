@@ -1,0 +1,451 @@
+{
+  "status": "stopped",
+  "cutoff": "owner_shortened",
+  "elapsed_ms": 43089460,
+  "resumes": 7,
+  "attempts": 109,
+  "outcomes": {
+    "kept": 47,
+    "discarded": 43,
+    "failed": 19
+  },
+  "models": {
+    "ds": "opencode-go/deepseek-v4.1-flash",
+    "muse": "opencode-go/muse-ember-1.1"
+  },
+  "turns": {
+    "ds": {
+      "ok": 49,
+      "cancelled": 5,
+      "timeout": 10
+    },
+    "muse": {
+      "ok": 60,
+      "cancelled": 2
+    }
+  },
+  "usage": {
+    "total_tokens": 368942845,
+    "unmetered_turns": 0,
+    "turns": 126,
+    "cached_read_tokens": 357166352,
+    "input_tokens": 6806728,
+    "output_tokens": 1463303,
+    "thought_tokens": 3506462,
+    "cached_write_tokens": 0,
+    "agent_ms": 37455042
+  },
+  "baseline": 100.1415,
+  "best_iteration": 106,
+  "verified": true,
+  "accepted": [
+    {
+      "iteration": 1,
+      "authors": [
+        "ds"
+      ],
+      "reference": 99.9062,
+      "index": 224.2197
+    },
+    {
+      "iteration": 2,
+      "authors": [
+        "muse"
+      ],
+      "reference": 241.7673,
+      "index": 354.8578
+    },
+    {
+      "iteration": 4,
+      "authors": [
+        "muse"
+      ],
+      "reference": 352.3438,
+      "index": 398.6993
+    },
+    {
+      "iteration": 5,
+      "authors": [
+        "ds"
+      ],
+      "reference": 329.8182,
+      "index": 421.6479
+    },
+    {
+      "iteration": 6,
+      "authors": [
+        "muse"
+      ],
+      "reference": 395.4675,
+      "index": 437.0164
+    },
+    {
+      "iteration": 8,
+      "authors": [
+        "muse"
+      ],
+      "reference": 409.8239,
+      "index": 425.6912
+    },
+    {
+      "iteration": 9,
+      "authors": [
+        "ds"
+      ],
+      "reference": 458.1045,
+      "index": 490.2237
+    },
+    {
+      "iteration": 10,
+      "authors": [
+        "muse"
+      ],
+      "reference": 482.523,
+      "index": 493.0861
+    },
+    {
+      "iteration": 12,
+      "authors": [
+        "muse"
+      ],
+      "reference": 509.3147,
+      "index": 510.9659
+    },
+    {
+      "iteration": 13,
+      "authors": [
+        "ds"
+      ],
+      "reference": 509.9607,
+      "index": 530.0838
+    },
+    {
+      "iteration": 14,
+      "authors": [
+        "muse"
+      ],
+      "reference": 528.2384,
+      "index": 535.3461
+    },
+    {
+      "iteration": 15,
+      "authors": [
+        "ds"
+      ],
+      "reference": 498.7165,
+      "index": 539.8196
+    },
+    {
+      "iteration": 17,
+      "authors": [
+        "ds"
+      ],
+      "reference": 540.052,
+      "index": 553.8465
+    },
+    {
+      "iteration": 20,
+      "authors": [
+        "muse"
+      ],
+      "reference": 543.3061,
+      "index": 554.7438
+    },
+    {
+      "iteration": 21,
+      "authors": [
+        "ds"
+      ],
+      "reference": 537.9585,
+      "index": 476.2915
+    },
+    {
+      "iteration": 24,
+      "authors": [
+        "muse"
+      ],
+      "reference": 565.0484,
+      "index": 580.5326
+    },
+    {
+      "iteration": 25,
+      "authors": [
+        "ds"
+      ],
+      "reference": 584.6837,
+      "index": 574.8011
+    },
+    {
+      "iteration": 35,
+      "authors": [
+        "ds"
+      ],
+      "reference": 451.2986,
+      "index": 563.3901
+    },
+    {
+      "iteration": 37,
+      "authors": [
+        "ds"
+      ],
+      "reference": 476.7256,
+      "index": 482.7785
+    },
+    {
+      "iteration": 38,
+      "authors": [
+        "muse"
+      ],
+      "reference": 553.3118,
+      "index": 517.1371
+    },
+    {
+      "iteration": 47,
+      "authors": [
+        "ds"
+      ],
+      "reference": 525.6804,
+      "index": 504.445
+    },
+    {
+      "iteration": 50,
+      "authors": [
+        "muse"
+      ],
+      "reference": 508.8434,
+      "index": 524.9188
+    },
+    {
+      "iteration": 51,
+      "authors": [
+        "ds"
+      ],
+      "reference": 526.6253,
+      "index": 536.8934
+    },
+    {
+      "iteration": 52,
+      "authors": [
+        "muse"
+      ],
+      "reference": 615.2624,
+      "index": 605.3089
+    },
+    {
+      "iteration": 53,
+      "authors": [
+        "ds"
+      ],
+      "reference": 546.3459,
+      "index": 533.9275
+    },
+    {
+      "iteration": 54,
+      "authors": [
+        "muse"
+      ],
+      "reference": 642.8329,
+      "index": 632.0758
+    },
+    {
+      "iteration": 57,
+      "authors": [
+        "ds"
+      ],
+      "reference": 505.6846,
+      "index": 606.0157
+    },
+    {
+      "iteration": 60,
+      "authors": [
+        "muse"
+      ],
+      "reference": 662.5211,
+      "index": 667.8694
+    },
+    {
+      "iteration": 63,
+      "authors": [
+        "ds"
+      ],
+      "reference": 669.3134,
+      "index": 676.3496
+    },
+    {
+      "iteration": 65,
+      "authors": [
+        "ds"
+      ],
+      "reference": 673.8457,
+      "index": 692.0822
+    },
+    {
+      "iteration": 68,
+      "authors": [
+        "muse"
+      ],
+      "reference": 683.8923,
+      "index": 701.5777
+    },
+    {
+      "iteration": 70,
+      "authors": [
+        "muse"
+      ],
+      "reference": 683.871,
+      "index": 664.8357
+    },
+    {
+      "iteration": 71,
+      "authors": [
+        "ds"
+      ],
+      "reference": 697.1577,
+      "index": 721.966
+    },
+    {
+      "iteration": 72,
+      "authors": [
+        "muse"
+      ],
+      "reference": 708.7791,
+      "index": 718.8571
+    },
+    {
+      "iteration": 73,
+      "authors": [
+        "ds"
+      ],
+      "reference": 733.4932,
+      "index": 731.9619
+    },
+    {
+      "iteration": 74,
+      "authors": [
+        "muse"
+      ],
+      "reference": 728.2446,
+      "index": 726.2609
+    },
+    {
+      "iteration": 76,
+      "authors": [
+        "muse"
+      ],
+      "reference": 712.3019,
+      "index": 727.8436
+    },
+    {
+      "iteration": 77,
+      "authors": [
+        "muse"
+      ],
+      "reference": 727.3554,
+      "index": 743.2071
+    },
+    {
+      "iteration": 83,
+      "authors": [
+        "ds"
+      ],
+      "reference": 725.5184,
+      "index": 743.8509
+    },
+    {
+      "iteration": 87,
+      "authors": [
+        "ds"
+      ],
+      "reference": 726.2688,
+      "index": 758.385
+    },
+    {
+      "iteration": 88,
+      "authors": [
+        "muse"
+      ],
+      "reference": 727.4321,
+      "index": 745.0815
+    },
+    {
+      "iteration": 91,
+      "authors": [
+        "muse"
+      ],
+      "reference": 755.5999,
+      "index": 761.2424
+    },
+    {
+      "iteration": 93,
+      "authors": [
+        "muse"
+      ],
+      "reference": 730.4888,
+      "index": 745.2158
+    },
+    {
+      "iteration": 94,
+      "authors": [
+        "muse"
+      ],
+      "reference": 736.7193,
+      "index": 771.4394
+    },
+    {
+      "iteration": 96,
+      "authors": [
+        "muse"
+      ],
+      "reference": 764.1895,
+      "index": 767.743
+    },
+    {
+      "iteration": 97,
+      "authors": [
+        "muse"
+      ],
+      "reference": 745.3911,
+      "index": 754.0967
+    },
+    {
+      "iteration": 106,
+      "authors": [
+        "muse"
+      ],
+      "reference": 746.8633,
+      "index": 769.4585
+    }
+  ],
+  "audit": {
+    "peak": {
+      "iteration": 94,
+      "scores": [
+        754.5987,
+        761.5723,
+        775.16,
+        726.9366,
+        751.1847,
+        752.2736,
+        739.2287,
+        759.6882,
+        721.3911
+      ],
+      "median": 752.2736
+    },
+    "latest": {
+      "iteration": 106,
+      "scores": [
+        763.7926,
+        747.0256,
+        803.0449,
+        726.131,
+        761.6974,
+        757.199,
+        743.015,
+        742.8785,
+        725.8191
+      ],
+      "median": 747.0256
+    }
+  }
+}

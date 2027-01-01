@@ -2,7 +2,7 @@
 id: benchmarks
 title: Continuous-goal benchmarks with real agents
 status: current
-updated: 2026-12-19
+updated: 2027-01-01
 related: [ADR-0010, ADR-0004, ADR-0005, arch-continuous-goals]
 ---
 
@@ -22,6 +22,7 @@ The harness lives in [`bench/goals/`](../../bench/goals/README.md); this folder 
 | 2026-12-19 | [Round 5: `min_delta` 0.02 and target 9.0 checked, goal confirmation resized, salvaged work credited](2026-12-19-round-5/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 4 |
 | 2026-12-19 | [Round 6: repair turns on, where verification failures come from, empty salvage fixed](2026-12-19-round-6/REPORT.md) | OpenCode 2.5.1 (`opencode acp`) | 4 |
 | 2026-12-31 | [RSI Research Round 4: 20 live paired runs, proof/counterproof and efficiency A/B](2026-12-31-rsi-research-round4-20-runs-report.md) | OpenCode 2.5.1 (pool) | 20 |
+| 2027-01-01 | [Adaptive teams, single-author controls and harness reliability](2027-01-01-adaptive-harness/REPORT.md) | OpenCode Go (Muse Ember 1.1 and DeepSeek V4.1 Flash) | 20 matched windows |
 
 ## Method
 

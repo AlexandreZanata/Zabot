@@ -1,0 +1,223 @@
+{
+  "trials": [
+    {
+      "team": "adaptive",
+      "block": 1,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.173,
+      "first_kept_s": 394.2,
+      "failed_turns": 2,
+      "started": 1506692,
+      "deadline": 3006692,
+      "usage": {
+        "total_tokens": 9532754,
+        "unmetered_turns": 1
+      },
+      "progress": [
+        {
+          "seconds": 394.2
+        },
+        {
+          "seconds": 536.6
+        },
+        {
+          "seconds": 908.898
+        },
+        {
+          "seconds": 1093.609
+        },
+        {
+          "seconds": 1289.452
+        }
+      ],
+      "scores": [
+        433.9888,
+        437.4902,
+        424.1896,
+        442.3428,
+        421.3164
+      ],
+      "input_id": "6e4133c6d2610f831e4a0d645f87eed192256887201ca12f7225877e67ad2814",
+      "sizes": [
+        3,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "skipped_integrations": 0,
+      "used_analysis": 1,
+      "used_review": 0
+    },
+    {
+      "team": "adaptive",
+      "block": 2,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.123,
+      "first_kept_s": 498.969,
+      "failed_turns": 1,
+      "started": 9172606,
+      "deadline": 10672606,
+      "usage": {
+        "total_tokens": 8550477,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 498.969
+        },
+        {
+          "seconds": 791.704
+        },
+        {
+          "seconds": 882.884
+        },
+        {
+          "seconds": 1132.374
+        },
+        {
+          "seconds": 1221.289
+        },
+        {
+          "seconds": 1334.828
+        }
+      ],
+      "scores": [
+        340.2632,
+        330.3121,
+        360.0915,
+        348.0844,
+        343.9361
+      ],
+      "input_id": "669b06d7238379879986a65c6f517dd6379952f6a2bb4450fbf63e9fc9389e2e",
+      "sizes": [
+        3,
+        3,
+        1,
+        1,
+        3,
+        1,
+        1
+      ],
+      "skipped_integrations": 2,
+      "used_analysis": 3,
+      "used_review": 1
+    },
+    {
+      "team": "adaptive",
+      "block": 3,
+      "author": "ds",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.124,
+      "first_kept_s": 420.108,
+      "failed_turns": 1,
+      "started": 16753255,
+      "deadline": 18253255,
+      "usage": {
+        "total_tokens": 6613358,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 420.108
+        },
+        {
+          "seconds": 500.217
+        },
+        {
+          "seconds": 703.73
+        },
+        {
+          "seconds": 852.427
+        },
+        {
+          "seconds": 1011.106
+        }
+      ],
+      "scores": [
+        394.1761,
+        379.8581,
+        390.6424,
+        411.2118,
+        375.7217
+      ],
+      "input_id": "20df7c74aeaaebb72cf3f5e7494680f17f3a14eeed3ecc5392d86355aa6e818c",
+      "sizes": [
+        3,
+        1,
+        1,
+        1,
+        1
+      ],
+      "skipped_integrations": 0,
+      "used_analysis": 1,
+      "used_review": 0
+    },
+    {
+      "team": "adaptive",
+      "block": 4,
+      "author": "muse",
+      "eligible": true,
+      "status": "limit_reached",
+      "resumptions": 0,
+      "elapsed_s": 1500.152,
+      "first_kept_s": 642.845,
+      "failed_turns": 1,
+      "started": 18269376,
+      "deadline": 19769376,
+      "usage": {
+        "total_tokens": 12330819,
+        "unmetered_turns": 0
+      },
+      "progress": [
+        {
+          "seconds": 642.845
+        },
+        {
+          "seconds": 867.756
+        },
+        {
+          "seconds": 964.539
+        },
+        {
+          "seconds": 1042.512
+        },
+        {
+          "seconds": 1143.112
+        },
+        {
+          "seconds": 1213.377
+        }
+      ],
+      "scores": [
+        392.7046,
+        393.4442,
+        400.6387,
+        393.8532,
+        394.2454
+      ],
+      "input_id": "d0cabd8793b85cf704d9f8f4ba6e2e4f09de1cd837e3be51d5762b5c934c07e5",
+      "sizes": [
+        3,
+        3,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "skipped_integrations": 1,
+      "used_analysis": 2,
+      "used_review": 1
+    }
+  ]
+}
