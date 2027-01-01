@@ -23,6 +23,7 @@ QString researchRunsRoot();
 
 struct ResearchConfig {
     orchestrator::OrchestratorConfig base;
+    QJsonObject snapshot;
     QString domain = QStringLiteral("general"); // math | ai | crypto | algorithms | general
     QStringList paperIds;                       // empty = select by domain
     QString customPapersPath;
@@ -55,6 +56,8 @@ struct ResearchState {
     std::optional<double> bestProvenMetric;
     QString bestProvenRev;
     QStringList activePaperIds;
+    qint64 deadlineMs = 0;
+    QJsonObject usage;
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 
@@ -73,6 +76,7 @@ public:
 
     struct Options {
         QString runId;
+        bool resume = false;
         QString zabotctlPath;
         QString runsFolder; // default: researchRunsRoot()
     };
@@ -97,7 +101,9 @@ signals:
 private:
     void say(const QString &line);
     void appendEvent(const QString &type, const QJsonObject &payload);
-    void saveAll();
+    bool saveAll();
+    bool restore(QString *error);
+    bool publishHead(const QString &expected);
     void checkControlFiles();
     bool targetMet(double value) const;
 
@@ -122,6 +128,8 @@ private:
     std::unique_ptr<QLockFile> m_lock;
     QFileSystemWatcher m_watcher;
     QTimer m_deadlineTimer;
+    QTimer m_heartbeat;
+    bool m_storageFailed = false;
     pool::AgentPool m_sharedPool;
     QHash<int, workspace::Slot> m_sharedIdleSlots;
     QPointer<orchestrator::OrchestratorEngine> m_activeEngine;
@@ -129,6 +137,11 @@ private:
     bool m_finished = false;
     bool m_stopRequested = false;
     bool m_epochInFlight = false;
+    bool m_resumeEpoch = false;
+    QString m_publishedRev;
+    QString m_stopStatus;
+    QString m_stopReason;
+    QJsonObject m_epochUsage;
     qint64 m_epochStartedMs = 0;
     qint64 m_nextSeq = 1;
 };

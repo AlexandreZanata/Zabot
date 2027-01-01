@@ -1,6 +1,7 @@
 #include "GoalControl.h"
 
 #include "RunStore.h"
+#include "RunSupport.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -31,7 +32,7 @@ qint64 activePid(const QString &runDir)
 QJsonObject singleRunJson(const QString &dir, const RunState &s)
 {
     const qint64 pid = activePid(dir);
-    QJsonObject o = s.toJson();
+    QJsonObject o = runs::liveStatus(dir, s.toJson());
     o.insert("active_pid", double(pid));
     o.insert("active", pid != 0);
     o.insert("alerts", recentGoalAlerts(s.runId, 10));
@@ -84,6 +85,8 @@ QJsonArray recentGoalAlerts(const QString &runId, int limit)
         if (!runId.isEmpty() && o.value("run_id").toString() != runId)
             continue;
         matched.append(o);
+        if (limit > 0 && matched.size() > limit)
+            matched.removeFirst();
     }
     const int start = (limit > 0 && matched.size() > limit) ? int(matched.size() - limit) : 0;
     for (int i = start; i < matched.size(); ++i)
@@ -102,7 +105,7 @@ QJsonObject goalStatusJson(const QString &runId)
     QStringList lines;
     if (!runId.isEmpty()) {
         const QString dir = root + QLatin1Char('/') + runId;
-        const auto s = RunStore::loadState(dir);
+        const auto s = zabot::runs::validId(runId) && !QFileInfo(dir).isSymLink() ? RunStore::loadState(dir) : std::nullopt;
         if (!s) {
             return QJsonObject{ { "ok", false },
                                 { "summary", QStringLiteral("Run %1 não encontrado.").arg(runId) },
@@ -143,7 +146,7 @@ QJsonObject goalStatusJson(const QString &runId)
 QJsonObject requestGoalStop(const QString &runId, const QString &reason)
 {
     const QString id = runId.trimmed();
-    if (id.isEmpty()) {
+    if (!runs::validId(id)) {
         return QJsonObject{ { "ok", false }, { "requested", false },
                             { "message", QStringLiteral("Informe run_id.") } };
     }
@@ -153,7 +156,7 @@ QJsonObject requestGoalStop(const QString &runId, const QString &reason)
                             { "message", QStringLiteral("Diretório de dados inválido.") } };
     }
     const QString dir = root + QLatin1Char('/') + id;
-    auto state = RunStore::loadState(dir);
+    auto state = QFileInfo(dir).isSymLink() ? std::nullopt : RunStore::loadState(dir);
     if (!state) {
         return QJsonObject{ { "ok", false }, { "run_id", id }, { "requested", false },
                             { "message", QStringLiteral("Run %1 não encontrado.").arg(id) } };
@@ -161,10 +164,16 @@ QJsonObject requestGoalStop(const QString &runId, const QString &reason)
     const QString why = reason.trimmed().isEmpty() ? QStringLiteral("pedido de parada") : reason.trimmed();
     const qint64 pid = activePid(dir);
     if (pid == 0) {
+        QLockFile lock(dir + "/run.lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0) || !(state = RunStore::loadState(dir)))
+            return {{"ok", false}, {"message", QStringLiteral("Run indisponível.")}};
         if (state->status == QLatin1String("running")) {
             state->status = QStringLiteral("stopped");
             state->stopReason = why;
-            RunStore(dir).saveState(*state);
+            RunStore store(dir);
+            if (!store.recover() || !store.saveState(*state))
+                return {{"ok", false}, {"message", QStringLiteral("Não foi possível gravar o checkpoint.")}};
         }
         return QJsonObject{
             { "ok", true }, { "run_id", id }, { "requested", false }, { "status", state->status },

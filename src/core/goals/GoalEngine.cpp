@@ -1,4 +1,5 @@
 #include "GoalEngine.h"
+#include "RunSupport.h"
 
 #include "Git.h"
 #include "GoalControl.h"
@@ -108,10 +109,6 @@ GoalEngine::GoalEngine(GoalSpec spec, Options opts, QObject *parent)
     : QObject(parent), m_spec(std::move(spec)), m_opts(std::move(opts))
 {
     connect(&m_monitorTimer, &QTimer::timeout, this, [this]() { triggerMonitor(QStringLiteral("tempo")); });
-    m_deadlineTimer.setSingleShot(true);
-    connect(&m_deadlineTimer, &QTimer::timeout, this, [this]() {
-        requestStop(QStringLiteral("limite de horas da spec atingido"), QStringLiteral("limit_reached"));
-    });
     m_forceStopTimer.setSingleShot(true);
     connect(&m_forceStopTimer, &QTimer::timeout, this, [this]() {
         if (!m_finished)
@@ -170,29 +167,11 @@ bool GoalEngine::start(QString *error)
         dataRoot(error);
         return false;
     }
-    m_startedMs = now();
-    if (m_opts.resume) {
-        m_runDir = root + QLatin1Char('/') + m_opts.runId;
-        auto st = RunStore::loadState(m_runDir);
-        if (!st) {
-            *error = QStringLiteral("Run %1 não encontrado em %2.").arg(m_opts.runId, root);
-            return false;
-        }
-        m_state = *st;
-        if (m_state.status == QLatin1String("goal_met")) {
-            *error = QStringLiteral("O run %1 já atingiu a meta; inicie um run novo.").arg(m_state.runId);
-            return false;
-        }
-    } else {
-        m_state.runId = m_opts.runId.isEmpty() ? newRunId(m_spec.name) : m_opts.runId;
-        m_runDir = root + QLatin1Char('/') + m_state.runId;
-        if (QFileInfo::exists(m_runDir + QStringLiteral("/run.json"))) {
-            *error = QStringLiteral("Já existe um run com o id %1; use resume.").arg(m_state.runId);
-            return false;
-        }
-        m_state.name = m_spec.name;
-        m_state.createdAtMs = now();
-        m_state.bestRef = QStringLiteral("refs/heads/zabot/goal/%1/best").arg(m_state.runId);
+    const QString id = m_opts.runId.isEmpty() ? newRunId(m_spec.name) : m_opts.runId;
+    m_runDir = root + '/' + id;
+    if (!runs::validId(id) || QFileInfo(m_runDir).isSymLink()) {
+        *error = QStringLiteral("Identificador de run inválido.");
+        return false;
     }
     QDir().mkpath(m_runDir + QStringLiteral("/control"));
     QDir().mkpath(m_runDir + QStringLiteral("/logs"));
@@ -203,26 +182,59 @@ bool GoalEngine::start(QString *error)
         qint64 pid = 0;
         QString host, app;
         m_lock->getLockInfo(&pid, &host, &app);
-        *error = QStringLiteral("O run %1 já está ativo (pid %2).").arg(m_state.runId).arg(pid);
+        *error = QStringLiteral("O run %1 já está ativo (pid %2).").arg(id).arg(pid);
         return false;
     }
 
+    if (m_opts.resume) {
+        auto st = RunStore::loadState(m_runDir);
+        if (!st) {
+            *error = QStringLiteral("Run %1 não encontrado em %2.").arg(m_opts.runId, root);
+            return false;
+        }
+        m_state = *st;
+        m_attemptsOnResume = m_state.attempts;
+        if (m_state.status == QLatin1String("goal_met")) {
+            *error = QStringLiteral("O run %1 já atingiu a meta; inicie um run novo.").arg(m_state.runId);
+            return false;
+        }
+    } else {
+        m_state.runId = id;
+        if (QFileInfo::exists(m_runDir + QStringLiteral("/run.json"))) {
+            *error = QStringLiteral("Já existe um run com o id %1; use resume.").arg(m_state.runId);
+            return false;
+        }
+        m_state.name = m_spec.name;
+        m_state.createdAtMs = now();
+        m_state.bestRef = QStringLiteral("refs/heads/zabot/goal/%1/best").arg(m_state.runId);
+    }
     // A stale stop request does not apply to this execution.
     QFile::remove(m_runDir + QStringLiteral("/control/stop"));
     m_watcher.addPath(m_runDir + QStringLiteral("/control"));
 
     m_store = std::make_unique<RunStore>(m_runDir);
+    if (m_state.runId != id || m_state.bestRef != "refs/heads/zabot/goal/" + id + "/best"
+        || (m_opts.resume && !m_store->recover())) {
+        *error = QStringLiteral("Checkpoint inválido ou diário incompleto.");
+        return false;
+    }
+    m_state.deadlineMs = runs::deadline(m_state.createdAtMs, m_spec.maxHours);
     const bool specChanged = m_opts.resume && m_state.specHash != QString::fromLatin1(m_spec.specHash);
     m_state.specPath = m_spec.specPath;
     m_state.specHash = QString::fromLatin1(m_spec.specHash);
     m_state.status = QStringLiteral("running");
     m_state.stopReason.clear();
-    {
-        QSaveFile copy(m_runDir + QStringLiteral("/spec.json"));
-        if (copy.open(QIODevice::WriteOnly)) {
-            copy.write(QJsonDocument(m_spec.raw).toJson(QJsonDocument::Indented));
-            copy.commit();
-        }
+    auto snapshot = m_spec.raw;
+    auto agents = snapshot.value("agents").toObject();
+    for (const auto &key : agents.keys()) {
+        auto agent = agents.value(key).toObject();
+        agent.remove("env");
+        agents.insert(key, agent);
+    }
+    snapshot.insert("agents", agents);
+    if (!runs::writeJson(m_runDir + "/spec.json", snapshot)) {
+        *error = QStringLiteral("Não foi possível salvar a especificação.");
+        return false;
     }
 
     if (m_opts.resume) {
@@ -254,9 +266,12 @@ bool GoalEngine::start(QString *error)
 
     if (m_spec.monitorEveryMinutes > 0 && !m_spec.monitorRole.isEmpty())
         m_monitorTimer.start(m_spec.monitorEveryMinutes * 60 * 1000);
-    if (m_spec.maxHours > 0)
-        m_deadlineTimer.start(qint64(m_spec.maxHours * 3600.0 * 1000.0));
-
+    runs::heartbeat(m_heartbeat, m_runDir);
+    runs::armDeadline(m_deadlineTimer, m_state.deadlineMs, [this]() {
+        requestStop(QStringLiteral("limite de horas da spec atingido"), QStringLiteral("limit_reached"));
+    });
+    if (m_finished || m_storageFailed)
+        return true;
     QTimer::singleShot(0, this, &GoalEngine::prepare);
     return true;
 }
@@ -319,6 +334,7 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
     m_finished = true;
     m_monitorTimer.stop();
     m_deadlineTimer.stop();
+    m_heartbeat.stop();
     m_forceStopTimer.stop();
     for (QTimer *t : std::as_const(m_laneTimers))
         t->stop();
@@ -334,6 +350,9 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
             continue;
         l.active = false;
         QJsonObject p;
+        p.insert("usage", m_state.lanes[l.index].usage);
+        p.insert("wall_ms", now() - m_state.lanes[l.index].startedMs);
+        m_state.lanes[l.index].startedMs = 0;
         p.insert("iteration", l.iteration);
         p.insert("lane", l.index + 1);
         p.insert("kept", false);
@@ -344,7 +363,6 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
     }
     m_state.status = status;
     m_state.stopReason = reason;
-    persist();
     QJsonObject p;
     p.insert("status", status);
     p.insert("reason", reason);
@@ -353,6 +371,7 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
     if (m_state.bestMetric)
         p.insert("best_metric", *m_state.bestMetric);
     event(QStringLiteral("goals.run_finished"), p);
+    persist();
     say(QStringLiteral("Run encerrado: %1 — %2. Melhor: %3 em %4 (branch %5).")
             .arg(status, reason, fmtMetric(m_state.bestMetric), m_state.bestCommit.left(12),
                  QString(m_state.bestRef).remove(QStringLiteral("refs/heads/"))));
@@ -365,7 +384,7 @@ void GoalEngine::finishRun(const QString &status, const QString &reason)
         code = ExitLimit;
     else if (status == QLatin1String("setup_failed"))
         code = ExitSetupFailed;
-    QTimer::singleShot(0, this, [this, code]() { emit finished(code); });
+    QTimer::singleShot(0, this, [this, code]() { emit finished(m_storageFailed ? int(ExitSetupFailed) : code); });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -419,36 +438,78 @@ void GoalEngine::prepare()
             });
         };
 
-        if (m_opts.resume) {
-            git::run(this, top, { QStringLiteral("rev-parse"), QStringLiteral("--verify"), m_state.bestRef },
-                     [this, afterBest, fail](const ProcessResult &rr) {
-                if (rr.ok())
-                    m_state.bestCommit = QString::fromUtf8(rr.output).trimmed();
-                if (m_state.bestCommit.isEmpty()) {
-                    fail(QStringLiteral("branch %1 não encontrado.").arg(m_state.bestRef));
+        auto createBest = [this, top, afterBest, fail]() {
+            m_state.pendingRef = {{"initial", true}};
+            persist();
+            if (m_storageFailed)
+                return;
+            git::run(this, top, {"update-ref", m_state.bestRef, m_state.bestCommit, QString()},
+                     [this, afterBest, fail](const ProcessResult &ru) {
+                if (!ru.ok()) {
+                    fail(QStringLiteral("Não foi possível criar a referência do melhor resultado."));
                     return;
                 }
+                m_state.pendingRef = {};
+                afterBest();
+            });
+        };
+        if (m_opts.resume && !m_state.bestCommit.isEmpty()) {
+            git::run(this, top, { QStringLiteral("rev-parse"), QStringLiteral("--verify"), m_state.bestRef },
+                     [this, afterBest, createBest, fail](const ProcessResult &rr) {
+                const auto actual = QString::fromUtf8(rr.output).trimmed();
+                const auto pending = m_state.pendingRef;
+                if (!rr.ok() && pending.value("initial").toBool()) {
+                    createBest();
+                    return;
+                }
+                if (!rr.ok() || (actual != m_state.bestCommit && actual != pending.value("commit").toString())) {
+                    fail(QStringLiteral("A referência do melhor resultado divergiu do checkpoint."));
+                    return;
+                }
+                for (int k = 0; k < m_state.lanes.size(); ++k) {
+                    auto &lane = m_state.lanes[k];
+                    if (!lane.startedMs)
+                        continue;
+                    const bool kept = actual != m_state.bestCommit && pending.value("lane").toInt() == k + 1;
+                    QJsonObject p{{"iteration", lane.iteration}, {"lane", k + 1}, {"kept", kept},
+                                  {"outcome", kept ? "kept" : "interrupted"}, {"usage", lane.usage},
+                                  {"wall_ms", now() - lane.startedMs}};
+                    if (kept) {
+                        m_state.bestCommit = actual;
+                        m_state.bestMetric = pending.value("metric").toDouble();
+                        m_state.bestVerified = pending.value("verified").toBool();
+                        m_state.bestSummary = pending.value("summary").toString();
+                        m_state.bestLane = k;
+                        m_state.bestIteration = lane.iteration;
+                        ++m_state.kept;
+                        ++m_state.attempts;
+                        m_state.attemptsSinceImprovement = m_state.iterationsSinceImprovement = 0;
+                        lane.consecutiveFailures = 0;
+                        Lane restored;
+                        restored.index = k;
+                        restored.iteration = lane.iteration;
+                        restored.summary = m_state.bestSummary;
+                        recordHistory(restored, "kept", QStringLiteral("recuperada"), actual, m_state.bestMetric);
+                        event("goals.candidate_kept", pending);
+                    }
+                    lane.startedMs = 0;
+                    event("goals.iteration_finished", p);
+                }
+                m_state.pendingRef = {};
+                persist();
                 afterBest();
             });
             return;
         }
         git::run(this, top, { QStringLiteral("rev-parse"), QStringLiteral("--verify"), m_spec.baseRef + QStringLiteral("^{commit}") },
-                 [this, top, afterBest, fail](const ProcessResult &rb) {
+                 [this, createBest, fail](const ProcessResult &rb) {
             if (!rb.ok()) {
                 fail(QStringLiteral("workspace.base \"%1\" não é um commit (o repositório tem commits?).").arg(m_spec.baseRef));
                 return;
             }
             m_state.baseCommit = QString::fromUtf8(rb.output).trimmed();
             m_state.bestCommit = m_state.baseCommit;
-            git::run(this, top, { QStringLiteral("update-ref"), m_state.bestRef, m_state.bestCommit },
-                     [afterBest, fail](const ProcessResult &ru) {
-                if (!ru.ok()) {
-                    fail(QStringLiteral("não foi possível criar o branch do melhor resultado: %1")
-                             .arg(QString::fromUtf8(ru.output).trimmed()));
-                    return;
-                }
-                afterBest();
-            });
+            createBest();
         });
     });
 }
@@ -535,7 +596,14 @@ void GoalEngine::initLanes()
         m_state.lanes.append(ls);
         auto *timer = new QTimer(this);
         timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, this, [this, k]() { startAttempt(k); });
+        // The lane is either waiting or running. Reuse its timer so long watchdogs do not pile up.
+        timer->setTimerType(Qt::PreciseTimer);
+        connect(timer, &QTimer::timeout, this, [this, k]() {
+            if (m_lanes[k].active)
+                requestStop(QStringLiteral("Tempo limite da tentativa atingido."), "stopped");
+            else
+                startAttempt(k);
+        });
         m_laneTimers.append(timer);
     }
     if (m_state.attemptsSinceImprovement < 0)
@@ -774,6 +842,10 @@ void GoalEngine::startAttempt(int k)
     l.repairedFrom.clear();
     m_state.iteration = qMax(m_state.iteration, l.iteration);
     m_state.lanes[k].iteration = l.iteration;
+    m_state.lanes[k].startedMs = now();
+    m_state.lanes[k].usage = {};
+    if (m_spec.attemptTimeoutS > 0)
+        m_laneTimers[k]->start(m_spec.attemptTimeoutS * 1000);
 
     QJsonObject p;
     p.insert("iteration", l.iteration);
@@ -1623,6 +1695,7 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
     // An attempt cut short by a stop is not the lane's failure: it counts neither toward the backoff on resume nor
     // toward the stall alert.
     const bool stopped = outcome == Outcome::Failed && l.failKind == QLatin1String("stopped");
+    m_laneTimers[k]->stop();
     l.active = false;
     if (outcome != Outcome::Failed)
         l.consecutiveFailures = 0;
@@ -1648,6 +1721,9 @@ void GoalEngine::finishAttempt(int k, Outcome outcome)
                              : outcome == Outcome::Discarded ? QStringLiteral("discarded") : QStringLiteral("failed"));
     if (m_state.bestMetric)
         p.insert("best_metric", *m_state.bestMetric);
+    p.insert("wall_ms", now() - m_state.lanes[k].startedMs);
+    p.insert("usage", m_state.lanes[k].usage);
+    m_state.lanes[k].startedMs = 0;
     event(QStringLiteral("goals.iteration_finished"), p);
     persist();
     releaseProposal(k);
@@ -2144,12 +2220,19 @@ void GoalEngine::keepCandidate(int k, const QString &commit, const std::optional
     const QString oldBest = m_state.bestCommit;
     const Alive alive = laneAlive(k);
     auto cas = [this, k, alive, oldBest, metric, verified, via, reference](const QString &newCommit) {
+        m_state.pendingRef = {{"previous_commit", oldBest}, {"commit", newCommit}, {"lane", k + 1},
+                              {"iteration", m_lanes[k].iteration}, {"metric", *metric}, {"via", via},
+                              {"summary", m_lanes[k].summary}, {"verified", verified || !m_spec.verify}};
+        persist();
+        if (m_storageFailed)
+            return;
         // Advance best by CAS: only if nobody moved it since this proposal was decided.
         git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.bestRef, newCommit, oldBest },
                  [this, k, alive, oldBest, newCommit, metric, verified, via, reference](const ProcessResult &r) {
             if (!alive())
                 return;
             Lane &l = m_lanes[k];
+            m_state.pendingRef = {};
             if (!r.ok()) {
                 say(QStringLiteral("  faixa %1: CAS do melhor falhou (%2); candidato descartado.")
                         .arg(k + 1).arg(oneLine(QString::fromUtf8(r.output), 160)));
@@ -2624,6 +2707,14 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
                             const QJsonObject &where)
 {
     AgentHealth &h = m_state.health[profile];
+    const auto prof = m_spec.agents.value(profile);
+    const auto usage = runs::turnUsage(r.usage, prof.agent, r.model.isEmpty() ? prof.model : r.model,
+                                       r.durationMs, where.contains("repair") || h.consecutiveFailures > 0
+                                           || (m_opts.resume && m_state.attempts == m_attemptsOnResume));
+    runs::accumulate(m_state.usage, usage);
+    const int lane = where.value("lane").toInt() - 1;
+    if (lane >= 0 && lane < m_state.lanes.size())
+        runs::accumulate(m_state.lanes[lane].usage, usage);
     h.busyMs += r.durationMs;
     h.toolCalls += r.toolCalls;
     h.inputTokens += qint64(r.usage.value("inputTokens").toDouble());
@@ -2641,7 +2732,9 @@ void GoalEngine::recordTurn(const QString &profile, const TurnResult &r, const Q
         p.insert("result", QLatin1String(TurnResult::kindName(r.kind)));
         if (!r.ok())
             p.insert("error", oneLine(r.error, 300));
+        p.insert("usage", usage);
         event(QStringLiteral("goals.turn_finished"), p);
+        persist();
     }
     if (m_outcomeSink) {
         const AgentProfile prof = m_spec.agents.value(profile);
@@ -3017,7 +3110,7 @@ QString GoalEngine::repairPrompt(int k, int i, AgentSlot *slot, const QString &s
 
 QString GoalEngine::monitorPrompt() const
 {
-    const double hours = double(now() - m_startedMs) / 3600000.0;
+    const double hours = double(now() - m_state.createdAtMs) / 3600000.0;
     QString s = QStringLiteral(
             "Você é o MONITOR de um loop autônomo do Zabot. Revise o andamento e oriente os próximos experimentos. "
             "Você não pode parar o loop nem mudar a meta; só orientar.\n\n");
@@ -3200,27 +3293,28 @@ ProcessTask *GoalEngine::track(ProcessTask *t)
 void GoalEngine::persist()
 {
     m_state.updatedAtMs = now();
-    if (m_store)
-        m_store->saveState(m_state);
+    if (m_store && !m_storageFailed && !m_store->saveState(m_state)) {
+        m_storageFailed = true;
+        say(QStringLiteral("Falha ao gravar o checkpoint. Execução interrompida."));
+        QTimer::singleShot(0, this, [this]() { requestStop(QStringLiteral("falha de persistência")); });
+    }
 }
 
 void GoalEngine::event(const QString &type, const QJsonObject &payload)
 {
     const QString stream = QStringLiteral("run:%1").arg(m_state.runId);
+    const auto safe = runs::redactFields(payload);
     if (m_store)
-        m_store->appendEvent(type, stream, payload);
+        m_store->appendEvent(type, stream, safe);
     if (m_eventSink)
-        m_eventSink(type, stream, payload);
+        m_eventSink(type, stream, safe);
 }
 
 void GoalEngine::say(const QString &line)
 {
-    const QString stamped = QStringLiteral("[%1] %2").arg(isoNow(), line);
-    if (!m_runDir.isEmpty()) {
-        QFile f(m_runDir + QStringLiteral("/logs/engine.log"));
-        if (f.open(QIODevice::Append))
-            f.write((stamped + QLatin1Char('\n')).toUtf8());
-    }
+    const QString stamped = QStringLiteral("[%1] %2").arg(isoNow(), runs::redact(line));
+    if (!m_runDir.isEmpty())
+        runs::appendLog(m_runDir + "/logs/engine.log", (stamped + '\n').toUtf8());
     emit log(stamped);
 }
 

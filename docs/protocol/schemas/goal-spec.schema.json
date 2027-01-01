@@ -425,7 +425,14 @@
           "type": "number",
           "minimum": 0,
           "default": 0,
-          "description": "0 = no limit."
+          "description": "Wall time from the original start including downtime. 0 = no limit."
+        },
+        "attempt_timeout_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800,
+          "default": 0,
+          "description": "Stop the run gracefully when any lane exceeds this per-attempt watchdog. 0 disables it."
         },
         "pause_s": {
           "type": "integer",

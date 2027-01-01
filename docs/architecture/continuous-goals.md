@@ -2,7 +2,7 @@
 id: arch-continuous-goals
 title: Continuous goal — autonomous research and goal loop
 status: current
-updated: 2026-12-19
+updated: 2027-01-01
 related: [ADR-0010, ADR-0012, ADR-0013, ADR-0005, ADR-0008, arch-native-agents, arch-orchestrator]
 schema: docs/protocol/schemas/goal-spec.schema.json
 ---
@@ -338,12 +338,44 @@ In `$ZABOT_DATA_DIR` or `~/.local/share/zabot-orq`, under `goals/<run_id>/` (nev
 | `run.json` | Snapshot for resuming: state, best, each lane's iteration and backoff (`lanes`), statistics (`attempts`…), monitor notes, agent health, recent history |
 | `journal.jsonl` | `goals.*` events ([`events.yaml`](../ai/events.yaml)), one per line, with `seq` |
 | `results.tsv` | One line per candidate: iteration, lane, agents, commit, metric, outcome, summary |
-| `spec.json` | Copy of the spec used |
+| `spec.json` | Copy of the spec used, excluding agent environments |
 | `logs/engine.log` | What the engine did |
 | `logs/agents/*.log` | Prompts, replies and stderr of each session |
 | `logs/iter-N/lane-K-*.log` | Command output of lane K's iteration N (metric, verify, `command` nodes; `*-rebase<n>` for a re-measured combination, `*-confirm` for a goal confirmation, `*-repair<n>` for a candidate measured again after its n-th repair turn; paired references: `metric*-ref` for the base, `metric-best<n>` for the current best) |
 | `lanes/<k>/` | The lanes' worktrees |
+| `heartbeat.json` | Last live process heartbeat and PID, every five seconds |
+| `report.json` | Final status, units, elapsed and mean wall time, best result and aggregate usage |
 | `control/stop` | Stop request (written by `zabotctl goal stop`, watched via inotify) |
+
+### Long-running checkpoints
+
+The CLI commands `goal`, `rsi` and `research` support `pause ID` as a graceful stop with exit 3.
+Use `resume ID` to continue and `status ID --json` to check `heartbeat_ms`, `deadline_ms`,
+`remaining_ms` (when limited) and cumulative `usage`. A saved heartbeat is historical after exit.
+The wall budget includes downtime. An expired budget returns 4 before another turn.
+The timer rechecks the absolute deadline in intervals of at most an hour, including budgets longer
+than the range of a single Qt timer. Use `loop.attempt_timeout_s` or RSI `limits.wave_timeout_s`
+to stop on a stuck unit. Both are optional and default to zero. Per-turn timeout and quota cooldown
+remain independent of these watchdogs.
+
+A single writer holds the run lock through cleanup. Each atomic snapshot stores the committed
+byte lengths of the synced journal and TSV and the next sequence number. Recovery discards an
+uncommitted suffix and refuses a shortened committed file. The best-candidate Git update records
+its intent before compare-and-swap. A resumed writer checks the actual ref before crediting a result.
+Interrupted goal attempts close once and the next attempt uses the saved best. A crash can require
+another ACP call or verification. Keep commands idempotent because external side effects and
+unreported usage cannot be reconstructed from a filesystem checkpoint.
+
+Turn usage includes input, output, thought, cache reads and writes and agent time. Native total
+tokens take precedence. The fallback sums separate categories. USD amounts from ACP and API-equivalent
+catalog estimates stay separate. Estimation bills cache writes as input, reads at the cache rate and
+thought tokens as output. Missing quotes and missing usage increment `unpriced_turns` and
+`unmetered_turns`. Repair and retry counters with the `recovery_` prefix are a subset of totals.
+Snapshots and events redact common credential fields and bearer strings. Launch settings that
+would persist recognizable credentials in a resumable RSI or research config are rejected.
+Use the agent's own credential store. Avoid credentials in commands, arguments or output.
+Text logs retain up to 1 MiB plus one rotated copy per file. Every five minutes, a running engine trims its own logs directory to 64 MiB and 1,024 files. The journal and TSV retain full history.
+The artifact API allows up to 1 MiB per item, 4,096 entries and 256 MiB per run.
 
 ## 9. Spec reference
 
@@ -361,6 +393,7 @@ The full shape is in [`goal-spec.schema.json`](../protocol/schemas/goal-spec.sch
 | `goal.verify.repair_turns` | `0` (off) | Repair turns (0–3) for a candidate that improves but fails the gate; needs a writing agent node (ADR-0014) |
 | `graph.lanes` | 1 | Parallel experiments (1–16), each at its own pace |
 | `loop.stop_on_goal` | `true` | `false` keeps improving even after the target |
+| `loop.attempt_timeout_s` | 0 (disabled) | Watchdog per lane attempt, at most seven days |
 | `loop.max_iterations` / `max_hours` | 0 (no limit) | Optional developer limits; `max_iterations` counts attempts per lane |
 | `resilience.*` | see schema | Timeout, retries, session renewal, waits, cooldowns |
 | `workspace.protected` | `[".zabot/"]` | Paths the agents may not modify (benchmark, tests, data); before every metric command and verification run they hold exactly the measured commit (no untracked or ignored files) |

@@ -275,6 +275,8 @@ private:
     QFileSystemWatcher m_watcher;
     QTimer m_monitorTimer;
     QTimer m_deadlineTimer;
+    QTimer m_heartbeat;
+    bool m_storageFailed = false;
     QTimer m_forceStopTimer;
 
     QVector<Lane> m_lanes;              // created once (initLanes); never resized afterwards
@@ -298,7 +300,7 @@ private:
     QString m_stopStatus;
     QString m_stopReason;
     bool m_finished = false;
-    qint64 m_startedMs = 0;
+    int m_attemptsOnResume = 0;
     EventSink m_eventSink;
     OutcomeSink m_outcomeSink;
     QString m_proxyUrl;

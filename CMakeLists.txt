@@ -50,6 +50,10 @@ qt_add_library(zabotgoals STATIC
     src/core/goals/GoalSpec.cpp
     src/core/goals/ProcessTask.h
     src/core/goals/ProcessTask.cpp
+    src/core/router/ModelCatalog.h
+    src/core/router/ModelCatalog.cpp
+    src/core/goals/RunSupport.h
+    src/core/goals/RunSupport.cpp
     src/core/goals/RunStore.h
     src/core/goals/RunStore.cpp
     src/core/goals/Sandbox.h
@@ -80,8 +84,6 @@ qt_add_library(zabotorch STATIC
     src/core/router/AgentRouter.cpp
     src/core/router/CatalogSync.h
     src/core/router/CatalogSync.cpp
-    src/core/router/ModelCatalog.h
-    src/core/router/ModelCatalog.cpp
     src/core/router/ModelScoringEngine.h
     src/core/router/ModelScoringEngine.cpp
     src/core/router/QuotaFeed.h

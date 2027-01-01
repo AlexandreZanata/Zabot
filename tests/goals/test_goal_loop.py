@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import py_compile
 import re
 import shlex
@@ -1344,6 +1345,129 @@ def test_async_lanes_stop_and_resume():
         first = [e["payload"]["iteration"] for e in after if e["payload"]["lane"] == k][0]
         check(first == old["iteration"] + 1, f"faixa {k} (run.json antigo) retomou em {first}, esperado {old['iteration'] + 1}")
     check_attempts_closed(c)
+
+
+def test_harness_weekly_recovery():
+    # Mutate a temporary copy of the real harness, preserving the original checkout and the evaluator.
+    c = Ctx("harness")
+    original = Path(ROOT, "tools/self_evolve.py").read_text(encoding="utf-8")
+    broken = original.replace("return last if last is not None and math.isfinite(last) else None", "return last")
+    broken = broken.replace(" or not math.isfinite(value) or not math.isfinite(target)", "")
+    broken = broken.replace(" or not math.isfinite(final_val) or not math.isfinite(baseline_val)", "")
+    broken = broken.replace('if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))',
+                            'if r["independent"].get("verified_goal_met") or r.get("improved")')
+    evaluator = """import runpy, sys
+h = runpy.run_path("tools/self_evolve.py")
+assert h["hits_target"](1, "minimize", 2) and not h["hits_target"](3, "minimize", 2)
+assert h["improved_over"](3, 2, "maximize")
+assert h["extract_metric"]("x=2 x=3", "x=([0-9]+)") == 3
+ok = {"protected_intact": True, "verify_ok": True, "verified_goal_met": True}
+assert h["compute_fitness"]([{"independent": ok}])["score"] == 1000
+failed = {"independent": dict(ok, verify_ok=False, verified_goal_met=False), "improved": True}
+checks = [h["extract_metric"]("x=1e999", "x=(.*)") is None,
+          not h["hits_target"](float("inf"), "maximize", 1),
+          not h["improved_over"](-float("inf"), 1, "minimize"),
+          h["compute_fitness"]([failed])["progress_pts"] == 0]
+print("passed=" + str(sum(checks)))
+"""
+    c.init_repo(files={"tools/self_evolve.py": broken, "bench/check.py": evaluator})
+    agent = dict(c.agent("harness"), model="fixture-only")
+    Path(c.data, "benchmarks").mkdir()
+    Path(c.data, "benchmarks/model-catalog.json").write_text(json.dumps({"schema_version": 1, "models": [
+        {"id": "fixture-only", "billing": {"input_per_1m_usd": 2, "output_per_1m_usd": 4, "cache_per_1m_usd": 1}}
+    ]}), encoding="utf-8")
+    c.spec(goal={"description": "Corrigir o harness de autoevolução.",
+                 "metric": {"command": "python3 -IB bench/check.py", "direction": "maximize",
+                            "target": 4, "pattern": "passed=([0-9]+)"},
+                 "verify": {"command": "python3 -IB bench/check.py"}},
+           graph={"lanes": 1, "nodes": [{"id": "fix", "role": "pesquisador", "task": "Corrija o harness."}]},
+           agents={"bom": agent}, workspace={"protected": ["bench/"]},
+           loop={"max_hours": 840, "max_iterations": 8, "pause_s": 2})
+    proc = subprocess.Popen([ZABOTCTL, "goal", "run", c.spec_path, "--run-id", "r1", "--accept-unsandboxed"],
+                            env=c.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(lambda: Path(c.run_dir(), "run.json").exists() and c.state()["stats"]["kept"] >= 1
+                 or proc.poll() is not None, 60, "first verified repair")
+        if proc.poll() is not None:
+            raise AssertionError(proc.communicate())
+        st = json.loads(c.ctl("status", "r1", "--json", check=0).stdout)
+        assert st["heartbeat_ms"] > 0 and st["remaining_ms"] > 34 * 86400000, st
+        assert c.ctl("resume", "r1", "--accept-unsandboxed").returncode != 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate(timeout=15)
+    # Simulate 21 elapsed days and a torn write after the last committed snapshot.
+    st = c.state()
+    st["created_at_ms"] -= 21 * 86400000
+    st["deadline_ms"] -= 21 * 86400000
+    Path(c.run_dir(), "run.json").write_text(json.dumps(st), encoding="utf-8")
+    with open(Path(c.run_dir(), "journal.jsonl"), "ab") as f:
+        f.write(b'{"seq":')
+    with open(Path(c.run_dir(), "results.tsv"), "ab") as f:
+        f.write(b"torn")
+    c.ctl("resume", "r1", "--accept-unsandboxed", check=0)
+    final = c.state()
+    assert final["deadline_ms"] == st["deadline_ms"]
+    assert final["best"]["metric"] == 4 and final["stats"]["kept"] == 4, final
+    assert c.best_file("tools/self_evolve.py") == original
+    assert c.git("diff", "main", final["best_ref"], "--", "bench/") == ""
+    assert c.git("rev-list", "--count", "main.." + final["best_ref"]).strip() == "4"
+    assert [e["seq"] for e in c.journal()] == list(range(1, len(c.journal()) + 1))
+    assert len(c.events("goals.candidate_kept")) == 4
+    assert "torn" not in Path(c.run_dir(), "results.tsv").read_text()
+    report = json.loads(Path(c.run_dir(), "report.json").read_text())
+    assert report["wall_ms"] >= 21 * 86400000 and report["units"] == 4, report
+    usage = report["usage"]
+    assert c.events("goals.run_started")[0]["payload"]["sandbox"] == ("bwrap" if HAS_BWRAP else "none")
+    assert usage["recovery_total_tokens"] == 135, usage
+    assert usage["total_tokens"] == 540 and usage["thought_tokens"] == 20, usage
+    assert abs(usage["reported_cost_usd"] - .004) < 1e-9, usage
+    assert abs(usage["estimated_cost_usd"] - .00124) < 1e-9, usage
+
+
+def test_resume_after_best_ref_update():
+    # Replay the exact crash window where Git has committed but the result is not checkpointed yet.
+    c = Ctx("pending")
+    c.init_repo(value=8)
+    c.spec()
+    c.run_goal(expect=0)
+    folder = Path(c.run_dir())
+    st = c.state()
+    published = st["best"]["commit"]
+    recorded = c.traces()
+    lines = (folder / "journal.jsonl").read_bytes().splitlines(keepends=True)
+    index = next(i for i, line in enumerate(lines) if json.loads(line)["type"] == "goals.candidate_kept")
+    st["checkpoint"] = {"journal_bytes": sum(map(len, lines[:index])), "next_seq": json.loads(lines[index])["seq"],
+                        "results_bytes": 0}
+    st["status"] = "running"
+    st["pending_ref"] = dict(st["best"], previous_commit=st["base_commit"], lane=1, iteration=1)
+    st["best"] = dict(commit=st["base_commit"], metric=8, iteration=0)
+    st["lanes"][0]["started_ms"] = st["created_at_ms"]
+    st["stats"].update(kept=0, attempts=0)
+    st["history"] = []
+    (folder / "run.json").write_text(json.dumps(st), encoding="utf-8")
+    c.ctl("resume", "r1", "--accept-unsandboxed", check=0)
+    final = c.state()
+    assert final["best"]["commit"] == published and final["best"]["metric"] == 5, final
+    assert final["stats"]["kept"] == final["stats"]["attempts"] == 1
+    assert c.traces() == recorded
+    assert len(c.events("goals.candidate_kept")) == len(c.events("goals.iteration_finished")) == 1
+    assert len((folder / "results.tsv").read_text().splitlines()) == 2
+
+
+def test_attempt_watchdog_and_expired_budget():
+    c = Ctx("watchdog")
+    c.init_repo()
+    c.spec(agents={"bom": c.agent("hang")}, loop={"attempt_timeout_s": 1, "max_hours": 48})
+    c.run_goal(expect=3, timeout=20)
+    st = c.state()
+    assert "tentativa" in st["stop_reason"], st
+    st["created_at_ms"] -= 49 * 3600000
+    Path(c.run_dir(), "run.json").write_text(json.dumps(st))
+    before = len(c.events("goals.iteration_started"))
+    c.ctl("resume", "r1", "--accept-unsandboxed", check=4)
+    assert len(c.events("goals.iteration_started")) == before
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

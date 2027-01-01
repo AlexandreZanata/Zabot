@@ -183,6 +183,7 @@ def run_independent_verification(repo, base_rev, target_ref, sc):
 
 
 def parse_epoch_stats(data_dir, run_id, mode):
+    st = {}
     info = {
         "tokens": 0,
         "warm_tasks": 0,
@@ -252,6 +253,10 @@ def parse_epoch_stats(data_dir, run_id, mode):
                             info["warm_tasks"] += 1
                     if t.get("status") == "failed" and "tempo limite" in str(t.get("error", "")):
                         info["anomalies"].append(f"{name}/{t.get('task_id')}: timeout")
+    # Current engines count every ACP turn, including the orchestrator and retries.
+    if "usage" in st and "total_tokens" in st["usage"]:
+        info["usage"] = st["usage"]
+        info["tokens"] = int(st["usage"]["total_tokens"])
     if info["measured_tasks"] > 0:
         info["warm_rate_pct"] = round(100.0 * info["warm_tasks"] / info["measured_tasks"], 1)
     return info

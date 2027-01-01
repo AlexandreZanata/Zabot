@@ -2,7 +2,7 @@
 id: arch-self-evolution
 title: Self-evolution process ("autoevolução") for the RSI orchestrator
 status: current
-updated: 2026-12-30
+updated: 2027-01-01
 related: [ADR-0027, ADR-0010, ADR-0015, arch-continuous-goals, arch-orchestrator]
 ---
 
@@ -60,3 +60,24 @@ python3 -I tools/self_evolve.py self-test
 ```
 
 Because `tools/self_evolve.py run` prints `fitness=<score>` on stdout, it can also serve directly as `--metric-cmd` for meta-RSI optimization loops targeting Zabot itself.
+
+## Durable offline validation
+
+The harness locks its output directory and atomically replaces the JSON and Markdown reports after
+each scenario. Use `run --resume` with the same suite, pool and limits to continue from the JSON
+report. The recorded signature covers selected scenarios and execution parameters. Fitness history
+contains cumulative scores and independently checked revisions. A partially completed scenario can
+run again. Independent checks require bubblewrap, a read-only detached checkout, a fresh network
+namespace, the expected ref, unchanged protected paths, successful verification and **all** requested
+metric samples. A failed verification, leaked slot or protected edit earns no progress credit.
+
+The offline regression below runs the real goal CLI on a temporary copy of this harness with four
+seeded defects. A scripted ACP agent proposes one fix per turn. Protected checks exercise finite
+metrics and fitness eligibility. The test kills the runner, simulates 21 days of elapsed time in
+a 35-day budget, appends torn records and resumes. It checks commit counts, cost accounting,
+the unchanged evaluator and byte-for-byte restoration. This is a deterministic recovery test.
+It provides no measurement of real multi-week uptime or autonomous model quality.
+
+```bash
+ZABOT_DATA_DIR="$(mktemp -d)" python3 -I tests/goals/test_goal_loop.py --zabotctl build-goals/zabotctl -k harness_weekly
+```

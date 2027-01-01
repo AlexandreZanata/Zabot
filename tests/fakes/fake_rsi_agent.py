@@ -337,7 +337,8 @@ def handle_prompt(msg, cwd):
             handle_orchestrator(sid, text)
         else:
             stop_reason = handle_worker(cwd, sid, text, cancel_event) or "end_turn"
-        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": stop_reason}})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": stop_reason, "usage": {
+            "inputTokens": 10, "outputTokens": 2, "totalTokens": 12, "cost": .0001}}})
     except Exception as exc:  # noqa: BLE001
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(exc)}})
     finally:

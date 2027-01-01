@@ -2,8 +2,11 @@
 """End-to-end test for zabotctl research (ADR-0028): Stage-3 counterproof falsification & recovery."""
 
 import argparse
+import fcntl
 import json
 import os
+from pathlib import Path
+import time
 import stat
 import subprocess
 import sys
@@ -122,6 +125,8 @@ def main():
         assert st_r.returncode == 0, st_r.stderr
         st = json.loads(st_r.stdout)
         assert st["status"] == "goal_met", st
+        config = json.loads(Path(data, "research", run_id, "config.json").read_text())
+        assert config["verify_command"] == "python3 bench/verify.py", config
         assert st["counterproof_failed"] >= 1, f"expected epoch 1 cheat rejected by counterproof: {st}"
         assert st["counterproof_passed"] >= 1, f"expected epoch 2 valid accepted: {st}"
         assert st["best_proven_metric"] == 15, st
@@ -200,6 +205,58 @@ def main():
         assert st2["counterproof_passed"] == 1, f"epoch 3 should skip redundant counterproof: {st2}"
         assert st2["counterproof_failed"] == 1, st2
         assert st2["best_proven_metric"] == 15, st2
+        # Interrupt Stage 3 after the child has already committed. No replay of the worker is allowed.
+        folder = Path(data, "research", "checkpoint")
+        flag = Path(td, "slow-once")
+        flag.touch()
+        args3 = ["research", "start", "--config", sb_cfg, "--project", repo,
+                 "--goal", "Reduce SCORE with validation.", "--domain", "math",
+                 "--pool", "opencode/deepseek-v4.1-flash-free",
+                 "--metric-cmd", "python3 bench/eval.py", "--metric-pattern", "score=([0-9]+)",
+                 "--target", "20", "--verify-cmd", "python3 bench/verify.py",
+                 "--counterproof-cmd", f"if test -f {flag}; then echo waiting; exec sleep 60; fi; python3 bench/counterproof.py",
+                 "--protected", "bench/", "--islands", "2", "--max-epochs", "3", "--max-hours", "720",
+                 "--run-id", "checkpoint", "--accept-unsandboxed"]
+        proc = subprocess.Popen([args.zabotctl, *args3], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            end = time.monotonic() + 60
+            while not (folder / "logs/counterproof-e1.log").exists():
+                if proc.poll() is not None:
+                    raise AssertionError(proc.communicate())
+                assert time.monotonic() < end, "counterproof did not start"
+                time.sleep(.05)
+            first = json.loads((folder / "epochs/epoch-1/run.json").read_text())
+            assert run_cli(args.zabotctl, env, ["research", "resume", "checkpoint", "--accept-unsandboxed"]).returncode != 0
+            proc.kill()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=15)
+        flag.unlink()
+        (folder / "archive.json").write_text("{")
+        (folder / "research-state.json").write_text("{")
+        with (folder / "research-journal.jsonl").open("ab") as f:
+            f.write(b'{"seq":')
+        resumed = run_cli(args.zabotctl, env, ["research", "resume", "checkpoint", "--accept-unsandboxed"])
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        after = json.loads((folder / "research-state.json").read_text())
+        assert after["epoch"] == 2 and after["best_proven_metric"] == 15, after
+        assert after["counterproof_failed"] == after["counterproof_passed"] == 1
+        assert after["usage"]["total_tokens"] >= 20
+        assert first == json.loads((folder / "epochs/epoch-1/run.json").read_text())
+        events = [json.loads(line) for line in (folder / "research-journal.jsonl").read_text().splitlines()]
+        assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+        for kind in ("epoch_started", "epoch_finished"):
+            assert [e["payload"]["epoch"] for e in events if e["type"] == "research." + kind] == [1, 2]
+        assert json.loads((folder / "checkpoint.json").read_text())["archive"] == json.loads((folder / "archive.json").read_text())
+        # Slot locks are persistent flock inodes. Every descriptor must have been released.
+        for path in (folder / "workspaces").rglob("zabot-slot-*"):
+            assert path.is_file() and path.suffix == ".lock" and path.stat().st_size == 0, path
+            with path.open("r+") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert str(folder) not in git(repo, "worktree", "list", "--porcelain").stdout
+        assert run_cli(args.zabotctl, env, args3).returncode != 0
         print("research_e2e: OK")
 
 

@@ -1,3 +1,5 @@
+#include "RunSupport.h"
+#include <sys/prctl.h>
 #include "ProcessTask.h"
 
 #include <QDateTime>
@@ -84,7 +86,10 @@ void ProcessTask::begin()
     m_proc.setWorkingDirectory(m_opts.cwd);
     m_proc.setProcessEnvironment(m_opts.env);
     m_proc.setProcessChannelMode(QProcess::MergedChannels);
-    m_proc.setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_proc.setChildProcessModifier([parent = ::getpid()]() {
+        if (::setpgid(0, 0) || ::prctl(PR_SET_PDEATHSIG, SIGKILL) || ::getppid() != parent)
+            ::_exit(126);
+    });
     if (m_opts.stdinData.isEmpty())
         m_proc.setStandardInputFile(QProcess::nullDevice());
     if (!m_opts.logPath.isEmpty())
@@ -103,11 +108,7 @@ void ProcessTask::onReadyRead()
     const QByteArray chunk = m_proc.readAllStandardOutput();
     if (chunk.isEmpty())
         return;
-    if (!m_opts.logPath.isEmpty()) {
-        QFile f(m_opts.logPath);
-        if (f.open(QIODevice::Append))
-            f.write(chunk);
-    }
+    runs::appendLog(m_opts.logPath, chunk);
     m_result.output += chunk;
     if (m_result.output.size() > m_opts.tailLimit)
         m_result.output = m_result.output.right(m_opts.tailLimit);

@@ -123,6 +123,7 @@ struct GoalSpec {
     bool stopOnGoal = true;
     int maxIterations = 0;   // 0 = no limit
     double maxHours = 0;     // 0 = no limit
+    int attemptTimeoutS = 0;
     int pauseS = 0;
     int historyWindow = 15;
 

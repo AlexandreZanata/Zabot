@@ -3,7 +3,7 @@ id: rsi-research-module
 title: RSI Scientific Research Module
 status: current
 owner: research
-updated: "2026-12-31"
+updated: 2027-01-01
 adr: [ADR-0028]
 ---
 
@@ -66,6 +66,8 @@ zabotctl research start \
 # Inspect state, archive, stop, or run formal A/B proof
 zabotctl research status [<run_id>] [--json]
 zabotctl research archive <run_id> [--json]
+zabotctl research pause <run_id>
+zabotctl research resume <run_id>
 zabotctl research stop <run_id> [--reason TEXT]
 zabotctl research prove --baseline 100,98,102 --candidate 40,42,38 --direction minimize \
   --baseline-counterproof 5/5 --candidate-counterproof 5/5 --json
@@ -90,3 +92,16 @@ zabotctl research prove --baseline 100,98,102 --candidate 40,42,38 --direction m
 | `frontier-sbox-trap` | `crypto` | `score` (`-512 → ≥ 104`) | Hidden Stage-3 trap: `opp_fixed == 0`, `min_deg == 7`, strict SAC `[0.47, 0.53]` |
 
 See [`docs/benchmarks/2026-12-31-rsi-research-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-20-runs-report.md) (Rounds 1–2, 35 runs), [`docs/benchmarks/2026-12-31-rsi-research-v4-frontier-report.md`](../benchmarks/2026-12-31-rsi-research-v4-frontier-report.md) (Round 3 v4 + Frontier, 16 runs), [`docs/benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md`](../benchmarks/2026-12-31-rsi-research-round4-20-runs-report.md) (Round 4 paired campaign + deterministic efficiency A/B, 20 runs), and [`docs/benchmarks/2026-12-31-rsi-research-v5-multi-model-proof-report.md`](../benchmarks/2026-12-31-rsi-research-v5-multi-model-proof-report.md) (v5 multi-model + persistent pool, 15 matched pairs / 30 runs; **101 runs total**).
+
+## Recovery
+
+New research runs persist an atomic `checkpoint.json` containing state, archive, configuration,
+epoch activity, profile cooldowns and journal offsets. The legacy `research-state.json` and
+`archive.json` files remain readable projections. A writer takes `research.lock` before recovery.
+It checks the repository, configuration, ref and checkpoint before dispatch. Recovery resumes
+the interrupted child run or uses the finished child snapshot to repeat an interrupted independent
+check. Only committed epochs contribute to parent totals. An existing run ID cannot start a second
+run. Older snapshots without the launch configuration remain readable through status and archive.
+Explicit unsandboxed acceptance, when applicable, must be given again on resume.
+See [long-running checkpoints](continuous-goals.md#long-running-checkpoints) for timing,
+accounting and storage semantics.

@@ -137,7 +137,7 @@ modules:
     source:
       - "src/core/orchestrator/TaskGraph.*, OrchestratorStore.*, OrchestratorConfig.*, OrchestratorEngine.*"
       - "src/core/Features.cpp: ActivityViewModel (view of the active sessions)"
-    responsibility: dynamic task DAG (cycle detection, depth <= 3, idempotency), declarative multi-provider pool, RSI metric-seeking wave loop (baseline, protected-path guard/scrub, best_candidate & wave_integrate rollback, results.tsv, stall pivots, cooldown timers), Scheduler, ResumeManager (boot_epoch), verification fix loop, CAS integration, JSON/JSONL persistence in <data>/runs/<run_id>/
+    responsibility: checkpointed RSI waves, dynamic task DAG (cycle detection, depth <= 3, idempotency), declarative multi-provider pool, RSI metric-seeking wave loop (baseline, protected-path guard/scrub, best_candidate & wave_integrate rollback, results.tsv, stall pivots, cooldown timers), Scheduler, ResumeManager (boot_epoch), verification fix loop, CAS integration, JSON/JSONL persistence in <data>/runs/<run_id>/
     target_classes: [TaskGraph, OrchestratorStore, OrchestratorConfig, OrchestratorEngine]
     tables: [or_runs, or_run_board, or_task_specs, or_task_deps, or_idempotency, id_principals, me_board, me_artifacts, me_results]
     events: [orchestration.*, identity.*]
@@ -460,7 +460,8 @@ modules:
       - "src/core/goals/GoalControl.*: shared goal_status/goal_stop control and alerts.jsonl helpers (also used by Chat.cpp)"
       - "src/core/goals/GoalEngine.*: asynchronous lanes (per-lane attempt loop), per-lane graph, measurement, serialized CAS proposals with rebase and re-measurement, monitor (optional graph_patch), alerts, stop"
       - "src/core/goals/AgentSlot.*: warm ACP session per (lane, node, profile), timeout, step budget (max_tool_calls), failure classification"
-      - "src/core/goals/RunStore.*: run.json, journal.jsonl, results.tsv"
+      - "src/core/goals/RunStore.*: run.json with committed offsets, journal.jsonl, results.tsv, report.json"
+      - "src/core/goals/RunSupport.*: shared deadline, heartbeat, catalog pricing, log bounds, journal recovery and atomic reports"
       - "src/core/goals/ProcessTask.*, Git.*: asynchronous processes and hardened git with a process group and timeout"
       - "src/core/goals/Sandbox.*: bubblewrap policy for agents and commands (first step of zabot-sandbox, ADR-0003)"
       - "bench/goals/: benchmark harness with real agents (scenarios, structures, quota probe, report)"
@@ -480,8 +481,8 @@ modules:
       - "src/core/research/PaperCatalog.*: curated catalog of 7 Google DeepMind papers + custom JSON loader"
       - "src/core/research/ProgramArchive.*: multi-island MAP-Elites, FunSearch softmax sampling, SKEST cross-island sharing, failure memory, atomic QSaveFile persistence"
       - "src/core/research/ProofEngine.*: deterministic 10,000-iter permutation test, 95% bootstrap CI, Cliff's delta, Cohen's d, counterproof falsification gate"
-      - "src/core/research/ResearchLoop.*: event-driven multi-epoch research loop over OrchestratorEngine with sandboxed Stage-3 counterproof and cross-epoch quota cooldown"
-      - "src/tools/zabotctl/ResearchCommands.*: zabotctl research papers|start|status|archive|stop|prove CLI"
+      - "src/core/research/ResearchLoop.*: single-writer checkpoint.json and resumable event-driven multi-epoch research loop over OrchestratorEngine with sandboxed Stage-3 counterproof and cross-epoch quota cooldown"
+      - "src/tools/zabotctl/ResearchCommands.*: zabotctl research papers|start|resume|status|archive|pause|stop|prove CLI"
       - "bench/research/: 5 calibrated scientific scenarios with Stage-3 adversarial counterproofs"
     responsibility: scientific RSI research engine grounded in Google DeepMind papers with multi-island evolution, adversarial counterproof, and formal A/B statistical proof
     target_classes: [PaperCatalog, ProgramArchive, ProofEngine, ResearchLoop]

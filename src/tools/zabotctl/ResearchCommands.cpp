@@ -1,3 +1,4 @@
+#include "../../core/goals/RunSupport.h"
 #include "ResearchCommands.h"
 
 #include "../../core/goals/GoalSpec.h"
@@ -19,6 +20,9 @@
 #include <QTextStream>
 
 #include <csignal>
+#include <QSocketNotifier>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace zabot::ctl {
 
@@ -75,7 +79,8 @@ int researchUsage(int code)
          "      [--min-delta N] [--run-id ID] [--accept-unsandboxed]\n"
          "  zabotctl research status [<run_id>] [--json]\n"
          "  zabotctl research archive <run_id> [--json]\n"
-         "  zabotctl research stop <run_id> [--reason TEXTO]\n"
+         "  zabotctl research resume <run_id> [--accept-unsandboxed]\n"
+         "  zabotctl research pause|stop <run_id> [--reason TEXTO]\n"
          "  zabotctl research prove (--baseline V1,V2,... | --baseline-file F) (--candidate V1,V2,... | --candidate-file F) [--paired]\n"
          "      [--direction minimize|maximize] [--baseline-counterproof P/T] [--candidate-counterproof P/T]\n"
          "      [--alpha A] [--permutations N] [--json]\n";
@@ -148,13 +153,14 @@ double parsePassRatio(const QString &spec, bool *ok)
     return 0.0;
 }
 
-static zabot::research::ResearchLoop *g_activeResearch = nullptr;
+static volatile std::sig_atomic_t signalFd = -1;
 static void onResearchSignal(int)
 {
-    if (g_activeResearch)
-        QMetaObject::invokeMethod(g_activeResearch, [loop = g_activeResearch]() {
-            loop->requestStop(QStringLiteral("sinal do sistema"), QStringLiteral("stopped"));
-        }, Qt::QueuedConnection);
+    const int saved = errno;
+    if (signalFd >= 0) {
+        [[maybe_unused]] const auto n = ::write(signalFd, "s", 1);
+    }
+    errno = saved;
 }
 
 int cmdPapers(QStringList args)
@@ -195,6 +201,55 @@ int cmdPapers(QStringList args)
               << " · mecanismos: " << p.mechanisms.join(QStringLiteral(", ")) << "\n";
     }
     return 0;
+}
+
+int runResearch(research::ResearchConfig rCfg, const QString &runIdOpt, bool resume)
+{
+    research::ResearchLoop::Options opts;
+    opts.runId = runIdOpt;
+    opts.resume = resume;
+    opts.zabotctlPath = QCoreApplication::applicationFilePath();
+
+    research::ResearchLoop loop(std::move(rCfg), std::move(opts));
+    QObject::connect(&loop, &research::ResearchLoop::log, [](const QString &line) {
+        out() << line << "\n";
+        out().flush();
+    });
+    QObject::connect(&loop, &research::ResearchLoop::finished, [](int code) {
+        QCoreApplication::exit(code);
+    });
+    int fds[2];
+    if (::pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        err() << "Não foi possível preparar os sinais.\n";
+        return 2;
+    }
+    QSocketNotifier notifier(fds[0], QSocketNotifier::Read);
+    QObject::connect(&notifier, &QSocketNotifier::activated, &loop, [&loop, &notifier]() {
+        notifier.setEnabled(false);
+        loop.requestStop(QStringLiteral("Sinal do sistema."));
+    });
+    signalFd = fds[1];
+    std::signal(SIGINT, onResearchSignal);
+    std::signal(SIGTERM, onResearchSignal);
+
+    const auto closePipe = [&]() {
+        signalFd = -1;
+        notifier.setEnabled(false);
+        ::close(fds[0]);
+        ::close(fds[1]);
+    };
+    QString startErr;
+    if (!loop.start(&startErr)) {
+        closePipe();
+        err() << startErr << "\n";
+        return research::ResearchLoop::ExitSetupFailed;
+    }
+    out() << "run_id: " << loop.runId() << "\n"
+          << "dados: " << loop.runDir() << "\n";
+    out().flush();
+    const int rc = QCoreApplication::exec();
+    closePipe();
+    return rc;
 }
 
 int cmdStart(QStringList args)
@@ -268,8 +323,11 @@ int cmdStart(QStringList args)
         mo.insert(QStringLiteral("target"), targetOpt.toDouble());
     docObj.insert(QStringLiteral("metric"), mo);
 
-    if (!verifyCmd.isEmpty())
-        docObj.insert(QStringLiteral("verify_command"), verifyCmd);
+    if (!verifyCmd.isEmpty()) {
+        auto verify = docObj.value("verify").toObject();
+        verify.insert("command", verifyCmd);
+        docObj.insert("verify", verify);
+    }
 
     if (!autoProfileOpt.isEmpty()) {
         docObj.insert(QStringLiteral("auto"), QJsonObject{
@@ -278,7 +336,7 @@ int cmdStart(QStringList args)
         });
     }
 
-    QJsonObject ro;
+    QJsonObject ro = docObj.value("rsi").toObject();
     ro.insert(QStringLiteral("enabled"), true);
     if (!samplesOpt.isEmpty()) ro.insert(QStringLiteral("samples"), samplesOpt.toInt());
     if (!confirmSamplesOpt.isEmpty()) ro.insert(QStringLiteral("confirm_samples"), confirmSamplesOpt.toInt());
@@ -293,7 +351,7 @@ int cmdStart(QStringList args)
     }
     docObj.insert(QStringLiteral("rsi"), ro);
 
-    QJsonObject lo;
+    QJsonObject lo = docObj.value("limits").toObject();
     if (!maxConcurrentOpt.isEmpty()) lo.insert(QStringLiteral("max_concurrent"), maxConcurrentOpt.toInt());
     if (!turnTimeoutOpt.isEmpty()) lo.insert(QStringLiteral("turn_timeout_s"), turnTimeoutOpt.toInt());
     if (!maxHoursOpt.isEmpty()) lo.insert(QStringLiteral("max_hours"), maxHoursOpt.toDouble());
@@ -319,7 +377,7 @@ int cmdStart(QStringList args)
         for (const QString &id : papersOpt.split(QLatin1Char(','), Qt::SkipEmptyParts))
             rCfg.paperIds.append(id.trimmed());
     }
-    rCfg.customPapersPath = papersFile;
+    rCfg.customPapersPath = papersFile.isEmpty() ? QString() : QFileInfo(papersFile).absoluteFilePath();
     if (!islandsOpt.isEmpty()) rCfg.numIslands = qMax(1, islandsOpt.toInt());
     if (!wavesPerEpochOpt.isEmpty()) rCfg.wavesPerEpoch = qMax(1, wavesPerEpochOpt.toInt());
     if (!maxEpochsOpt.isEmpty())
@@ -328,37 +386,41 @@ int cmdStart(QStringList args)
         rCfg.maxEpochs = qMax(1, (maxWavesOpt.toInt() + rCfg.wavesPerEpoch - 1) / rCfg.wavesPerEpoch);
     if (!resetEveryOpt.isEmpty()) rCfg.resetIslandEvery = qMax(0, resetEveryOpt.toInt());
     rCfg.counterproofCommand = counterproofCmd;
-    if (!counterproofTimeoutOpt.isEmpty()) rCfg.counterproofTimeoutS = qMax(10, counterproofTimeoutOpt.toInt());
+    if (!counterproofTimeoutOpt.isEmpty()) rCfg.counterproofTimeoutS = qBound(10, counterproofTimeoutOpt.toInt(), 604800);
     rCfg.smokeCommand = smokeCmd;
 
-    research::ResearchLoop::Options opts;
-    opts.runId = runIdOpt;
-    opts.zabotctlPath = QCoreApplication::applicationFilePath();
+    rCfg.snapshot = docObj;
+    return runResearch(std::move(rCfg), runIdOpt, false);
+}
 
-    research::ResearchLoop loop(std::move(rCfg), std::move(opts));
-    QObject::connect(&loop, &research::ResearchLoop::log, [](const QString &line) {
-        out() << line << "\n";
-        out().flush();
-    });
-    QObject::connect(&loop, &research::ResearchLoop::finished, [](int code) {
-        QCoreApplication::exit(code);
-    });
-    g_activeResearch = &loop;
-    std::signal(SIGINT, onResearchSignal);
-    std::signal(SIGTERM, onResearchSignal);
-
-    QString startErr;
-    if (!loop.start(&startErr)) {
-        g_activeResearch = nullptr;
-        err() << startErr << "\n";
-        return research::ResearchLoop::ExitSetupFailed;
+int cmdResume(QStringList args)
+{
+    const bool accept = takeFlag(args, "--accept-unsandboxed");
+    if (args.size() != 1 || !runs::validId(args.first()))
+        return researchUsage(1);
+    const auto dir = research::researchRunsRoot() + '/' + args.first();
+    const auto config = runs::readJson(dir + "/checkpoint.json").value("config").toObject();
+    research::ResearchConfig cfg;
+    cfg.snapshot = config.value("orchestrator").toObject();
+    QStringList errors;
+    auto base = orchestrator::loadOrchestratorConfigFromJson(cfg.snapshot, config.value("project_path").toString(), {}, &errors);
+    if (!base || cfg.snapshot.isEmpty() || (!base->sandboxEnabled() && !accept)) {
+        err() << "Configuração de retomada inválida ou sandbox indisponível.\n";
+        return 2;
     }
-    out() << "run_id: " << loop.runId() << "\n"
-          << "dados: " << loop.runDir() << "\n";
-    out().flush();
-    const int rc = QCoreApplication::exec();
-    g_activeResearch = nullptr;
-    return rc;
+    cfg.base = std::move(*base);
+    cfg.domain = config.value("domain").toString();
+    for (const auto &v : config.value("paper_ids").toArray())
+        cfg.paperIds.append(v.toString());
+    cfg.customPapersPath = config.value("custom_papers_path").toString();
+    cfg.numIslands = config.value("num_islands").toInt();
+    cfg.wavesPerEpoch = config.value("waves_per_epoch").toInt();
+    cfg.maxEpochs = config.value("max_epochs").toInt();
+    cfg.resetIslandEvery = config.value("reset_island_every").toInt();
+    cfg.counterproofCommand = config.value("counterproof_command").toString();
+    cfg.counterproofTimeoutS = config.value("counterproof_timeout_s").toInt();
+    cfg.smokeCommand = config.value("smoke_command").toString();
+    return runResearch(std::move(cfg), args.first(), true);
 }
 
 int cmdStatus(QStringList args)
@@ -400,7 +462,7 @@ int cmdStatus(QStringList args)
         return 1;
     }
     if (json) {
-        out() << QJsonDocument(s->toJson()).toJson(QJsonDocument::Indented);
+        out() << QJsonDocument(runs::liveStatus(dir, s->toJson())).toJson(QJsonDocument::Indented);
         return 0;
     }
     out() << "run_id: " << s->runId << "\n"
@@ -451,7 +513,7 @@ int cmdStop(QStringList args)
         return researchUsage(1);
     const QString dir = QFileInfo(args.first()).isAbsolute() ? args.first()
                                                              : (research::researchRunsRoot() + QLatin1Char('/') + args.first());
-    if (!QFileInfo(dir).isDir()) {
+    if (!QFileInfo(dir).isDir() || QFileInfo(dir).isSymLink() || !research::ResearchLoop::loadState(dir)) {
         err() << "Run de pesquisa " << args.first() << " nao encontrado.\n";
         return 1;
     }
@@ -545,7 +607,8 @@ int runResearchCommand(QStringList args)
     if (sub == QLatin1String("start")) return cmdStart(rest);
     if (sub == QLatin1String("status")) return cmdStatus(rest);
     if (sub == QLatin1String("archive")) return cmdArchive(rest);
-    if (sub == QLatin1String("stop")) return cmdStop(rest);
+    if (sub == "pause" || sub == "stop") return cmdStop(rest);
+    if (sub == "resume") return cmdResume(rest);
     if (sub == QLatin1String("prove")) return cmdProve(rest);
     return researchUsage(1);
 }

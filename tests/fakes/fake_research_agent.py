@@ -184,7 +184,8 @@ def main():
                     handle_prompt(c, s, t)
                 except Exception as exc:
                     chunk(s, f"error: {exc}")
-                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn", "usage": {
+                    "inputTokens": 7, "outputTokens": 3, "totalTokens": 10, "cost": .0002}}})
 
             threading.Thread(target=run, daemon=True).start()
         elif method == "session/cancel":

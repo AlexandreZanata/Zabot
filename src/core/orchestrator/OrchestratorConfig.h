@@ -53,6 +53,7 @@ struct OrchestratorConfig {
     int maxDepth = 3;
     int maxOrchestratorTurns = 24;   // 0 = unlimited (allowed in RSI mode)
     double maxHours = 0.0;           // 0 = no limit
+    int waveTimeoutS = 0;
     int turnTimeoutS = 900;
     int maxToolCalls = 0;            // 0 = unlimited (ADR-0015 step budget)
     int verifyRetries = 2;

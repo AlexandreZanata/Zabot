@@ -1,3 +1,4 @@
+#include "../goals/RunSupport.h"
 #include "AgentPool.h"
 
 #include "../AcpClient.h"
@@ -19,12 +20,7 @@ qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
 void appendLog(const QString &path, const QString &text)
 {
-    if (path.isEmpty())
-        return;
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QFile f(path);
-    if (f.open(QIODevice::Append))
-        f.write(text.toUtf8());
+    runs::appendLog(path, text.toUtf8());
 }
 
 } // namespace

@@ -1,3 +1,4 @@
+#include "../goals/RunSupport.h"
 #include "OrchestratorStore.h"
 
 #include "../goals/RunStore.h"
@@ -154,6 +155,10 @@ QJsonObject OrchestratorState::toJson() const
     for (const ArtifactRecord &a : artifacts)
         artArr.append(a.toJson());
     o.insert("artifacts", artArr);
+    o.insert("deadline_ms", deadlineMs);
+    o.insert("usage", usage);
+    if (!pendingRef.isEmpty())
+        o.insert("pending_ref", pendingRef);
     return o;
 }
 
@@ -198,24 +203,22 @@ OrchestratorState OrchestratorState::fromJson(const QJsonObject &o)
     }
     for (const QJsonValue &v : o.value("artifacts").toArray())
         s.artifacts.append(ArtifactRecord::fromJson(v.toObject()));
+    s.deadlineMs = o.value("deadline_ms").toInteger();
+    s.usage = o.value("usage").toObject();
+    s.pendingRef = o.value("pending_ref").toObject();
     return s;
 }
 
 OrchestratorStore::OrchestratorStore(const QString &runDir) : m_dir(runDir)
 {
     QDir().mkpath(m_dir);
-    QFile jf(path(QStringLiteral("journal.jsonl")));
-    if (jf.open(QIODevice::ReadOnly)) {
-        while (!jf.atEnd()) {
-            const QByteArray line = jf.readLine().trimmed();
-            if (line.isEmpty())
-                continue;
-            const QJsonObject obj = QJsonDocument::fromJson(line).object();
-            const qint64 seq = qint64(obj.value("seq").toDouble());
-            if (seq >= m_nextSeq)
-                m_nextSeq = seq + 1;
-        }
-    }
+    m_nextSeq = runs::readJson(path("run.json")).value("checkpoint").toObject().value("next_seq").toInteger(1);
+}
+
+bool OrchestratorStore::recover()
+{
+    const auto cp = runs::readJson(path("run.json")).value("checkpoint").toObject();
+    return runs::recover(m_dir, "/journal.jsonl", cp, &m_nextSeq);
 }
 
 QString OrchestratorStore::path(const QString &rel) const
@@ -226,11 +229,14 @@ QString OrchestratorStore::path(const QString &rel) const
 bool OrchestratorStore::saveState(const OrchestratorState &state)
 {
     QDir().mkpath(m_dir);
-    QSaveFile f(path(QStringLiteral("run.json")));
-    if (!f.open(QIODevice::WriteOnly))
+    if (!m_healthy)
         return false;
-    f.write(QJsonDocument(state.toJson()).toJson(QJsonDocument::Indented));
-    return f.commit();
+    auto object = state.toJson();
+    object.insert("checkpoint", runs::offsets(m_dir, "/journal.jsonl", m_nextSeq));
+    m_healthy = runs::writeJson(path("run.json"), object);
+    if (m_healthy && state.status != "running")
+        m_healthy = runs::writeJson(path("report.json"), runs::report(object, state.rsiWave));
+    return m_healthy;
 }
 
 std::optional<OrchestratorState> OrchestratorStore::loadState(const QString &runDir)
@@ -256,9 +262,8 @@ void OrchestratorStore::appendEvent(const QString &type, const QString &stream, 
     ev.insert("recorded_at_ms", double(nowMs()));
     ev.insert("payload", payload);
     QDir().mkpath(m_dir);
-    QFile f(path(QStringLiteral("journal.jsonl")));
-    if (f.open(QIODevice::Append))
-        f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+    m_healthy = m_healthy && runs::append(path("journal.jsonl"),
+        QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
 }
 
 void OrchestratorStore::appendResultTsv(const RsiRecord &rec)
@@ -266,11 +271,9 @@ void OrchestratorStore::appendResultTsv(const RsiRecord &rec)
     QDir().mkpath(m_dir);
     const QString tsvPath = path(QStringLiteral("results.tsv"));
     const bool writeHeader = !QFileInfo::exists(tsvPath) || QFileInfo(tsvPath).size() == 0;
-    QFile f(tsvPath);
-    if (!f.open(QIODevice::Append))
-        return;
+    QByteArray header;
     if (writeHeader)
-        f.write("timestamp\twave\ttask_id\trev\tprofile\teffort\tmetric\tbest_after\toutcome\tvia\treason\n");
+        header = "timestamp\twave\ttask_id\trev\tprofile\teffort\tmetric\tbest_after\toutcome\tvia\treason\n";
     auto clean = [](QString s) {
         return s.replace(QLatin1Char('\t'), QLatin1Char(' '))
                 .replace(QLatin1Char('\n'), QLatin1Char(' '))
@@ -290,7 +293,7 @@ void OrchestratorStore::appendResultTsv(const RsiRecord &rec)
                  clean(rec.outcome),
                  clean(rec.via),
                  clean(rec.reason.left(200)));
-    f.write(line.toUtf8());
+    m_healthy = m_healthy && runs::append(path("results.tsv"), header + runs::redact(line).toUtf8());
 }
 
 ArtifactRecord OrchestratorStore::putArtifact(OrchestratorState &state, const QByteArray &data,

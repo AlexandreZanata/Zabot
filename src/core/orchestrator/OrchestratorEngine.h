@@ -34,6 +34,7 @@ public:
 
     struct Options {
         QString runId;
+        QJsonObject configSnapshot;
         bool resume = false;
         QString zabotctlPath;
         QString goalOverride;
@@ -156,6 +157,7 @@ private:
     void startOrchestratorTurn(const QString &prompt);
     void onOrchestratorTurn(const pool::TurnResult &r);
     void maybeWakeOrchestrator();
+    void revertWave(const QString &rollback, std::function<void()> done);
     void finishRsiWaveAndContinue();
     void scheduleCooldownRetry(const QString &role, qint64 untilMs, const QString &taskId);
     void scheduleReadyTasks();
@@ -242,7 +244,13 @@ private:
     std::unique_ptr<OrchestratorStore> m_store;
     std::unique_ptr<QLockFile> m_lock;
     QFileSystemWatcher m_watcher;
+    QTimer m_waveWatchdog;
+    qint64 m_waveStartedMs = 0;
+    QJsonObject m_waveUsage;
+    bool m_retryingOrch = false;
     QTimer m_deadlineTimer;
+    QTimer m_heartbeat;
+    bool m_storageFailed = false;
     QTimer m_cooldownTimer;
     QTimer m_wavePauseTimer;
 
@@ -282,7 +290,6 @@ private:
     QString m_stopReason;
     QString m_lastOrchText;
     QString m_lastWaveNote;
-    qint64 m_startedMs = 0;
     // Slots of the running writers, and the tasks that wait for one.
     QHash<QString, workspace::Slot> m_taskSlots;
     QHash<int, workspace::Slot> m_idleWarmSlots; // locked slots kept for warm ACP worker reuse (ADR-0027)

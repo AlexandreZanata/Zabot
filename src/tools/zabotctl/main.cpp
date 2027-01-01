@@ -1,3 +1,4 @@
+#include "../../core/goals/RunSupport.h"
 // zabotctl — the Zabot CLI: continuous goals (ADR-0010), dynamic graph orchestrator (ADR-0015),
 // single-agent ACP facade, and stdio MCP hub bridge.
 
@@ -65,7 +66,7 @@ int usage(int code)
          "  zabotctl goal run <goal.json> [--run-id ID] [--accept-unsandboxed]\n"
          "  zabotctl goal resume <run_id> [--accept-unsandboxed]\n"
          "    (--accept-unsandboxed só é exigido quando a spec pede sandbox.mode \"none\" ou o bwrap não existe)\n"
-         "  zabotctl goal stop <run_id> [--reason TEXTO]\n"
+         "  zabotctl goal stop|pause <run_id> [--reason TEXTO]\n"
          "  zabotctl goal status [<run_id>] [--json]\n"
          "  zabotctl goal list\n"
          "  zabotctl goal clean <run_id> [--all]   (remove worktrees e branches das faixas; --all também o run e o branch best)\n"
@@ -82,8 +83,8 @@ int usage(int code)
          "      [--verify-cmd CMD] [--protected PATH,...] [--auto-profile PERFIL]\n"
          "      [--min-delta N] [--samples N] [--confirm-samples N] [--max-waves N] [--max-concurrent N]\n"
          "      [--selection best_candidate|wave_integrate] [--turn-timeout S] [--max-hours H] [--run-id ID] [--accept-unsandboxed]\n"
-         "  zabotctl rsi resume|stop|status|list|clean ...\n"
-         "  zabotctl research papers|start|status|archive|stop|prove ...   (ADR-0028)\n"
+         "  zabotctl rsi resume|pause|stop|status|list|clean ...\n"
+         "  zabotctl research papers|start|resume|pause|status|archive|stop|prove ...   (ADR-0028)\n"
          "\n"
          "  zabotctl acp [--config <orchestrator.json>] [--accept-unsandboxed]\n"
          "  zabotctl hub-bridge --socket <caminho>   (lê ACP_HUB_TOKEN do ambiente)\n"
@@ -144,7 +145,9 @@ bool takeFlag(QStringList &args, const QString &name)
 QString runDirFor(const QString &runId)
 {
     const QString root = goalsRoot();
-    return root.isEmpty() ? QString() : root + QLatin1Char('/') + runId;
+    if (root.isEmpty() || !zabot::runs::validId(runId) || QFileInfo(root + '/' + runId).isSymLink())
+        return {};
+    return root + '/' + runId;
 }
 
 // pid of the active runner, or 0 if none holds the lock.
@@ -416,10 +419,19 @@ int cmdStop(QStringList args)
         reason = QStringLiteral("pedido do responsável (zabotctl goal stop)");
     const qint64 pid = activePid(dir);
     if (pid == 0) {
+        QLockFile lock(dir + "/run.lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0))
+            return 1;
+        state = RunStore::loadState(dir);
+        if (!state)
+            return 1;
         if (state->status == QLatin1String("running")) {
             state->status = QStringLiteral("stopped");
             state->stopReason = reason;
-            RunStore(dir).saveState(*state);
+            RunStore store(dir);
+            if (!store.recover() || !store.saveState(*state))
+                return 1;
         }
         out() << "O run " << args.first() << " não está ativo (estado: " << state->status << ").\n";
         return 0;
@@ -512,7 +524,7 @@ int cmdStatus(QStringList args)
         return 1;
     }
     if (json) {
-        QJsonObject o = s->toJson();
+        QJsonObject o = zabot::runs::liveStatus(dir, s->toJson());
         o.insert("active_pid", double(activePid(dir)));
         o.insert("alerts", zabot::goals::control::recentGoalAlerts(s->runId, 20));
         out() << QJsonDocument(o).toJson(QJsonDocument::Indented);
@@ -635,7 +647,9 @@ int cmdList()
 QString orchRunDirFor(const QString &runId)
 {
     const QString root = zabot::orchestrator::runsRoot();
-    return root.isEmpty() ? QString() : root + QLatin1Char('/') + runId;
+    if (root.isEmpty() || !zabot::runs::validId(runId) || QFileInfo(root + '/' + runId).isSymLink())
+        return {};
+    return root + '/' + runId;
 }
 
 int runOrchestratorEngine(zabot::orchestrator::OrchestratorConfig cfg,
@@ -900,18 +914,10 @@ int cmdOrchStart(QStringList args, bool rsiMode)
             || !targetOpt.isEmpty() || !maxWavesOpt.isEmpty() || !protectedOpts.isEmpty()
             || !verifyCmdOpt.isEmpty() || rsiMode;
     QString effectiveCfgPath = cfgPath;
-    if (synthesizedOrPatched) {
-        const QString rDir = orchRunDirFor(effectiveRunId);
-        if (!rDir.isEmpty()) {
-            QDir().mkpath(rDir);
-            effectiveCfgPath = rDir + QStringLiteral("/config.json");
-            QSaveFile sf(effectiveCfgPath);
-            if (sf.open(QIODevice::WriteOnly)) {
-                sf.write(QJsonDocument(docObj).toJson(QJsonDocument::Indented));
-                sf.commit();
-            }
-        }
-    }
+    if (!zabot::runs::validId(effectiveRunId))
+        return usage(1);
+    if (synthesizedOrPatched)
+        effectiveCfgPath = orchRunDirFor(effectiveRunId) + "/config.json";
 
     QStringList errors;
     auto cfg = zabot::orchestrator::loadOrchestratorConfigFromJson(docObj, cfgDir, effectiveCfgPath, &errors);
@@ -926,6 +932,12 @@ int cmdOrchStart(QStringList args, bool rsiMode)
     }
     zabot::orchestrator::OrchestratorEngine::Options opts;
     opts.runId = effectiveRunId;
+    if (synthesizedOrPatched) {
+        docObj.insert("project", cfg->projectPath);
+        if (!cfg->instructionsPath.isEmpty())
+            docObj.insert("instructions", cfg->instructionsPath);
+        opts.configSnapshot = docObj;
+    }
     opts.goalOverride = goalOverride;
     return runOrchestratorEngine(std::move(*cfg), opts);
 }
@@ -975,10 +987,19 @@ int cmdOrchStop(QStringList args)
         reason = QStringLiteral("pedido do responsável (zabotctl run stop)");
     const qint64 pid = activePid(dir);
     if (pid == 0) {
+        QLockFile lock(dir + "/run.lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0))
+            return 1;
+        state = zabot::orchestrator::OrchestratorStore::loadState(dir);
+        if (!state)
+            return 1;
         if (state->status == QLatin1String("running")) {
             state->status = QStringLiteral("stopped");
             state->stopReason = reason;
-            zabot::orchestrator::OrchestratorStore(dir).saveState(*state);
+            zabot::orchestrator::OrchestratorStore store(dir);
+            if (!store.recover() || !store.saveState(*state))
+                return 1;
         }
         out() << "O run " << args.first() << " não está ativo (estado: " << state->status << ").\n";
         return 0;
@@ -1054,7 +1075,7 @@ int cmdOrchStatus(QStringList args)
         return 1;
     }
     if (json) {
-        QJsonObject o = s->toJson();
+        QJsonObject o = zabot::runs::liveStatus(dir, s->toJson());
         o.insert("active_pid", double(activePid(dir)));
         out() << QJsonDocument(o).toJson(QJsonDocument::Indented);
         return 0;
@@ -1219,7 +1240,7 @@ int main(int argc, char **argv)
         int code = 1;
         if (sub == QLatin1String("start")) code = cmdOrchStart(rest, rsiMode);
         else if (sub == QLatin1String("resume")) code = cmdOrchResume(rest);
-        else if (sub == QLatin1String("stop")) code = cmdOrchStop(rest);
+        else if (sub == "stop" || sub == "pause") code = cmdOrchStop(rest);
         else if (sub == QLatin1String("status")) code = cmdOrchStatus(rest);
         else if (sub == QLatin1String("list")) code = cmdOrchList();
         else if (sub == QLatin1String("clean")) code = cmdOrchClean(rest);
@@ -1240,7 +1261,7 @@ int main(int argc, char **argv)
         code = cmdRun(args);
     else if (sub == QLatin1String("resume"))
         code = cmdResume(args);
-    else if (sub == QLatin1String("stop"))
+    else if (sub == "stop" || sub == "pause")
         code = cmdStop(args);
     else if (sub == QLatin1String("status"))
         code = cmdStatus(args);

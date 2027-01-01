@@ -1,3 +1,7 @@
+#include "goals/RunSupport.h"
+#include <csignal>
+#include <sys/prctl.h>
+#include <unistd.h>
 #include "AcpClient.h"
 #include "Util.h"
 
@@ -104,6 +108,10 @@ void AcpClient::start(const QString &program, const QStringList &args, const QSt
             m_fsOwn << canon;
     }
     m_proc.setProcessChannelMode(QProcess::SeparateChannels);
+    m_proc.setChildProcessModifier([parent = ::getpid()]() {
+        if (::setpgid(0, 0) || ::prctl(PR_SET_PDEATHSIG, SIGKILL) || ::getppid() != parent)
+            ::_exit(126);
+    });
     m_proc.start();
     if (!m_proc.waitForStarted(5000)) {
         emit failed(QStringLiteral("Não foi possível iniciar o agente (%1): %2").arg(program, m_proc.errorString()));
@@ -458,6 +466,8 @@ void AcpClient::cancel()
 void AcpClient::stopProcess()
 {
     if (m_proc.state() != QProcess::NotRunning) {
+        if (m_proc.processId() > 0)
+            ::kill(-pid_t(m_proc.processId()), SIGKILL);
         m_proc.kill();
         m_proc.waitForFinished(1000);
     }
@@ -739,16 +749,14 @@ void AcpClient::onStdout()
 void AcpClient::onStderr()
 {
     m_errBuf += m_proc.readAllStandardError();
+    if (m_errBuf.size() > 1024 * 1024)
+        m_errBuf = m_errBuf.right(1024 * 1024);
     int nl;
     while ((nl = m_errBuf.indexOf('\n')) >= 0) {
         const QByteArray rawLine = m_errBuf.left(nl);
         const QByteArray line = m_redactor ? m_redactor(rawLine) : rawLine;
         m_errBuf.remove(0, nl + 1);
-        if (!m_logPath.isEmpty()) {
-            QFile f(m_logPath);
-            if (f.open(QIODevice::Append))
-                f.write(line + '\n');
-        }
+        zabot::runs::appendLog(m_logPath, line + '\n');
         emit stderrText(QString::fromUtf8(line.left(400)));
     }
 }

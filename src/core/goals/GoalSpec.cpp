@@ -542,10 +542,11 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
 
     // --- loop ---
     const QJsonObject loop = r.object(o, "loop", "goal.json", false);
-    r.unknownKeys(loop, { "stop_on_goal", "max_iterations", "max_hours", "pause_s", "history_window" }, QStringLiteral("loop"));
+    r.unknownKeys(loop, { "stop_on_goal", "max_iterations", "max_hours", "attempt_timeout_s", "pause_s", "history_window" }, QStringLiteral("loop"));
     spec.stopOnGoal = r.boolean(loop, "stop_on_goal", "loop", true);
     spec.maxIterations = r.integer(loop, "max_iterations", "loop", 0, 0, 100000000);
     spec.maxHours = r.number(loop, "max_hours", "loop", 0.0, 0.0);
+    spec.attemptTimeoutS = r.integer(loop, "attempt_timeout_s", "loop", 0, 0, 7 * 24 * 3600);
     spec.pauseS = r.integer(loop, "pause_s", "loop", 0, 0, 7 * 24 * 3600);
     spec.historyWindow = r.integer(loop, "history_window", "loop", 15, 0, 500);
 
@@ -606,7 +607,8 @@ std::optional<GoalSpec> loadGoalSpec(const QString &path, QStringList *errors)
             spec.protectedPaths.prepend(QStringLiteral(".zabot/"));
     }
     for (const QString &p : std::as_const(spec.protectedPaths)) {
-        if (p.startsWith('/') || p.contains(QLatin1String("..")) || p.isEmpty())
+        if (p.startsWith('/') || p.startsWith(':') || p.contains("..") || p.isEmpty()
+            || QDir::cleanPath(p) == "." || p.contains(QChar::Null))
             r.error(QStringLiteral("workspace.protected: \"%1\" deve ser relativo à raiz do repositório.").arg(p));
     }
     spec.cleanUntracked = r.boolean(ws, "clean", "workspace", true);

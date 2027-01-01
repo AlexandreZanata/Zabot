@@ -74,6 +74,9 @@ struct OrchestratorState {
     int rsiKept = 0;
     int rsiDiscarded = 0;
     QList<RsiRecord> rsiHistory;
+    qint64 deadlineMs = 0;
+    QJsonObject usage;
+    QJsonObject pendingRef;
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 
@@ -95,6 +98,7 @@ public:
     QString runDir() const { return m_dir; }
     QString path(const QString &rel) const;
 
+    bool recover();
     bool saveState(const OrchestratorState &state);
     static std::optional<OrchestratorState> loadState(const QString &runDir);
 
@@ -114,6 +118,7 @@ public:
 
 private:
     QString m_dir;
+    bool m_healthy = true;
     qint64 m_nextSeq = 1;
 };
 

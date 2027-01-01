@@ -403,7 +403,12 @@ std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObje
                 : rsiObj.value("protected").toArray();
         for (const QJsonValue &pv : prot) {
             const QString s = pv.toString().trimmed();
-            if (!s.isEmpty() && !cfg.rsi.protectedPaths.contains(s))
+            if (s.isEmpty() || s.startsWith('/') || s.startsWith(':') || s.contains("..")
+                || QDir::cleanPath(s) == "." || s.contains(QChar::Null)) {
+                errs->append(QStringLiteral("Caminho protegido inválido no RSI."));
+                continue;
+            }
+            if (!cfg.rsi.protectedPaths.contains(s))
                 cfg.rsi.protectedPaths << s;
         }
     }
@@ -421,6 +426,7 @@ std::optional<OrchestratorConfig> loadOrchestratorConfigFromJson(const QJsonObje
     }
     cfg.maxDepth = qBound(0, lim.value("max_depth").toInt(3), 3);
     cfg.maxHours = qMax(0.0, lim.value("max_hours").toDouble(0.0));
+    cfg.waveTimeoutS = qBound(0, lim.value("wave_timeout_s").toInt(), 604800);
     cfg.turnTimeoutS = qBound(10, lim.value("turn_timeout_s").toInt(900), 86400);
     cfg.maxToolCalls = qBound(0, lim.value("max_tool_calls").toInt(0), 1000);
     cfg.maxWarmSessions = qBound(1, lim.value("max_warm_sessions").toInt(6), 32);

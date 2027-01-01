@@ -46,6 +46,8 @@ struct AgentHealth {
 
 // Loop state of one lane (ADR-0012): lanes run their attempts independently and resume from their own counter.
 struct LaneState {
+    qint64 startedMs = 0;
+    QJsonObject usage;
     int iteration = 0;            // attempts started by the lane
     int consecutiveFailures = 0;  // attempts in a row without a valid candidate (backoff)
 };
@@ -80,6 +82,9 @@ struct RunState {
     int iterationsSinceImprovement = 0;   // attemptsSinceImprovement / lanes
     int attemptsSinceImprovement = 0;     // -1 after loading a run.json written before ADR-0012
 
+    qint64 deadlineMs = 0;
+    QJsonObject usage;
+    QJsonObject pendingRef;
     qint64 createdAtMs = 0;
     qint64 updatedAtMs = 0;
 
@@ -103,6 +108,7 @@ public:
     QString runDir() const { return m_dir; }
     QString path(const QString &rel) const;
 
+    bool recover();
     bool saveState(const RunState &state);
     static std::optional<RunState> loadState(const QString &runDir);
 
@@ -112,6 +118,7 @@ public:
 
 private:
     QString m_dir;
+    bool m_healthy = true;
     qint64 m_nextSeq = 1;
 };
 

@@ -1,3 +1,4 @@
+#include "../goals/RunSupport.h"
 #include "RunStore.h"
 
 #include <QDateTime>
@@ -107,6 +108,8 @@ QJsonObject RunState::toJson() const
         QJsonObject lo;
         lo.insert("iteration", l.iteration);
         lo.insert("consecutive_failures", l.consecutiveFailures);
+        lo.insert("started_ms", l.startedMs);
+        lo.insert("usage", l.usage);
         laneArr.append(lo);
     }
     o.insert("lanes", laneArr);
@@ -147,6 +150,10 @@ QJsonObject RunState::toJson() const
         h.insert(it.key(), a);
     }
     o.insert("agents", h);
+    o.insert("deadline_ms", deadlineMs);
+    o.insert("usage", usage);
+    if (!pendingRef.isEmpty())
+        o.insert("pending_ref", pendingRef);
     return o;
 }
 
@@ -178,6 +185,8 @@ RunState RunState::fromJson(const QJsonObject &o)
         LaneState l;
         l.iteration = lo.value("iteration").toInt();
         l.consecutiveFailures = lo.value("consecutive_failures").toInt();
+        l.startedMs = lo.value("started_ms").toInteger();
+        l.usage = lo.value("usage").toObject();
         s.lanes.append(l);
     }
     const QJsonObject stats = o.value("stats").toObject();
@@ -216,24 +225,22 @@ RunState RunState::fromJson(const QJsonObject &o)
         ah.toolCalls = a.value("tool_calls").toInt();
         s.health.insert(it.key(), ah);
     }
+    s.deadlineMs = o.value("deadline_ms").toInteger();
+    s.usage = o.value("usage").toObject();
+    s.pendingRef = o.value("pending_ref").toObject();
     return s;
 }
 
 RunStore::RunStore(const QString &runDir) : m_dir(runDir)
 {
     QDir().mkpath(m_dir);
-    // Continue the journal numbering on resume.
-    QFile f(path(QStringLiteral("journal.jsonl")));
-    if (f.open(QIODevice::ReadOnly)) {
-        QByteArray last;
-        while (!f.atEnd()) {
-            const QByteArray line = f.readLine().trimmed();
-            if (!line.isEmpty())
-                last = line;
-        }
-        const QJsonObject o = QJsonDocument::fromJson(last).object();
-        m_nextSeq = qint64(o.value("seq").toDouble()) + 1;
-    }
+    m_nextSeq = runs::readJson(path("run.json")).value("checkpoint").toObject().value("next_seq").toInteger(1);
+}
+
+bool RunStore::recover()
+{
+    const auto cp = runs::readJson(path("run.json")).value("checkpoint").toObject();
+    return runs::recover(m_dir, "/journal.jsonl", cp, &m_nextSeq);
 }
 
 QString RunStore::path(const QString &rel) const
@@ -243,11 +250,14 @@ QString RunStore::path(const QString &rel) const
 
 bool RunStore::saveState(const RunState &state)
 {
-    QSaveFile f(path(QStringLiteral("run.json")));
-    if (!f.open(QIODevice::WriteOnly))
+    if (!m_healthy)
         return false;
-    f.write(QJsonDocument(state.toJson()).toJson(QJsonDocument::Indented));
-    return f.commit();
+    auto object = state.toJson();
+    object.insert("checkpoint", runs::offsets(m_dir, "/journal.jsonl", m_nextSeq));
+    m_healthy = runs::writeJson(path("run.json"), object);
+    if (m_healthy && state.status != "running")
+        m_healthy = runs::writeJson(path("report.json"), runs::report(object, state.attempts));
+    return m_healthy;
 }
 
 std::optional<RunState> RunStore::loadState(const QString &runDir)
@@ -271,20 +281,17 @@ void RunStore::appendEvent(const QString &type, const QString &stream, const QJs
     o.insert("version", 1);
     o.insert("at_ms", double(QDateTime::currentMSecsSinceEpoch()));
     o.insert("payload", payload);
-    QFile f(path(QStringLiteral("journal.jsonl")));
-    if (f.open(QIODevice::Append))
-        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+    m_healthy = m_healthy && runs::append(path("journal.jsonl"),
+        QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
 }
 
 void RunStore::appendResult(const HistoryEntry &e)
 {
     const QString p = path(QStringLiteral("results.tsv"));
-    const bool fresh = !QFileInfo::exists(p);
-    QFile f(p);
-    if (!f.open(QIODevice::Append))
-        return;
+    const bool fresh = QFileInfo(p).size() == 0;
+    QByteArray header;
     if (fresh)
-        f.write("iteration\tlane\tagents\tcommit\tmetric\tstatus\treason\tsummary\n");
+        header = "iteration\tlane\tagents\tcommit\tmetric\tstatus\treason\tsummary\n";
     auto clean = [](QString s) {
         s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
         return s.left(300);
@@ -295,7 +302,7 @@ void RunStore::appendResult(const HistoryEntry &e)
             .arg(clean(e.agents), e.commit.left(12),
                  e.metric ? QString::number(*e.metric, 'g', 10) : QStringLiteral("-"),
                  e.status, clean(e.reason), clean(e.summary));
-    f.write(line.toUtf8());
+    m_healthy = m_healthy && runs::append(path("results.tsv"), header + runs::redact(line).toUtf8());
 }
 
 } // namespace zabot::goals

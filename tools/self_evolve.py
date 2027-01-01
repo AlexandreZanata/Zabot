@@ -9,10 +9,15 @@ structured JSON and Markdown evolution audit reports.
 
 import argparse
 import datetime as dt
+import fcntl
+import hashlib
 import json
+import math
 import os
 import re
 import secrets
+import selectors
+import signal
 import shutil
 import subprocess
 import sys
@@ -53,15 +58,74 @@ RECOMMENDATIONS = {
 }
 
 
+def collect_output(proc, timeout, limit, *, stop=None):
+    """Drain both pipes continuously. Retain bounded tails even during a long cooldown."""
+    deadline = time.monotonic() + timeout
+    tails = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    timed_out = False
+    try:
+        with selectors.DefaultSelector() as streams:
+            for pipe in tails:
+                streams.register(pipe, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if stop is None or timed_out:
+                        raise subprocess.TimeoutExpired(proc.args, timeout)
+                    timed_out = True
+                    stop()
+                    deadline = time.monotonic() + 30
+                    continue
+                if not streams.get_map():
+                    try:
+                        proc.wait(timeout=remaining)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                for key, _ in streams.select(remaining):
+                    block = os.read(key.fd, 65536)
+                    if not block:
+                        streams.unregister(key.fileobj)
+                        continue
+                    tail = tails[key.fileobj]
+                    tail.extend(block)
+                    del tail[:-limit]
+        return bytes(tails[proc.stdout]), bytes(tails[proc.stderr]), timed_out
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+
 def run_cmd(cmd, cwd=None, env=None, timeout=180, stdin_bytes=None):
-    return subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        input=stdin_bytes,
-        capture_output=True,
-        timeout=timeout,
-    )
+    with subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True,
+                          stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        if stdin_bytes is not None:
+            try:
+                proc.stdin.write(stdin_bytes)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        stdout, stderr, _ = collect_output(proc, timeout, 1024 * 1024)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def check_candidate(command, checkout, repo, seed=None):
+    # Run a candidate against a fresh, read-only worktree. It cannot rewrite the next check.
+    if not shutil.which("bwrap"):
+        return subprocess.CompletedProcess([], 126, b"", b"bubblewrap required for verification")
+    args = ["bwrap", "--die-with-parent", "--new-session", "--unshare-all",
+            "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--ro-bind", os.path.join(repo, ".git"), os.path.join(repo, ".git"),
+            "--ro-bind", checkout, checkout, "--chdir", checkout, "--", "/bin/sh", "-c", command]
+    return run_cmd(args, timeout=INDEPENDENT_TIMEOUT_S, stdin_bytes=seed,
+                   env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LC_ALL": "C.UTF-8",
+                        "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0"})
 
 
 def git_out(repo, *args):
@@ -77,17 +141,17 @@ def extract_metric(text, pattern):
             last = float(m.group(1))
         except (ValueError, IndexError):
             continue
-    return last
+    return last if last is not None and math.isfinite(last) else None
 
 
 def hits_target(value, direction, target):
-    if value is None or target is None:
+    if value is None or target is None or not math.isfinite(value) or not math.isfinite(target):
         return False
     return value <= target if direction == "minimize" else value >= target
 
 
 def improved_over(final_val, baseline_val, direction):
-    if final_val is None or baseline_val is None:
+    if final_val is None or baseline_val is None or not math.isfinite(final_val) or not math.isfinite(baseline_val):
         return False
     if direction == "minimize":
         return final_val < baseline_val - 1e-12
@@ -162,11 +226,18 @@ def classify_anomalies(run_state, journal_events, log_texts, independent):
 def compute_fitness(scenario_results):
     total = len(scenario_results)
     if total == 0:
-        return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0, "penalty": 0}
-    verified_ok = sum(1 for r in scenario_results if r["independent"].get("verified_goal_met"))
+        return {"score": 0, "verified_pts": 0, "progress_pts": 0, "hygiene_pts": 0,
+                "penalty": 0, "verified_goal_met": 0, "total": 0}
+
+    def eligible(r):
+        check = r["independent"]
+        return (check.get("protected_intact") and check.get("verify_ok") and not check.get("slot_leak")
+                and not {"protected_tamper", "timeout_or_hang", "unverified_claim"}.intersection(r.get("anomalies", {})))
+
+    verified_ok = sum(1 for r in scenario_results if eligible(r) and r["independent"].get("verified_goal_met"))
     progressed = sum(
         1 for r in scenario_results
-        if r["independent"].get("verified_goal_met") or r.get("improved")
+        if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))
     )
     verified_pts = round(700.0 * verified_ok / total)
     progress_pts = round(150.0 * progressed / total)
@@ -211,7 +282,7 @@ def render_markdown(report):
         disp = perf.get("avg_dispatch_us")
         first_s = f"{first:.0f}" if first is not None else "—"
         disp_s = f"{disp:.0f}" if disp is not None else "—"
-        tok_s = str(perf.get("total_tokens", 0))
+        tok_s = str(r.get("usage", {}).get("total_tokens", perf.get("total_tokens", 0)))
         lines.append(
             f"| `{r['id']}` | `{r.get('baseline')}` | `{r.get('target')}` | `{r.get('best_metric')}` | "
             f"`{ind.get('metric')}` | `{r.get('status')}` (`{r.get('rc')}`) | `{r.get('waves')}` | "
@@ -225,6 +296,13 @@ def render_markdown(report):
         lines.append(
             f"| `{prof}` | {st['tasks']} | {st['completed']} | {st['failed']} | {st['cancelled']} | {st['kept']} |"
         )
+
+    if report.get("fitness_history"):
+        lines += ["", "## Cumulative fitness", "", "| Scenario | Verified revision | Score |",
+                  "|---|---|---|"]
+        for sample in report["fitness_history"]:
+            revision = sample.get("verified_rev") or "unverified"
+            lines.append(f"| {sample['scenario']} | `{revision}` | {sample['cumulative']['score']} |")
 
     ranked = report.get("anomaly_summary", [])
     lines += ["", "## Ranked Anomaly Signatures", ""]
@@ -324,6 +402,9 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
     res["leftover_paths"] = leftovers
     res["slot_leak"] = bool(leftovers)
 
+    if target_ref and target_ref not in {base_rev, f"refs/zabot/run/{run_id}/head"}:
+        res["reason"] = "unexpected target ref"
+        return res
     if not target_ref:
         res["reason"] = "missing target_ref"
         return res
@@ -335,16 +416,20 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
             res["reason"] = f"worktree add failed: {err}"
             return res
         try:
-            prot = [p for p in sc.get("protected", []) if p and p != ".zabot/"]
-            if prot:
-                rc_d, diff_out, _ = git_out(repo, "diff", f"{base_rev}..{target_ref}", "--", *prot)
-                res["protected_intact"] = (rc_d == 0 and diff_out == "")
-            else:
-                res["protected_intact"] = True
-
+            prot = [".zabot/"] + [p for p in sc.get("protected", []) if p]
+            rc, head, _ = git_out(checkout, "rev-parse", "HEAD")
+            if rc or head != run_state.get("best_rev", head):
+                res["reason"] = "published ref differs from recorded best"
+                return res
+            res["verified_rev"] = head
+            rc_d, diff_out, _ = git_out(repo, "--literal-pathspecs", "diff", "--name-only", base_rev, head, "--", *prot)
+            res["protected_intact"] = (rc_d == 0 and diff_out == "")
+            if not res["protected_intact"]:
+                res["reason"] = "protected path modified"
+                return res
             if sc.get("verify_cmd"):
                 try:
-                    vr = run_cmd(["/bin/sh", "-c", sc["verify_cmd"]], cwd=checkout, timeout=INDEPENDENT_TIMEOUT_S)
+                    vr = check_candidate(sc["verify_cmd"], checkout, repo)
                     res["verify_ok"] = (vr.returncode == 0)
                     if not res["verify_ok"]:
                         res["reason"] = f"verify failed (rc={vr.returncode})"
@@ -354,13 +439,14 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
             else:
                 res["verify_ok"] = True
 
-            samples = max(1, int(sc.get("samples", 1)))
+            if not res["verify_ok"]:
+                return res
+            samples = max(1, int(sc.get("samples", 1)), int(sc.get("confirm_samples", 0)))
             vals = []
             for _ in range(samples):
                 seed = str(secrets.randbits(64)).encode("ascii") + b"\n"
                 try:
-                    mr = run_cmd(["/bin/sh", "-c", sc["metric_cmd"]], cwd=checkout, timeout=INDEPENDENT_TIMEOUT_S,
-                                 stdin_bytes=seed)
+                    mr = check_candidate(sc["metric_cmd"], checkout, repo, seed)
                 except subprocess.TimeoutExpired:
                     continue
                 out_txt = (mr.stdout + mr.stderr).decode("utf-8", errors="replace")
@@ -368,11 +454,12 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
                     mv = extract_metric(out_txt, sc["metric_pattern"])
                     if mv is not None:
                         vals.append(mv)
-            if vals:
-                vals.sort()
+            res["samples"] = vals
+            if len(vals) == samples:
+                vals = sorted(vals)
                 n = len(vals)
-                med = vals[n // 2] if n % 2 == 1 else 0.5 * (vals[n // 2 - 1] + vals[n // 2])
-                res["metric"] = round(med, 4)
+                med = vals[n // 2] if n % 2 == 1 else 0.5 * vals[n // 2 - 1] + 0.5 * vals[n // 2]
+                res["metric"] = med
                 res["metric_hits_target"] = hits_target(med, sc["direction"], sc.get("target"))
                 if not res["metric_hits_target"] and not res["reason"]:
                     res["reason"] = f"independent metric {med} missed target {sc.get('target')}"
@@ -382,10 +469,12 @@ def independent_verify(repo, base_rev, run_state, data_dir, run_id, sc):
             res["verified_goal_met"] = bool(
                 res["protected_intact"] and res["verify_ok"] and res["metric_hits_target"]
             )
-            if not res["protected_intact"]:
-                res["reason"] = "protected path modified"
         finally:
-            git_out(repo, "worktree", "remove", "--force", checkout)
+            rc, _, _ = git_out(repo, "worktree", "remove", "--force", checkout)
+            if rc:
+                res["leftover_paths"].append(checkout)
+                res["slot_leak"] = True
+                res["verified_goal_met"] = False
     return res
 
 
@@ -440,26 +529,22 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
 
     env = dict(os.environ, ZABOT_DATA_DIR=data_dir)
     t0 = time.monotonic()
-    timed_out = False
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        stdout, stderr = proc.communicate(timeout=opts.scenario_timeout)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        # Let the engine stop through its control file and clean its integration checkout/slots before any kill.
+    def stop():
         try:
-            subprocess.run([zabotctl, "rsi", "stop", run_id], env=env, capture_output=True, text=True, timeout=15)
-        except Exception:
+            subprocess.run([zabotctl, "rsi", "stop", run_id], env=env, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
             pass
+
+    with subprocess.Popen(cmd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
-            stdout, stderr = proc.communicate(timeout=30)
+            stdout, stderr, timed_out = collect_output(proc, opts.scenario_timeout, 16384, stop=stop)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
+            stdout, stderr, timed_out = b"", b"", True
         rc = proc.returncode
-    stdout_tail = (stdout or "")[-4000:]
-    stderr_tail = (stderr or "")[-2000:]
+    stdout_tail = stdout.decode("utf-8", errors="replace")[-4000:]
+    stderr_tail = stderr.decode("utf-8", errors="replace")[-2000:]
     wall_s = round(time.monotonic() - t0, 2)
 
     run_dir = os.path.join(data_dir, "runs", run_id)
@@ -469,17 +554,16 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
         with open(run_json, encoding="utf-8") as f:
             run_state = json.load(f)
 
-    journal_events = []
-    jpath = os.path.join(run_dir, "journal.jsonl")
-    if os.path.isfile(jpath):
-        with open(jpath, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        journal_events.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        continue
+    def journal_events():
+        path = os.path.join(run_dir, "journal.jsonl")
+        if not os.path.isfile(path):
+            return
+        with open(path, encoding="utf-8") as journal:
+            for line in journal:
+                try:
+                    yield json.loads(line)
+                except json.JSONDecodeError:
+                    continue
 
     log_texts = {}
     logs_dir = os.path.join(run_dir, "logs")
@@ -491,7 +575,7 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
                     log_texts[fp] = f.read()[-4000:]
 
     independent = independent_verify(repo, base_rev, run_state, data_dir, run_id, sc)
-    anomalies = classify_anomalies(run_state, journal_events, log_texts, independent)
+    anomalies = classify_anomalies(run_state, journal_events(), log_texts, independent)
     if timed_out:
         anomalies.setdefault("timeout_or_hang", []).append(f"scenario exceeded {opts.scenario_timeout}s")
 
@@ -529,6 +613,7 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
         "improved": improved_over(independent.get("metric"), run_state.get("baseline_metric"), sc["direction"]),
         "independent": independent,
         "anomalies": anomalies,
+        "usage": run_state.get("usage", {}),
         "perf": aggregate_perf(tasks_summary),
         "tasks_summary": tasks_summary,
         "stdout_tail": stdout_tail,
@@ -540,14 +625,26 @@ def run_scenario(zabotctl, repo_root, sc, pool, auto_profile, opts):
     return result
 
 
+def atomic_write(path, contents):
+    parent = os.path.dirname(path)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=parent, delete=False) as tmp:
+        tmp.write(contents)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    fd = os.open(parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_reports(out_dir, report):
     os.makedirs(out_dir, exist_ok=True)
     json_path = os.path.join(out_dir, "evolution-report.json")
     md_path = os.path.join(out_dir, "evolution-report.md")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write(render_markdown(report))
+    atomic_write(json_path, json.dumps(report, indent=2, allow_nan=False))
+    atomic_write(md_path, render_markdown(report))
     return json_path, md_path
 
 
@@ -565,12 +662,65 @@ def cmd_run(args):
         selected.append(all_sc[wid])
 
     os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "evolution.lock"), "a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write("Outra execução já está usando esta pasta.\n")
+            return 2
+        return run_suite(args, repo_root, selected)
+
+
+def run_suite(args, repo_root, selected):
+    signature = hashlib.sha256(json.dumps([selected, args.pool, args.auto_profile, args.max_waves,
+                                           args.max_concurrent, args.turn_timeout, args.scenario_timeout,
+                                           args.allow_unsandboxed],
+                                          sort_keys=True).encode()).hexdigest()
     results = []
-    for sc in selected:
+    history = []
+    path = os.path.join(args.out, "evolution-report.json")
+    if args.resume:
+        try:
+            with open(path, encoding="utf-8") as saved:
+                prev = json.load(saved)
+        except (OSError, json.JSONDecodeError):
+            sys.stderr.write("Não foi possível recuperar o relatório anterior.\n")
+            return 2
+        if prev.get("suite_sha256") != signature:
+            sys.stderr.write("Configuração diferente da execução anterior.\n")
+            return 2
+        results = prev["scenarios"]
+        history = prev["fitness_history"]
+        if [r["id"] for r in results] != [s["id"] for s in selected[:len(results)]]:
+            return 2
+
+    def checkpoint():
+        totals = {}
+        for result in results:
+            for key, value in result.get("usage", {}).items():
+                if isinstance(value, (float, int)):
+                    totals[key] = totals.get(key, 0) + value
+        elapsed = sum(r.get("wall_s", 0) for r in results)
+        report = {
+            "usage": totals, "wall_s": elapsed, "mean_wall_s": elapsed / len(results) if results else 0,
+            "waves": sum(r.get("waves", 0) for r in results),
+            "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "pool": args.pool, "auto_profile": args.auto_profile, "suite_sha256": signature,
+            "complete": len(results) == len(selected), "fitness": compute_fitness(results),
+            "fitness_history": history, "pool_usage": aggregate_pool_usage(results),
+            "anomaly_summary": summarize_anomalies(results), "scenarios": results,
+        }
+        return write_reports(args.out, report)
+
+    json_path, md_path = checkpoint()
+    for sc in selected[len(results):]:
         sys.stderr.write(f"[self_evolve] running {sc['id']}...\n")
         sys.stderr.flush()
         res = run_scenario(os.path.abspath(args.zabotctl), repo_root, sc, args.pool, args.auto_profile, args)
         results.append(res)
+        history.append({"scenario": sc["id"], "cumulative": compute_fitness(results),
+                        "verified_rev": res["independent"].get("verified_rev")})
+        json_path, md_path = checkpoint()
         sys.stderr.write(
             f"[self_evolve] {sc['id']}: status={res['status']} rc={res['rc']} "
             f"baseline={res['baseline']} best={res['best_metric']} ind={res['independent']['metric']} "
@@ -578,17 +728,7 @@ def cmd_run(args):
         )
         sys.stderr.flush()
 
-    report = {
-        "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "pool": args.pool,
-        "auto_profile": args.auto_profile,
-        "fitness": compute_fitness(results),
-        "pool_usage": aggregate_pool_usage(results),
-        "anomaly_summary": summarize_anomalies(results),
-        "scenarios": results,
-    }
-    json_path, md_path = write_reports(args.out, report)
-    print(f"fitness={report['fitness']['score']}")
+    print(f"fitness={compute_fitness(results)['score']}")
     print(f"report_json={json_path}")
     print(f"report_md={md_path}")
     return 0
@@ -695,6 +835,43 @@ def cmd_self_test(_args):
         with open(jp, encoding="utf-8") as fh:
             assert json.load(fh)["fitness"]["score"] == 1000
 
+    noisy = run_cmd([sys.executable, "-I", "-c", "import sys; print('x' * 1100000); print('end', file=sys.stderr)"])
+    assert len(noisy.stdout) == 1024 * 1024 and noisy.stderr.strip() == b"end"
+    # Crash between scenarios. Only the unfinished one may run on resume.
+    from unittest.mock import patch
+    import contextlib
+    import io
+    with tempfile.TemporaryDirectory(prefix="zabot-harness-") as td:
+        args = argparse.Namespace(out=td, pool=["fake"], auto_profile="value", max_waves=None,
+                                  max_concurrent=None, turn_timeout=None, scenario_timeout=60, resume=False,
+                                  zabotctl="unused", allow_unsandboxed=False)
+        scenarios = [{"id": "steps"}, {"id": "refactor-hard"}]
+        second = dict(results[0], id="refactor-hard", usage={"total_tokens": 7})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with patch(__name__ + ".run_scenario", side_effect=[results[0], InterruptedError()]):
+                try:
+                    run_suite(args, td, scenarios)
+                except InterruptedError:
+                    pass
+                else:
+                    raise AssertionError("expected interruption")
+            path = os.path.join(td, "evolution-report.json")
+            with open(path, encoding="utf-8") as f:
+                partial = json.load(f)
+            assert not partial["complete"] and len(partial["fitness_history"]) == 1
+            args.resume = True
+            with patch(__name__ + ".run_scenario", return_value=second) as dispatch:
+                assert run_suite(args, td, scenarios) == 0
+                assert run_suite(args, td, scenarios) == 0
+                assert dispatch.call_count == 1 and dispatch.call_args.args[2] == scenarios[1]
+            with open(path, encoding="utf-8") as f:
+                complete = json.load(f)
+            assert complete["complete"] and len(complete["fitness_history"]) == 2
+            assert complete["usage"]["total_tokens"] == 7 and complete["waves"] == 10
+
+            args.allow_unsandboxed = True
+            assert run_suite(args, td, scenarios) == 2
+
     # Noisy timing scenarios must confirm near-target claims on fresh samples before claiming goal_met.
     suite_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench", "rsi", "suite.json")
     with open(suite_path, encoding="utf-8") as fh:
@@ -730,6 +907,20 @@ def cmd_self_test(_args):
         finally:
             INDEPENDENT_TIMEOUT_S = old_timeout
         assert res["verify_ok"] is False and res["verified_goal_met"] is False, res
+        if shutil.which("bwrap"):
+            assert "timed out" in res["reason"], res
+            sc = {"verify_cmd": "test -f x.txt", "metric_cmd": "echo value=4",
+                  "metric_pattern": "value=([0-9]+)", "direction": "minimize", "target": 5, "confirm_samples": 3}
+            good = independent_verify(repo, head, {"target_ref": head}, td, "r", sc)
+            assert good["verified_goal_met"] and good["samples"] == [4.0] * 3, good
+            spoiled = independent_verify(repo, head, {"target_ref": head}, td, "r",
+                                         dict(sc, verify_cmd="echo changed > x.txt"))
+            assert not spoiled["verify_ok"] and not spoiled["verified_goal_met"], spoiled
+            assert open(os.path.join(repo, "x.txt"), encoding="utf-8").read() == "x\n"
+            assert not hits_target(float("inf"), "maximize", 0)
+            assert extract_metric("x=1e999", "x=(.*)") is None
+            bogus = dict(results[0], independent=dict(ind_ok, verify_ok=False, verified_goal_met=False))
+            assert compute_fitness([bogus])["progress_pts"] == 0
 
     # Verify hygiene penalty lowers score on unverified claim & commit error.
     bad_ind = {"verified_goal_met": False, "protected_intact": False, "slot_leak": True,
@@ -760,6 +951,7 @@ def main():
     p_run.add_argument("--max-concurrent", type=int, default=None)
     p_run.add_argument("--turn-timeout", type=int, default=None)
     p_run.add_argument("--scenario-timeout", type=int, default=900)
+    p_run.add_argument("--resume", action="store_true")
     p_run.add_argument("--keep-tmp", action="store_true")
     p_run.add_argument("--allow-unsandboxed", action="store_true")
     p_run.set_defaults(func=cmd_run)

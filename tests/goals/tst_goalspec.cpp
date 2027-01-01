@@ -2,6 +2,7 @@
 
 #include "core/goals/GoalEngine.h"
 #include "core/goals/GoalSpec.h"
+#include "core/goals/RunSupport.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -56,6 +57,40 @@ private slots:
         QFile f(m_dir.filePath(QStringLiteral("instrucoes.md")));
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("# instruções\n");
+    }
+
+    void durableRunFiles()
+    {
+        namespace runs = zabot::runs;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("state.json");
+        QJsonObject env{{"TEST_API_KEY", "sentinel"}, {"mode", "normal"}};
+        QJsonObject state{{"profiles", QJsonArray{env}}, {"text", "Bearer sentinel"}, {"total_tokens", 3}};
+        QVERIFY(runs::writeJson(path, state));
+        const auto saved = runs::readJson(path);
+        QVERIFY(!QJsonDocument(saved).toJson().contains("sentinel"));
+        QCOMPARE(saved["total_tokens"].toInt(), 3);
+        QCOMPARE(saved["profiles"].toArray().first().toObject()["mode"].toString(), QStringLiteral("normal"));
+        const QString log = dir.filePath("test.log");
+        runs::appendLog(log, QByteArray(1024 * 1024, 'x'));
+        runs::appendLog(log, "password=sentinel\n");
+        QCOMPARE(QFileInfo(log + ".1").size(), 1024 * 1024);
+        QFile f(log);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("password=[redacted]\n"));
+
+        const QString journal = dir.filePath("journal.jsonl");
+        QVERIFY(runs::append(journal, "{\"seq\":1}\n"));
+        const auto cp = runs::offsets(dir.path(), "/journal.jsonl", 2);
+        QVERIFY(runs::append(journal, "{\"seq\":2"));
+        qint64 seq = 0;
+        QVERIFY(runs::recover(dir.path(), "/journal.jsonl", cp, &seq));
+        QCOMPARE(seq, 2);
+        QCOMPARE(QFileInfo(journal).size(), cp.value("journal_bytes").toInteger());
+        QVERIFY(QFile::resize(journal, 2));
+        QVERIFY(!runs::recover(dir.path(), "/journal.jsonl", cp, &seq));
+        QCOMPARE(QFileInfo(journal).size(), 2);
     }
 
     void acceptsValidSpec()

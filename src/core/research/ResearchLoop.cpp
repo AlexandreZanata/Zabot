@@ -1,3 +1,5 @@
+#include "../goals/RunSupport.h"
+#include "../goals/RunStore.h"
 #include "ResearchLoop.h"
 
 #include "../goals/Git.h"
@@ -28,14 +30,6 @@ namespace {
 
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 
-QString dataDir()
-{
-    const QString env = qEnvironmentVariable("ZABOT_DATA_DIR").trimmed();
-    if (!env.isEmpty())
-        return env;
-    return QDir::homePath() + QStringLiteral("/.local/share/zabot-orq");
-}
-
 QString sanitizeId(QString s)
 {
     s = s.toLower();
@@ -56,11 +50,6 @@ bool writeTextAtomic(const QString &path, const QString &text)
     return f.commit();
 }
 
-bool writeJsonAtomic(const QString &path, const QJsonObject &obj)
-{
-    return writeTextAtomic(path, QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented)));
-}
-
 QString tailText(const QByteArray &raw, qsizetype maxChars = 600)
 {
     QString t = QString::fromUtf8(raw).trimmed();
@@ -74,7 +63,8 @@ QString tailText(const QByteArray &raw, qsizetype maxChars = 600)
 
 QString researchRunsRoot()
 {
-    return dataDir() + QStringLiteral("/research");
+    const auto root = goals::dataRoot();
+    return root.isEmpty() ? QString() : root + "/research";
 }
 
 QJsonObject ResearchConfig::toJson() const
@@ -101,6 +91,7 @@ QJsonObject ResearchConfig::toJson() const
         { QStringLiteral("verify_command"), base.verifyCommand },
         { QStringLiteral("sandbox_enabled"), base.sandboxEnabled() },
     };
+    o.insert("orchestrator", snapshot);
     if (base.metricTarget)
         o.insert(QStringLiteral("target"), *base.metricTarget);
     return o;
@@ -135,6 +126,8 @@ QJsonObject ResearchState::toJson() const
         o.insert(QStringLiteral("baseline_metric"), *baselineMetric);
     if (bestProvenMetric)
         o.insert(QStringLiteral("best_proven_metric"), *bestProvenMetric);
+    o.insert("deadline_ms", deadlineMs);
+    o.insert("usage", usage);
     return o;
 }
 
@@ -163,6 +156,8 @@ ResearchState ResearchState::fromJson(const QJsonObject &o)
         s.activePaperIds.append(v.toString());
     s.createdAtMs = qint64(o.value(QStringLiteral("created_at_ms")).toDouble());
     s.updatedAtMs = qint64(o.value(QStringLiteral("updated_at_ms")).toDouble());
+    s.deadlineMs = o.value("deadline_ms").toInteger();
+    s.usage = o.value("usage").toObject();
     return s;
 }
 
@@ -175,6 +170,9 @@ QString ResearchLoop::newRunId(const QString &domain)
 
 std::optional<ResearchState> ResearchLoop::loadState(const QString &runDir)
 {
+    const auto state = runs::readJson(runDir + "/checkpoint.json").value("state").toObject();
+    if (!state.isEmpty())
+        return ResearchState::fromJson(state);
     QFile f(runDir + QStringLiteral("/research-state.json"));
     if (!f.open(QIODevice::ReadOnly))
         return std::nullopt;
@@ -199,10 +197,6 @@ ResearchLoop::ResearchLoop(ResearchConfig cfg, Options opts, QObject *parent)
     const QString root = m_opts.runsFolder.isEmpty() ? researchRunsRoot() : m_opts.runsFolder;
     m_runDir = root + QLatin1Char('/') + m_state.runId;
     m_state.targetRef = QStringLiteral("refs/zabot/research/%1/head").arg(m_state.runId);
-    m_deadlineTimer.setSingleShot(true);
-    connect(&m_deadlineTimer, &QTimer::timeout, this, [this]() {
-        requestStop(QStringLiteral("tempo limite total atingido"), QStringLiteral("limit_reached"));
-    });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
         checkControlFiles();
     });
@@ -227,31 +221,95 @@ ResearchLoop::~ResearchLoop()
 
 void ResearchLoop::say(const QString &line)
 {
-    emit log(line);
+    emit log(runs::redact(line));
 }
 
 void ResearchLoop::appendEvent(const QString &type, const QJsonObject &payload)
 {
     QDir().mkpath(m_runDir);
-    QFile f(m_runDir + QStringLiteral("/research-journal.jsonl"));
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Append))
-        return;
     const QJsonObject ev{
         { QStringLiteral("seq"), double(m_nextSeq++) },
         { QStringLiteral("event_id"), QUuid::createUuid().toString(QUuid::WithoutBraces) },
         { QStringLiteral("type"), type },
         { QStringLiteral("stream_id"), QStringLiteral("research:%1").arg(m_state.runId) },
         { QStringLiteral("recorded_at_ms"), double(nowMs()) },
-        { QStringLiteral("payload"), payload },
+        { QStringLiteral("payload"), runs::redactFields(payload) },
     };
-    f.write(QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
+    m_storageFailed = m_storageFailed || !runs::append(m_runDir + "/research-journal.jsonl",
+        QJsonDocument(ev).toJson(QJsonDocument::Compact) + '\n');
 }
 
-void ResearchLoop::saveAll()
+bool ResearchLoop::publishHead(const QString &expected)
+{
+    const auto current = util::git(m_state.repoRoot, {"rev-parse", "--verify", m_state.targetRef});
+    if (!current.ok() || current.text() != m_state.bestProvenRev) {
+        const auto actual = current.ok() ? current.text() : QString();
+        if (actual != expected || !util::git(m_state.repoRoot, {"update-ref", m_state.targetRef,
+                                                               m_state.bestProvenRev, expected}).ok())
+            return false;
+    }
+    m_publishedRev = m_state.bestProvenRev;
+    return true;
+}
+
+bool ResearchLoop::saveAll()
 {
     m_state.updatedAtMs = nowMs();
-    writeJsonAtomic(m_runDir + QStringLiteral("/research-state.json"), m_state.toJson());
-    m_archive.save(m_runDir + QStringLiteral("/archive.json"));
+    QJsonObject cooldown;
+    for (auto it = m_profileCooldownUntilMs.cbegin(); it != m_profileCooldownUntilMs.cend(); ++it)
+        cooldown.insert(it.key(), it.value());
+    const auto state = m_state.toJson();
+    const auto archive = m_archive.toJson();
+    const QJsonObject cp{{"state", state}, {"archive", archive}, {"previous_rev", m_publishedRev},
+                         {"epoch_active", m_epochInFlight || m_resumeEpoch}, {"epoch_started_ms", m_epochStartedMs},
+                         {"cooldown", cooldown}, {"config", m_cfg.toJson()},
+                         {"offsets", runs::offsets(m_runDir, "/research-journal.jsonl", m_nextSeq)}};
+    // The bundle is authoritative. The two legacy views and the Git ref can be rebuilt from it.
+    if (m_storageFailed || !runs::writeJson(m_runDir + "/checkpoint.json", cp)
+        || (m_publishedRev != m_state.bestProvenRev && !publishHead(m_publishedRev))
+        || !runs::writeJson(m_runDir + "/research-state.json", state)
+        || !runs::writeJson(m_runDir + "/archive.json", archive)
+        || (m_finished && !runs::writeJson(m_runDir + "/report.json", runs::report(state, m_state.epoch)))) {
+        m_storageFailed = true;
+        say(QStringLiteral("Falha no checkpoint ou conflito na referência da pesquisa."));
+        if (!m_finished)
+            finish("failed", QStringLiteral("Falha de persistência."), ExitFailed);
+        return false;
+    }
+    return true;
+}
+
+bool ResearchLoop::restore(QString *error)
+{
+    const auto cp = runs::readJson(m_runDir + "/checkpoint.json");
+    const auto state = ResearchState::fromJson(cp.value("state").toObject());
+    const auto archive = cp.value("archive").toObject();
+    if (state.runId != m_state.runId || state.targetRef != m_state.targetRef || state.repoRoot != m_state.repoRoot
+        || state.status == "goal_met" || state.baseRev.isEmpty() || state.bestProvenRev.isEmpty()
+        || cp.value("config").toObject() != m_cfg.toJson() || !cp.value("offsets").isObject()
+        || archive.value("islands").toArray().size() != m_cfg.numIslands) {
+        if (error) *error = QStringLiteral("Checkpoint inválido, incompatível ou já concluído.");
+        return false;
+    }
+    m_state = state;
+    if (!runs::recover(m_runDir, "/research-journal.jsonl", cp.value("offsets").toObject(), &m_nextSeq)
+        || !runs::writeJson(m_runDir + "/archive.json", archive)
+        || !publishHead(cp.value("previous_rev").toString())) {
+        if (error) *error = QStringLiteral("Diário incompleto ou referência divergente.");
+        return false;
+    }
+    const auto loaded = ProgramArchive::load(m_runDir + "/archive.json", error);
+    if (!loaded)
+        return false;
+    m_archive = *loaded;
+    m_resumeEpoch = cp.value("epoch_active").toBool();
+    m_epochStartedMs = cp.value("epoch_started_ms").toInteger();
+    const auto cooldown = cp.value("cooldown").toObject();
+    for (auto it = cooldown.begin(); it != cooldown.end(); ++it)
+        m_profileCooldownUntilMs.insert(it.key(), it.value().toInteger());
+    m_state.status = "running";
+    m_state.stopReason.clear();
+    return true;
 }
 
 void ResearchLoop::checkControlFiles()
@@ -284,6 +342,10 @@ bool ResearchLoop::targetMet(double value) const
 
 bool ResearchLoop::start(QString *error)
 {
+    if (!runs::validId(m_state.runId) || QFileInfo(m_runDir).isSymLink() || researchRunsRoot().isEmpty()) {
+        if (error) *error = QStringLiteral("Identificador ou diretório de pesquisa inválido.");
+        return false;
+    }
     if (m_cfg.base.projectPath.isEmpty() || !QFileInfo(m_cfg.base.projectPath).isDir()) {
         if (error)
             *error = QStringLiteral("Diretorio do projeto invalido: %1").arg(m_cfg.base.projectPath);
@@ -334,6 +396,11 @@ bool ResearchLoop::start(QString *error)
         return false;
     }
 
+    if (runs::redactFields(m_cfg.toJson()) != m_cfg.toJson()) {
+        if (error) *error = QStringLiteral("Remova as credenciais da configuração. Use o ambiente do processo.");
+        return false;
+    }
+
     // Resolve repository root and HEAD commit without blocking UI (CLI worker startup).
     const util::CommandResult top = util::git(m_cfg.base.projectPath, { QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel") });
     if (!top.ok()) {
@@ -355,25 +422,41 @@ bool ResearchLoop::start(QString *error)
     m_state.bestProvenRev = m_state.baseRev;
     m_state.createdAtMs = nowMs();
 
-    util::git(m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, m_state.baseRev });
-    writeJsonAtomic(m_runDir + QStringLiteral("/config.json"), m_cfg.toJson());
-    saveAll();
-    appendEvent(QStringLiteral("research.run_started"), QJsonObject{
-        { QStringLiteral("run_id"), m_state.runId },
-        { QStringLiteral("domain"), m_state.domain },
-        { QStringLiteral("num_islands"), m_cfg.numIslands },
-        { QStringLiteral("waves_per_epoch"), m_cfg.wavesPerEpoch },
-        { QStringLiteral("max_epochs"), m_cfg.maxEpochs },
-        { QStringLiteral("papers"), QJsonArray::fromStringList(m_state.activePaperIds) },
-        { QStringLiteral("base_rev"), m_state.baseRev },
-        { QStringLiteral("counterproof_enabled"), !m_cfg.counterproofCommand.trimmed().isEmpty() },
-    });
-
-    m_watcher.addPath(m_runDir + QStringLiteral("/control"));
-    if (m_cfg.base.maxHours > 0.0) {
-        const qint64 ms = qint64(std::llround(m_cfg.base.maxHours * 3600.0 * 1000.0));
-        m_deadlineTimer.start(int(std::min<qint64>(ms, 24LL * 3600 * 1000 * 20)));
+    if (m_opts.resume) {
+        if (!restore(error))
+            return false;
+        appendEvent("research.run_resumed", {{"epoch", m_state.epoch}, {"epoch_active", m_resumeEpoch}});
+    } else {
+        if (QFileInfo::exists(m_runDir + "/checkpoint.json") || QFileInfo::exists(m_runDir + "/research-state.json")
+            || util::git(m_state.repoRoot, {"rev-parse", "--verify", m_state.targetRef}).ok()
+            || !runs::writeJson(m_runDir + "/config.json", m_cfg.toJson())) {
+            if (error) *error = QStringLiteral("Não foi possível criar o run. Confira o ID ou use resume.");
+            return false;
+        }
+        appendEvent(QStringLiteral("research.run_started"), QJsonObject{
+            { QStringLiteral("run_id"), m_state.runId },
+            { QStringLiteral("domain"), m_state.domain },
+            { QStringLiteral("num_islands"), m_cfg.numIslands },
+            { QStringLiteral("waves_per_epoch"), m_cfg.wavesPerEpoch },
+            { QStringLiteral("max_epochs"), m_cfg.maxEpochs },
+            { QStringLiteral("papers"), QJsonArray::fromStringList(m_state.activePaperIds) },
+            { QStringLiteral("base_rev"), m_state.baseRev },
+            { QStringLiteral("counterproof_enabled"), !m_cfg.counterproofCommand.trimmed().isEmpty() },
+        });
     }
+    m_state.deadlineMs = runs::deadline(m_state.createdAtMs, m_cfg.base.maxHours);
+    if (!saveAll()) {
+        if (error) *error = QStringLiteral("Não foi possível salvar o checkpoint.");
+        return false;
+    }
+    QFile::remove(m_runDir + "/control/stop");
+    m_watcher.addPath(m_runDir + "/control");
+    runs::heartbeat(m_heartbeat, m_runDir);
+    runs::armDeadline(m_deadlineTimer, m_state.deadlineMs, [this]() {
+        requestStop(QStringLiteral("Tempo limite total atingido."), "limit_reached");
+    });
+    if (m_finished)
+        return true;
 
     say(QStringLiteral("Pesquisa RSI %1 iniciada (dominio=%2, ilhas=%3, papers=%4, contraprova=%5).")
             .arg(m_state.runId, m_state.domain)
@@ -390,6 +473,8 @@ void ResearchLoop::requestStop(const QString &reason, const QString &status)
     if (m_finished || m_stopRequested)
         return;
     m_stopRequested = true;
+    m_stopStatus = status;
+    m_stopReason = reason;
     say(QStringLiteral("Parando pesquisa %1: %2").arg(m_state.runId, reason));
     if (m_activeCounterproof) {
         m_activeCounterproof->cancel();
@@ -483,14 +568,26 @@ void ResearchLoop::startNextEpoch()
     checkControlFiles();
     if (m_stopRequested || m_finished)
         return;
-    if (m_cfg.maxEpochs > 0 && m_state.epoch >= m_cfg.maxEpochs) {
+    if (m_cfg.base.rsi.stopOnGoal && m_state.bestProvenMetric && targetMet(*m_state.bestProvenMetric)) {
+        finish("goal_met", QStringLiteral("Meta já comprovada."), ExitGoalMet);
+        return;
+    }
+    if (!m_resumeEpoch && m_cfg.maxEpochs > 0 && m_state.epoch >= m_cfg.maxEpochs) {
         finish(QStringLiteral("limit_reached"),
                QStringLiteral("Limite de %1 epocas de pesquisa atingido.").arg(m_cfg.maxEpochs),
                ExitLimit);
         return;
     }
 
-    const int epoch = m_state.epoch + 1;
+    qint64 earliest = std::numeric_limits<qint64>::max();
+    for (const auto &profile : std::as_const(m_cfg.base.profiles))
+        earliest = qMin(earliest, m_profileCooldownUntilMs.value(profile.profile.id));
+    if (!m_resumeEpoch && earliest != std::numeric_limits<qint64>::max() && earliest > nowMs()) {
+        QTimer::singleShot(int(qBound<qint64>(1LL, earliest - nowMs(), 600000LL)), this, &ResearchLoop::startNextEpoch);
+        return;
+    }
+    const bool recovering = std::exchange(m_resumeEpoch, false);
+    const int epoch = m_state.epoch + (recovering ? 0 : 1);
     const int island = (epoch - 1) % m_cfg.numIslands;
     const ResearchPaper &paper = m_papers.at((epoch - 1) % m_papers.size());
     const QString tacticLabel = paper.mechanisms.isEmpty() ? paper.id : paper.id + QLatin1Char(':') + paper.mechanisms.first();
@@ -564,17 +661,34 @@ void ResearchLoop::startNextEpoch()
     }
 
     m_epochInFlight = true;
-    m_epochStartedMs = nowMs();
-    m_state.epoch = epoch;
-    saveAll();
-    appendEvent(QStringLiteral("research.epoch_started"), QJsonObject{
-        { QStringLiteral("epoch"), epoch },
-        { QStringLiteral("island"), island },
-        { QStringLiteral("tactic"), tacticLabel },
-        { QStringLiteral("base_rev"), baseRev },
-        { QStringLiteral("island_primary_profile"), islandPrimaryProfile },
-        { QStringLiteral("shared_warm_count"), m_sharedPool.warmCount() },
-    });
+    if (recovering) {
+        const auto epochDir = eOpts.runsFolder + '/' + epochId;
+        if (QFileInfo::exists(epochDir + "/run.json")) {
+            const auto saved = orchestrator::OrchestratorStore::loadState(epochDir);
+            if (!saved) {
+                finish("failed", QStringLiteral("Checkpoint da época inválido."), ExitFailed);
+                return;
+            }
+            if (saved->status == "goal_met" || saved->status == "limit_reached" || saved->status == "completed") {
+                onEpochFinished(epoch, island, tacticLabel, baseRev, epochDir, saved->status == "limit_reached" ? 4 : 0);
+                return;
+            }
+            eOpts.resume = true;
+        }
+    } else {
+        m_epochStartedMs = nowMs();
+        m_state.epoch = epoch;
+        appendEvent(QStringLiteral("research.epoch_started"), QJsonObject{
+            { QStringLiteral("epoch"), epoch },
+            { QStringLiteral("island"), island },
+            { QStringLiteral("tactic"), tacticLabel },
+            { QStringLiteral("base_rev"), baseRev },
+            { QStringLiteral("island_primary_profile"), islandPrimaryProfile },
+            { QStringLiteral("shared_warm_count"), m_sharedPool.warmCount() },
+        });
+        if (!saveAll())
+            return;
+    }
     say(QStringLiteral("[research] epoca %1 (ilha %2/%3, perfil %4, tatica %5, base %6, warm %7)")
             .arg(epoch)
             .arg(island + 1)
@@ -596,7 +710,6 @@ void ResearchLoop::startNextEpoch()
     if (!engine->start(&err)) {
         m_activeEngine = nullptr;
         delete engine;
-        m_epochInFlight = false;
         finish(QStringLiteral("failed"), QStringLiteral("Falha ao iniciar epoca %1: %2").arg(epoch).arg(err), ExitFailed);
     }
 }
@@ -606,7 +719,6 @@ void ResearchLoop::recordQuotaCooldownsFromEpoch(const QString &epochDir)
     QFile jf(epochDir + QStringLiteral("/journal.jsonl"));
     if (!jf.open(QIODevice::ReadOnly))
         return;
-    const qint64 cooldownUntil = nowMs() + 10 * 60 * 1000; // 10 min cross-epoch cooldown
     while (!jf.atEnd()) {
         const QByteArray line = jf.readLine().trimmed();
         if (line.isEmpty() || !line.contains("quota"))
@@ -619,7 +731,7 @@ void ResearchLoop::recordQuotaCooldownsFromEpoch(const QString &epochDir)
         const int bar = sid.indexOf(QLatin1Char('|'));
         const QString profileId = (bar >= 0) ? sid.mid(bar + 1) : QString();
         if (!profileId.isEmpty())
-            m_profileCooldownUntilMs.insert(profileId, cooldownUntil);
+            m_profileCooldownUntilMs.insert(profileId, ev.value("recorded_at_ms").toInteger() + 600000);
     }
 }
 
@@ -655,26 +767,25 @@ void ResearchLoop::onEpochFinished(int epoch, int island, const QString &tacticL
 {
     if (m_finished)
         return;
+    if (m_stopRequested) {
+        finish(m_stopStatus, m_stopReason, m_stopStatus == "limit_reached" ? ExitLimit : ExitStopped);
+        return;
+    }
     recordQuotaCooldownsFromEpoch(epochDir);
 
     const auto stOpt = orchestrator::OrchestratorStore::loadState(epochDir);
     if (!stOpt) {
-        m_epochInFlight = false;
-        if (m_stopRequested) {
-            finish(QStringLiteral("stopped"), QStringLiteral("parado pelo usuario"), ExitStopped);
-            return;
-        }
-        appendEvent(QStringLiteral("research.epoch_finished"), QJsonObject{
-            { QStringLiteral("epoch"), epoch },
-            { QStringLiteral("island"), island },
-            { QStringLiteral("exit_code"), exitCode },
-            { QStringLiteral("error"), QStringLiteral("missing_state") },
-        });
-        QTimer::singleShot(0, this, &ResearchLoop::startNextEpoch);
+        finish("failed", QStringLiteral("Estado da época indisponível."), ExitFailed);
         return;
     }
 
     const orchestrator::OrchestratorState &es = *stOpt;
+    if (exitCode != 0 && exitCode != 4) {
+        finish(es.status == "stopped" ? "stopped" : "failed", es.stopReason, exitCode);
+        return;
+    }
+    m_epochUsage = es.usage;
+    runs::accumulate(m_state.usage, es.usage);
     m_state.totalWaves += es.rsiWave;
     if (!m_state.baselineMetric && es.baselineMetric) {
         m_state.baselineMetric = es.baselineMetric;
@@ -769,7 +880,6 @@ void ResearchLoop::onEpochFinished(int epoch, int island, const QString &tacticL
         if (!m_state.bestProvenMetric || m_archive.isBetter(*m_archive.globalBestMetric(), *m_state.bestProvenMetric)) {
             m_state.bestProvenMetric = m_archive.globalBestMetric();
             m_state.bestProvenRev = m_archive.globalBestRev();
-            util::git(m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, m_state.bestProvenRev });
         }
     }
     const IslandStats afterIsl = m_archive.islandStats(island);
@@ -784,17 +894,19 @@ void ResearchLoop::onEpochFinished(int epoch, int island, const QString &tacticL
             { QStringLiteral("seed_rev"), m_archive.globalBestRev() },
         });
     }
-    saveAll();
     appendEvent(QStringLiteral("research.epoch_finished"), QJsonObject{
         { QStringLiteral("epoch"), epoch },
         { QStringLiteral("island"), island },
         { QStringLiteral("improved"), improved },
-        { QStringLiteral("tokens"), double(epochTokens) },
+        {"usage", m_epochUsage},
+        { QStringLiteral("tokens"), m_epochUsage.value("total_tokens").toDouble(epochTokens) },
         { QStringLiteral("wall_ms"), double(epochWallMs) },
         { QStringLiteral("exit_code"), exitCode },
         { QStringLiteral("best_proven_metric"), m_state.bestProvenMetric ? QJsonValue(*m_state.bestProvenMetric) : QJsonValue() },
     });
     m_epochInFlight = false;
+    if (!saveAll())
+        return;
 
     if (m_stopRequested) {
         finish(QStringLiteral("stopped"), QStringLiteral("parado pelo usuario"), ExitStopped);
@@ -815,6 +927,8 @@ void ResearchLoop::exportArchiveToDir(const QString &rev, const QString &destDir
                                       std::function<void(bool ok, const QString &err)> done)
 {
     util::runInWorker(this, [repo = m_state.repoRoot, rev, destDir]() -> QString {
+        if (QFileInfo(destDir).isSymLink())
+            return QStringLiteral("Diretório temporário inválido.");
         QDir(destDir).removeRecursively();
         if (!QDir().mkpath(destDir))
             return QStringLiteral("Falha ao criar diretorio temporario de contraprova.");
@@ -851,8 +965,10 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
             fail.counterproofReason = QStringLiteral("falha ao exportar snapshot: %1").arg(err);
             m_archive.recordCandidate(fail);
             m_archive.markEpochComplete(island, false);
-            saveAll();
             m_epochInFlight = false;
+            appendEvent("research.epoch_finished", {{"epoch", epoch}, {"island", island}, {"error", "export_failed"}});
+            if (!saveAll())
+                return;
             QTimer::singleShot(0, this, &ResearchLoop::startNextEpoch);
             return;
         }
@@ -870,11 +986,14 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
             pol.failClosedNetwork = true;
             pol.toolchains = true;
             pol.useZabotSandbox = true;
+            pol.useSystemdScope = m_cfg.base.sandbox.useSystemdScope;
+            pol.memoryMax = m_cfg.base.sandbox.memoryMax.isEmpty() ? "2G" : m_cfg.base.sandbox.memoryMax;
+            pol.tasksMax = m_cfg.base.sandbox.tasksMax > 0 ? m_cfg.base.sandbox.tasksMax : 256;
             pol.writable << cpDir;
             pol.cwd = workDir;
             for (const QString &prot : m_cfg.base.rsi.protectedPaths) {
-                const QString full = QDir::cleanPath(workDir + QLatin1Char('/') + prot);
-                if (QFileInfo::exists(full))
+                const QString full = QFileInfo(workDir + '/' + prot).canonicalFilePath();
+                if (full.startsWith(workDir + '/'))
                     pol.guarded << full;
             }
             goals::sandbox::wrap(pol, env, &prog, &args);
@@ -893,7 +1012,7 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
                 [this, epoch, island, rawCand, cpDir, beforeIsl](const goals::ProcessResult &pr) {
             m_activeCounterproof = nullptr;
             QDir(cpDir).removeRecursively();
-            if (m_finished)
+            if (m_finished || m_stopRequested)
                 return;
 
             CandidateEntry finalCand = rawCand;
@@ -910,7 +1029,6 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
                 if (globalImproved || (!m_state.bestProvenMetric && finalCand.metric)) {
                     m_state.bestProvenMetric = m_archive.globalBestMetric();
                     m_state.bestProvenRev = m_archive.globalBestRev();
-                    util::git(m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, m_state.bestProvenRev });
                     if (globalImproved && prevBest && m_state.bestProvenMetric) {
                         say(QStringLiteral("  [progresso RSI] melhor comprovada avancou: %1 -> %2")
                                 .arg(*prevBest, 0, 'g', 10)
@@ -957,15 +1075,18 @@ void ResearchLoop::runCounterproof(int epoch, int island, const CandidateEntry &
                     { QStringLiteral("seed_rev"), m_archive.globalBestRev() },
                 });
             }
-            saveAll();
             appendEvent(QStringLiteral("research.epoch_finished"), QJsonObject{
                 { QStringLiteral("epoch"), epoch },
                 { QStringLiteral("island"), island },
+                {"usage", m_epochUsage}, {"wall_ms", nowMs() - m_epochStartedMs},
+                {"tokens", m_epochUsage.value("total_tokens")}, {"counterproof_ms", pr.durationMs},
                 { QStringLiteral("improved"), islImproved },
                 { QStringLiteral("counterproof_passed"), pr.ok() },
                 { QStringLiteral("best_proven_metric"), m_state.bestProvenMetric ? QJsonValue(*m_state.bestProvenMetric) : QJsonValue() },
             });
             m_epochInFlight = false;
+            if (!saveAll())
+                return;
 
             if (m_stopRequested) {
                 finish(QStringLiteral("stopped"), QStringLiteral("parado pelo usuario"), ExitStopped);
@@ -990,11 +1111,14 @@ void ResearchLoop::finish(const QString &status, const QString &reason, int exit
         return;
     m_finished = true;
     m_deadlineTimer.stop();
+    m_heartbeat.stop();
     m_sharedPool.shutdownAll();
     auto slotsToRelease = std::exchange(m_sharedIdleSlots, {});
+    // Unpublished epoch changes must be replayed from its child run, never counted twice.
+    if (m_epochInFlight && !m_storageFailed && !restore(nullptr))
+        m_storageFailed = true;
     m_state.status = status;
     m_state.stopReason = reason;
-    saveAll();
     appendEvent(QStringLiteral("research.run_finished"), QJsonObject{
         { QStringLiteral("status"), status },
         { QStringLiteral("reason"), reason },
@@ -1003,6 +1127,8 @@ void ResearchLoop::finish(const QString &status, const QString &reason, int exit
         { QStringLiteral("best_proven_metric"), m_state.bestProvenMetric ? QJsonValue(*m_state.bestProvenMetric) : QJsonValue() },
         { QStringLiteral("best_proven_rev"), m_state.bestProvenRev },
     });
+    if (!saveAll())
+        exitCode = ExitFailed;
     const QString repoRoot = m_state.repoRoot;
     const QString slotsRoot = m_runDir + QStringLiteral("/workspaces");
     const QString holding = m_runDir + QStringLiteral("/kept");

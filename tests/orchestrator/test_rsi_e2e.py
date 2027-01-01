@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import stat
 import subprocess
@@ -117,6 +118,55 @@ def load_journal_types(data_dir, run_id):
 def assert_eq(got, exp, msg):
     if got != exp:
         raise AssertionError(f"{msg}: expected {exp!r}, got {got!r}")
+
+
+def test_resume_wave(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, _ = make_repo(td)
+        data = os.path.join(td, "data")
+        folder = Path(data, "runs", "durable")
+        cfg = base_config(repo, "hill_climb")
+        cfg["limits"].update(max_hours=1008, wave_timeout_s=120)
+        cfg["rsi"]["pause_s"] = 15
+        cfg_file = Path(td, "cfg.json")
+        cfg_file.write_text(json.dumps(cfg))
+        env = dict(os.environ, ZABOT_DATA_DIR=data)
+        launch = [zabotctl, "rsi", "start", str(cfg_file), "--run-id", "durable", "--accept-unsandboxed"]
+        with subprocess.Popen(launch, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                end = time.monotonic() + 60
+                while time.monotonic() < end:
+                    if proc.poll() is not None:
+                        raise AssertionError(proc.communicate())
+                    if (folder / "run.json").exists() and load_run_state(data, "durable").get("rsi_wave") == 1:
+                        break
+                    time.sleep(.05)
+                else:
+                    raise AssertionError("no wave checkpoint")
+                status = json.loads(subprocess.check_output([zabotctl, "rsi", "status", "durable", "--json"], env=env))
+                assert status["remaining_ms"] > 41 * 86400000 and status["heartbeat_ms"] > 0, status
+                before = (folder / "config.json").read_bytes()
+                cfg["goal"] = "Must not overwrite the active config"
+                cfg_file.write_text(json.dumps(cfg))
+                assert subprocess.run(launch, env=env, capture_output=True, timeout=10).returncode != 0
+                assert before == (folder / "config.json").read_bytes()
+                subprocess.run([zabotctl, "rsi", "pause", "durable"], env=env, check=True, timeout=10)
+                assert proc.wait(timeout=30) == 3
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        with (folder / "journal.jsonl").open("ab") as f:
+            f.write(b'{"seq":')
+        rv = run_zabotctl(zabotctl, data, ["rsi", "resume", "durable"])
+        assert rv.returncode == 0, (rv.stdout, rv.stderr)
+        st = load_run_state(data, "durable")
+        assert st["best_metric"] == 40 and st["rsi_kept"] == 2 and st["boot_epoch"] == 2, st
+        assert st["deadline_ms"] == status["deadline_ms"]
+        assert st["usage"]["total_tokens"] >= 24
+        assert st["usage"]["total_tokens"] == 12 * st["usage"]["turns"]
+        assert json.loads((folder / "report.json").read_text())["usage"] == st["usage"]
+        assert load_journal_types(data, "durable").count("orchestration.rsi_baseline_measured") == 1
+        assert not (folder / "integration").exists()
 
 
 def test_hill_climb(zabotctl):
@@ -323,6 +373,24 @@ def test_head1_repair_collapses_commit(zabotctl):
         assert_eq(st["rsi_wave"], 1, "head1_repair wave count")
         parent = git(repo, "rev-parse", f"{st['best_rev']}~1").stdout.strip()
         assert_eq(parent, git(repo, "rev-parse", "HEAD").stdout.strip(), "repair commit parent must be baseRev")
+
+
+def test_wave_watchdog(zabotctl):
+    with tempfile.TemporaryDirectory() as td:
+        repo, base = make_repo(td)
+        data = os.path.join(td, "data")
+        cfg = base_config(repo, "timeout_salvage", max_waves=1)
+        cfg["limits"].update(wave_timeout_s=1, turn_timeout_s=60)
+        path = Path(td, "cfg.json")
+        path.write_text(json.dumps(cfg))
+        proc = run_zabotctl(zabotctl, data, ["rsi", "start", str(path), "--run-id", "watchdog"])
+        assert proc.returncode == 3, (proc.stdout, proc.stderr)
+        st = load_run_state(data, "watchdog")
+        assert st["status"] == "stopped" and "limite da onda" in st["stop_reason"], st
+        assert st.get("rsi_kept", 0) == 0 and st["best_rev"] == st["target_rev"] == base, st
+        assert git(repo, "rev-parse", st["target_ref"]).stdout.strip() == base
+        assert not Path(data, "runs/watchdog/integration").exists()
+        assert load_journal_types(data, "watchdog").count("orchestration.rsi_wave_finished") == 1
 
 
 def test_soft_timeout_caps_worker_turn(zabotctl):
@@ -540,8 +608,9 @@ def main():
     ap.add_argument("--zabotctl", required=True)
     args = ap.parse_args()
     z = os.path.abspath(args.zabotctl)
-    for fn in (
+    scenarios = (
         lambda: test_hill_climb(z),
+        lambda: test_resume_wave(z),
         lambda: test_regression_rejection(z, "best_candidate"),
         lambda: test_regression_rejection(z, "wave_integrate"),
         lambda: test_tamper_protection(z),
@@ -558,9 +627,11 @@ def main():
         lambda: test_worker_quota_failover_uses_new_profile_pool_key(z),
         lambda: test_task_budget_is_persisted_from_hub_args(z),
         lambda: test_soft_timeout_caps_worker_turn(z),
-    ):
+        lambda: test_wave_watchdog(z),
+    )
+    for fn in scenarios:
         fn()
-    print("rsi_e2e: OK (17/17 scenarios)")
+    print(f"rsi_e2e: OK ({len(scenarios)}/{len(scenarios)} scenarios)")
 
 
 if __name__ == "__main__":

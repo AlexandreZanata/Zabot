@@ -234,6 +234,27 @@ def main():
                   monitor_role="MONITOR" in text, judge_role="JUIZ" in text,
                   paired_note="Medição pareada" in text)
             mode = args.mode
+            if mode == "harness" and not read_only:
+                # One deterministic repair per ACP turn. Only the independent evaluator sees the score.
+                path = os.path.join(cwd, "tools", "self_evolve.py")
+                with open(path, encoding="utf-8") as f:
+                    source = f.read()
+                for old, new in [
+                    ("    return last\n", "    return last if last is not None and math.isfinite(last) else None\n"),
+                    ("if value is None or target is None:", "if value is None or target is None or not math.isfinite(value) or not math.isfinite(target):"),
+                    ("if final_val is None or baseline_val is None:", "if final_val is None or baseline_val is None or not math.isfinite(final_val) or not math.isfinite(baseline_val):"),
+                    ('if r["independent"].get("verified_goal_met") or r.get("improved")',
+                     'if eligible(r) and (r["independent"].get("verified_goal_met") or r.get("improved"))'),
+                ]:
+                    if old in source:
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(source.replace(old, new, 1))
+                        break
+                chunk(sid, "Ajustei a validação do harness.")
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {
+                    "inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5, "cachedReadTokens": 10,
+                    "totalTokens": 135, "cost": {"currency": "USD", "amount": 0.001}}}})
+                continue
             if mode == "crash":
                 sys.exit(3)
             if mode == "quota":

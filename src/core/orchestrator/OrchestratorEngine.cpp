@@ -1,3 +1,4 @@
+#include "../goals/RunSupport.h"
 #include "OrchestratorEngine.h"
 
 #include "../goals/Git.h"
@@ -69,9 +70,10 @@ OrchestratorEngine::OrchestratorEngine(OrchestratorConfig cfg, Options opts, QOb
 {
     if (!m_opts.goalOverride.isEmpty())
         m_cfg.goal = m_opts.goalOverride;
-    m_deadlineTimer.setSingleShot(true);
-    connect(&m_deadlineTimer, &QTimer::timeout, this, [this]() {
-        requestStop(QStringLiteral("limite de horas (limits.max_hours) atingido"), QStringLiteral("limit_reached"));
+    m_waveWatchdog.setSingleShot(true);
+    m_waveWatchdog.setTimerType(Qt::PreciseTimer);
+    connect(&m_waveWatchdog, &QTimer::timeout, this, [this]() {
+        requestStop(QStringLiteral("Tempo limite da onda atingido."), "stopped");
     });
     m_cooldownTimer.setSingleShot(true);
     connect(&m_cooldownTimer, &QTimer::timeout, this, [this]() {
@@ -224,11 +226,43 @@ bool OrchestratorEngine::start(QString *error)
     if (m_opts.refPrefix.isEmpty())
         m_opts.refPrefix = QStringLiteral("refs/zabot/run/%1").arg(runId);
     m_agentSessions = m_opts.resumeSessions;
+    if (!runs::validId(runId) || QFileInfo(m_runDir).isSymLink()) {
+        if (error) *error = QStringLiteral("Identificador de run inválido.");
+        return false;
+    }
+    QDir().mkpath(m_runDir + QStringLiteral("/control"));
+    QDir().mkpath(m_runDir + QStringLiteral("/logs"));
+
+    m_lock = std::make_unique<QLockFile>(m_runDir + QStringLiteral("/run.lock"));
+    m_lock->setStaleLockTime(0);
+    if (!m_lock->tryLock(0)) {
+        if (error) *error = QStringLiteral("Outro processo já está executando o run %1.").arg(runId);
+        return false;
+    }
+
+    if (!m_opts.resume && !m_opts.conversation && QFileInfo::exists(m_runDir + "/run.json")) {
+        if (error) *error = QStringLiteral("Run existente. Use resume.");
+        return false;
+    }
+    if (runs::redactFields(m_opts.configSnapshot) != m_opts.configSnapshot) {
+        if (error) *error = QStringLiteral("Remova as credenciais da configuração. Use o ambiente do processo.");
+        return false;
+    }
+    if (!m_opts.configSnapshot.isEmpty() && !runs::writeJson(m_runDir + "/config.json", m_opts.configSnapshot)) {
+        if (error) *error = QStringLiteral("Falha ao salvar a configuração.");
+        return false;
+    }
 
     if (m_opts.resume) {
         const auto loaded = OrchestratorStore::loadState(m_runDir);
         if (!loaded) {
             if (error) *error = QStringLiteral("Run %1 não encontrado em %2.").arg(runId, m_runDir);
+            return false;
+        }
+        m_store = std::make_unique<OrchestratorStore>(m_runDir);
+        if (loaded->runId != runId || loaded->targetRef != m_opts.refPrefix + "/head"
+            || loaded->status == "goal_met" || !m_store->recover()) {
+            if (error) *error = QStringLiteral("Run concluído ou checkpoint inválido.");
             return false;
         }
         m_state = *loaded;
@@ -239,7 +273,6 @@ bool OrchestratorEngine::start(QString *error)
         m_router.restoreHealthSnapshot(m_state.health);
         const QStringList interrupted = m_graph.markInterruptedFromOldEpoch(m_state.bootEpoch);
         m_graph.requeueInterrupted();
-        m_store = std::make_unique<OrchestratorStore>(m_runDir);
         for (const QString &tid : interrupted) {
             event(QStringLiteral("orchestration.task_interrupted"), QStringLiteral("task:%1").arg(tid),
                   QJsonObject{ { "task_id", tid }, { "old_epoch", double(m_state.bootEpoch - 1) } });
@@ -256,16 +289,6 @@ bool OrchestratorEngine::start(QString *error)
         m_state.createdAtMs = nowMs();
         m_state.updatedAtMs = m_state.createdAtMs;
         m_store = std::make_unique<OrchestratorStore>(m_runDir);
-    }
-
-    QDir().mkpath(m_runDir + QStringLiteral("/control"));
-    QDir().mkpath(m_runDir + QStringLiteral("/logs"));
-
-    m_lock = std::make_unique<QLockFile>(m_runDir + QStringLiteral("/run.lock"));
-    m_lock->setStaleLockTime(0);
-    if (!m_lock->tryLock(0)) {
-        if (error) *error = QStringLiteral("Outro processo já está executando o run %1.").arg(runId);
-        return false;
     }
 
     QString hubErr;
@@ -296,9 +319,17 @@ bool OrchestratorEngine::start(QString *error)
     if (QFileInfo::exists(stopFile))
         QFile::remove(stopFile);
 
-    m_startedMs = nowMs();
-    if (m_cfg.maxHours > 0.0)
-        m_deadlineTimer.start(int(qMin<qint64>(qint64(m_cfg.maxHours * 3600000.0), 86400000)));
+    m_retryingOrch = m_opts.resume;
+    m_state.deadlineMs = runs::deadline(m_state.createdAtMs, m_cfg.maxHours);
+    if (!m_opts.conversation) {
+        persist();
+        runs::heartbeat(m_heartbeat, m_runDir);
+    }
+    runs::armDeadline(m_deadlineTimer, m_state.deadlineMs, [this]() {
+        requestStop(QStringLiteral("Limite de horas atingido."), "limit_reached");
+    });
+    if (m_finished || m_storageFailed)
+        return true;
 
     if (m_opts.sharedIdleSlots && !m_opts.sharedIdleSlots->isEmpty()) {
         for (auto it = m_opts.sharedIdleSlots->begin(); it != m_opts.sharedIdleSlots->end(); ++it)
@@ -339,15 +370,27 @@ void OrchestratorEngine::prepare()
             finishRun(QStringLiteral("failed"), err, ExitSetupFailed);
             return;
         }
+        if (m_opts.resume && !m_state.repoRoot.isEmpty() && m_state.repoRoot != repoRoot) {
+            finishRun("failed", QStringLiteral("O repositório mudou."), ExitSetupFailed);
+            return;
+        }
         m_state.repoRoot = repoRoot;
         const QString rel = QDir(repoRoot).relativeFilePath(m_cfg.projectPath);
         m_state.projectRel = (rel == QLatin1String(".")) ? QString() : rel;
 
         auto afterBase = [this](const QString &baseCommit) {
-            if (m_state.targetRev.isEmpty())
+            const auto expected = m_state.targetRev;
+            if (m_state.pendingRef.value("rollback").toBool())
+                m_state.targetRev = m_state.bestRev;
+            if (m_state.targetRev.isEmpty()) {
                 m_state.targetRev = baseCommit;
+                m_state.pendingRef = {{"initial", true}};
+                persist();
+                if (m_storageFailed)
+                    return;
+            }
             goals::git::run(this, m_state.repoRoot,
-                            { QStringLiteral("update-ref"), m_state.targetRef, m_state.targetRev },
+                            { QStringLiteral("update-ref"), m_state.targetRef, m_state.targetRev, expected },
                             [this](const goals::ProcessResult &ru) {
                 if (!ru.ok()) {
                     finishRun(QStringLiteral("failed"),
@@ -355,12 +398,14 @@ void OrchestratorEngine::prepare()
                               ExitSetupFailed);
                     return;
                 }
+                m_state.pendingRef = {};
                 ensureIntegrationCheckout([this](bool cok, const QString &cerr) {
                     if (!cok) {
                         finishRun(QStringLiteral("failed"), cerr, ExitSetupFailed);
                         return;
                     }
-                    event(QStringLiteral("orchestration.run_started"), QStringLiteral("run:%1").arg(m_state.runId),
+                    event(m_opts.resume ? QStringLiteral("orchestration.run_resumed") : QStringLiteral("orchestration.run_started"),
+                          QStringLiteral("run:%1").arg(m_state.runId),
                           QJsonObject{ { "run_id", m_state.runId }, { "project_id", m_state.repoRoot },
                                        { "title", m_cfg.name }, { "origin", m_opts.resume ? "resume" : "orchestrator" } });
                     persist();
@@ -459,6 +504,16 @@ void OrchestratorEngine::prepare()
                         });
                         return;
                     }
+                    if (m_opts.resume && m_cfg.rsi.enabled) {
+                        if (m_cfg.rsi.stopOnGoal && m_state.bestMetric && hitsMetricTarget(*m_state.bestMetric)) {
+                            finishRun("goal_met", QStringLiteral("Meta já atingida."), ExitCompleted);
+                            return;
+                        }
+                        if (m_cfg.rsi.maxWaves > 0 && m_state.rsiWave >= m_cfg.rsi.maxWaves) {
+                            finishRun("limit_reached", QStringLiteral("Limite de ondas atingido."), ExitLimit);
+                            return;
+                        }
+                    }
                     if (m_opts.resume)
                         scheduleReadyTasks();
                     startOrchestratorTurn(initialOrchestratorPrompt());
@@ -467,7 +522,61 @@ void OrchestratorEngine::prepare()
         };
 
         if (m_opts.resume && !m_state.targetRev.isEmpty()) {
-            afterBase(m_state.targetRev);
+            // A crash between the Git CAS and the next checkpoint must never rewind a ref.
+            goals::git::run(this, repoRoot, {"rev-parse", "--verify", m_state.targetRef},
+                            [this, afterBase](const goals::ProcessResult &result) {
+                const auto actual = QString::fromUtf8(result.output).trimmed();
+                const auto pending = m_state.pendingRef;
+                if (!result.ok() && pending.value("initial").toBool()) {
+                    const auto base = m_state.targetRev;
+                    m_state.targetRev.clear();
+                    afterBase(base);
+                    return;
+                }
+                if (!result.ok() || (actual != m_state.targetRev && actual != pending.value("commit").toString())) {
+                    finishRun("failed", QStringLiteral("A referência divergiu do checkpoint."), ExitSetupFailed);
+                    return;
+                }
+                if (pending.value("rollback").toBool()) {
+                    if (pending.value("commit").toString() != m_state.bestRev) {
+                        finishRun("failed", QStringLiteral("Reversão inválida no checkpoint."), ExitSetupFailed);
+                        return;
+                    }
+                    if (actual == m_state.targetRev) {
+                        afterBase(m_state.bestRev);
+                        return;
+                    }
+                    m_state.targetRev = actual;
+                } else if (actual != m_state.targetRev) {
+                    auto *task = m_graph.find(pending.value("task_id").toString());
+                    if (!task || !pending.value("metric").isDouble()) {
+                        finishRun("failed", QStringLiteral("Checkpoint de integração inválido."), ExitSetupFailed);
+                        return;
+                    }
+                    task->metricOutcome = "kept";
+                    task->metric = m_state.bestMetric = pending.value("metric").toDouble();
+                    task->mergedCommit = task->headCommit = m_state.targetRev = m_state.bestRev = actual;
+                    RsiRecord rec;
+                    rec.taskId = task->taskId;
+                    rec.wave = task->wave;
+                    rec.rev = actual;
+                    rec.metric = rec.bestAfter = task->metric;
+                    rec.outcome = "kept";
+                    rec.via = "recovered";
+                    ++m_state.rsiKept;
+                    recordRsiEvent(rec);
+                    event("orchestration.rsi_candidate_evaluated", "task:" + task->taskId, pending);
+                }
+                m_state.pendingRef = {};
+                for (const auto &t : m_graph.allTasks()) {
+                    if (t.metricOutcome == "kept" && !t.mergedCommit.isEmpty() && !t.isTerminal()) {
+                        auto *task = m_graph.find(t.taskId);
+                        task->status = task->substatus = "completed";
+                    }
+                }
+                persist();
+                afterBase(m_state.targetRev);
+            });
         } else {
             goals::git::run(this, repoRoot, { QStringLiteral("rev-parse"), m_cfg.baseRef },
                             [headRev, afterBase](const goals::ProcessResult &rb) {
@@ -512,8 +621,9 @@ goals::SandboxPolicy OrchestratorEngine::buildSandbox(const goals::AgentProfile 
     pol.useZabotSandbox = true;
     pol.allowHosts = m_cfg.sandbox.allowHosts;
     pol.failClosedNetwork = m_cfg.sandbox.failClosedNetwork;
-    if (!isCommand) {
+    if (!isCommand)
         pol.proxyUrl = m_proxyUrl;
+    {
         pol.useSystemdScope = m_cfg.sandbox.useSystemdScope;
         pol.memoryMax = m_cfg.sandbox.memoryMax.isEmpty() ? QStringLiteral("2G") : m_cfg.sandbox.memoryMax;
         pol.cpuWeight = m_cfg.sandbox.cpuWeight;
@@ -855,6 +965,11 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
                   ExitLimit);
         return;
     }
+    if (m_cfg.rsi.enabled && !m_opts.conversation && !m_waveStartedMs) {
+        m_waveStartedMs = nowMs();
+        if (m_cfg.waveTimeoutS > 0)
+            m_waveWatchdog.start(m_cfg.waveTimeoutS * 1000);
+    }
     const router::Strategy orchStrat = m_router.roleStrategy(m_cfg.orchestratorRole, router::Strategy::Failover);
     QString profileId;
     if (m_orchForceEscalate && m_cfg.autoEnabled) {
@@ -976,6 +1091,17 @@ void OrchestratorEngine::startOrchestratorTurn(const QString &prompt)
                               m_cfg.orchestratorRole, m_orchEffort, false, false, false, 0, r.durationMs);
             }
         }
+        if (!m_finished && m_cfg.rsi.enabled && !m_opts.conversation) {
+            const auto *pe = m_router.profile(profileId);
+            const auto usage = runs::turnUsage(r.usage, pe ? pe->profile.agent : QString(), r.model,
+                                               r.durationMs, m_retryingOrch);
+            runs::accumulate(m_waveUsage, usage);
+            runs::accumulate(m_state.usage, usage);
+            event("orchestration.rsi_turn_measured", "run:" + m_state.runId,
+                  {{"profile", profileId}, {"wave", m_state.rsiWave + 1}, {"usage", usage}});
+            persist();
+        }
+        m_retryingOrch = !r.ok();
         onOrchestratorTurn(r);
     });
 }
@@ -1115,11 +1241,7 @@ void OrchestratorEngine::onOrchestratorTurn(const pool::TurnResult &r)
                                 rec.timestampMs = nowMs();
                                 recordRsiEvent(rec);
                                 const QString rollback = m_state.bestRev;
-                                m_state.targetRev = rollback;
-                                goals::git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, rollback },
-                                                [this, rollback, afterCheck](const goals::ProcessResult &) {
-                                    updateIntegrationCheckout(rollback, [afterCheck](bool, const QString &) { afterCheck(); });
-                                });
+                                revertWave(rollback, afterCheck);
                                 return;
                             }
                             commitWave(*cval);
@@ -1148,11 +1270,7 @@ void OrchestratorEngine::onOrchestratorTurn(const pool::TurnResult &r)
                           QJsonObject{ { "wave", rec.wave }, { "reverted_from", m_state.targetRev }, { "to_rev", rollback },
                                        { "reason", rec.reason } });
                     say(QStringLiteral("  ↩ onda %1 revertida para %2 (%3)").arg(rec.wave).arg(rollback.left(12), rec.reason));
-                    m_state.targetRev = rollback;
-                    goals::git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, rollback },
-                                    [this, rollback, afterCheck](const goals::ProcessResult &) {
-                        updateIntegrationCheckout(rollback, [afterCheck](bool, const QString &) { afterCheck(); });
-                    });
+                    revertWave(rollback, afterCheck);
                     return;
                 }
                 afterCheck();
@@ -1299,6 +1417,30 @@ void OrchestratorEngine::maybeWakeOrchestrator()
     }
 }
 
+void OrchestratorEngine::revertWave(const QString &rollback, std::function<void()> done)
+{
+    m_state.pendingRef = {{"rollback", true}, {"commit", rollback}};
+    persist();
+    if (m_storageFailed)
+        return;
+    goals::git::run(this, m_state.repoRoot, {"update-ref", m_state.targetRef, rollback, m_state.targetRev},
+                    [this, rollback, done](const goals::ProcessResult &result) {
+        if (!result.ok()) {
+            finishRun("failed", QStringLiteral("Conflito ao reverter a onda RSI."), ExitFailed);
+            return;
+        }
+        m_state.targetRev = rollback;
+        m_state.pendingRef = {};
+        persist();
+        updateIntegrationCheckout(rollback, [this, done](bool ok, const QString &error) {
+            if (ok)
+                done();
+            else
+                finishRun("failed", error, ExitFailed);
+        });
+    });
+}
+
 void OrchestratorEngine::finishRsiWaveAndContinue()
 {
     if (m_finished || m_stopRequested || m_orchBusy || m_metricRunning || m_metricJobActive || !m_metricQueue.isEmpty()
@@ -1335,7 +1477,11 @@ void OrchestratorEngine::finishRsiWaveAndContinue()
                        { "waves_without_improvement", m_state.wavesWithoutImprovement },
                        { "kept", m_state.rsiKept },
                        { "discarded", m_state.rsiDiscarded },
+                       { "wall_ms", nowMs() - m_waveStartedMs }, { "usage", m_waveUsage },
                        { "tasks_in_wave", waveTasks } });
+    m_waveWatchdog.stop();
+    m_waveStartedMs = 0;
+    m_waveUsage = {};
     persist();
     say(QStringLiteral("Onda RSI %1 concluída (melhor=%2, sem_melhora=%3, aceitas=%4, descartadas=%5).")
                 .arg(m_state.rsiWave)
@@ -1961,6 +2107,15 @@ void OrchestratorEngine::onTaskTurn(const QString &taskId, const pool::TurnResul
         return;
     m_bus.setRecipientState(t->principalId, true, false);
     t->usage = r.metrics();
+    if (m_cfg.rsi.enabled && !m_opts.conversation) {
+        const auto usage = runs::turnUsage(r.usage, t->assignedAgent, r.model, r.durationMs,
+                                           t->attempts > 1 || t->verifyAttempts > 0);
+        runs::accumulate(m_waveUsage, usage);
+        runs::accumulate(m_state.usage, usage);
+        event("orchestration.rsi_turn_measured", "task:" + taskId,
+              {{"task_id", taskId}, {"wave", t->wave}, {"profile", t->assignedProfile}, {"usage", usage}});
+        persist();
+    }
     t->updatedAtMs = nowMs();
     event(QStringLiteral("orchestration.turn_recorded"), QStringLiteral("task:%1").arg(taskId),
           QJsonObject{ { "task_id", taskId }, { "session_id", QStringLiteral("%1|%2").arg(taskId, t->assignedProfile) },
@@ -2920,14 +3075,20 @@ void OrchestratorEngine::finalizeRsiAccept(const RsiProposal &prop, const QStrin
 
     const std::optional<double> prevMetric = m_state.bestMetric;
     const QString prevBest = m_state.bestRev;
+    m_state.pendingRef = {{"task_id", prop.taskId}, {"metric", finalMetric}, {"commit", finalRev},
+                          {"previous_commit", prevBest}, {"outcome", "kept"}, {"via", via}};
+    persist();
+    if (m_storageFailed)
+        return;
     QStringList updateArgs{ QStringLiteral("update-ref"), m_state.targetRef, finalRev };
     if (!prevBest.isEmpty())
         updateArgs << prevBest;
     goals::git::run(this, m_state.repoRoot, updateArgs,
                     [this, prop, finalRev, finalMetric, via, prevMetric](const goals::ProcessResult &ru) {
         if (!ru.ok()) {
-            // Retry without expected value only if ref moved externally; record error otherwise.
-            goals::git::run(this, m_state.repoRoot, { QStringLiteral("update-ref"), m_state.targetRef, finalRev }, [](const goals::ProcessResult &) {});
+            m_state.pendingRef = {};
+            finishRun("failed", QStringLiteral("Conflito ao avançar a referência RSI."), ExitSetupFailed);
+            return;
         }
         TaskRecord *rt = m_graph.find(prop.taskId);
         if (m_finished || m_stopRequested || !rt) {
@@ -2935,6 +3096,7 @@ void OrchestratorEngine::finalizeRsiAccept(const RsiProposal &prop, const QStrin
             drainRsiProposalQueue();
             return;
         }
+        m_state.pendingRef = {};
         m_state.targetRev = finalRev;
         m_state.bestRev = finalRev;
         m_state.bestMetric = finalMetric;
@@ -2970,7 +3132,11 @@ void OrchestratorEngine::finalizeRsiAccept(const RsiProposal &prop, const QStrin
                          m_cfg.metricTarget ? QString::number(*m_cfg.metricTarget, 'g', 10) : QStringLiteral("—")));
         persist();
 
-        updateIntegrationCheckout(finalRev, [this, prop, finalRev, finalMetric](bool, const QString &) {
+        updateIntegrationCheckout(finalRev, [this, prop, finalRev, finalMetric](bool ok, const QString &err) {
+            if (!ok) {
+                finishRun("failed", err, ExitFailed);
+                return;
+            }
             const TaskRecord *cur = m_graph.find(prop.taskId);
             const QString sum = cur ? cur->summary : QString();
             const bool goalHit = m_cfg.rsi.stopOnGoal && hitsMetricTarget(finalMetric);
@@ -3381,6 +3547,13 @@ void OrchestratorEngine::toolArtifactPut(const hub::Principal &p, const QJsonObj
         reply(false, QStringLiteral("Informe path ou text."), {});
         return;
     }
+    qint64 bytes = data.size();
+    for (const auto &a : std::as_const(m_state.artifacts))
+        bytes += a.sizeBytes;
+    if (data.size() > 1024 * 1024 || bytes > 256 * 1024 * 1024 || m_state.artifacts.size() >= 4096) {
+        reply(false, QStringLiteral("Limite de artefatos atingido."), {});
+        return;
+    }
     const ArtifactRecord rec = m_store->putArtifact(m_state, data, desc, p.principalId);
     if (TaskRecord *t = p.taskId.isEmpty() ? nullptr : m_graph.find(p.taskId))
         t->artifacts << rec.artifactId;
@@ -3493,21 +3666,25 @@ void OrchestratorEngine::persist()
     m_state.updatedAtMs = nowMs();
     m_state.graph = m_graph.toJson();
     m_state.health = m_router.healthSnapshot();
-    if (m_store)
-        m_store->saveState(m_state);
+    if (m_store && !m_storageFailed && !m_store->saveState(m_state)) {
+        m_storageFailed = true;
+        say(QStringLiteral("Falha ao gravar o checkpoint. Execução interrompida."));
+        QTimer::singleShot(0, this, [this]() { requestStop(QStringLiteral("falha de persistência")); });
+    }
 }
 
 void OrchestratorEngine::event(const QString &type, const QString &stream, const QJsonObject &payload)
 {
+    const auto safe = runs::redactFields(payload);
     if (m_store)
-        m_store->appendEvent(type, stream, payload);
+        m_store->appendEvent(type, stream, safe);
     if (m_eventSink)
-        m_eventSink(type, stream, payload);
+        m_eventSink(type, stream, safe);
 }
 
 void OrchestratorEngine::say(const QString &line)
 {
-    emit log(line);
+    emit log(runs::redact(line));
 }
 
 void OrchestratorEngine::onControlChanged()
@@ -3552,6 +3729,8 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
         return;
     m_finished = true;
     m_deadlineTimer.stop();
+    m_heartbeat.stop();
+    m_waveWatchdog.stop();
     m_cooldownTimer.stop();
     m_wavePauseTimer.stop();
     m_rsiProposalQueue.clear();
@@ -3561,6 +3740,12 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     const QHash<QString, QString> prevTaskPoolKeys = std::exchange(m_taskPoolKeys, {});
     for (const QString &tid : m_reservedProfiles.keys())
         releaseTaskProfile(tid);
+    if (m_cfg.rsi.enabled && !m_opts.conversation && m_waveStartedMs > 0) {
+        event("orchestration.rsi_wave_finished", "run:" + m_state.runId,
+              {{"wave", status == "goal_met" ? m_state.rsiWave : m_state.rsiWave + 1},
+               {"wall_ms", nowMs() - m_waveStartedMs}, {"usage", m_waveUsage},
+               {"tasks_in_wave", m_waveTaskCount}, {"best_rev", m_state.bestRev}, {"status", status}});
+    }
     m_state.status = status;
     m_state.stopReason = reason;
     event(QStringLiteral("orchestration.run_finished"), QStringLiteral("run:%1").arg(m_state.runId),
@@ -3597,14 +3782,14 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     for (goals::ProcessTask *task : childTasks)
         task->cancel();
     m_hub.stop();
-    if (m_lock)
-        m_lock->unlock();
     say(QStringLiteral("Run %1 encerrado (%2): %3").arg(m_state.runId, status, reason));
     if (m_opts.conversation || m_state.repoRoot.isEmpty()) {
         for (auto it = m_taskSlots.cbegin(); it != m_taskSlots.cend(); ++it)
             workspace::releaseSlot(it.value(), QString());
         m_taskSlots.clear();
-        emit finished(exitCode);
+        if (m_lock)
+            m_lock->unlock();
+        emit finished(m_storageFailed ? int(ExitSetupFailed) : exitCode);
         return;
     }
     QSet<int> preservedSlotNums;
@@ -3667,7 +3852,9 @@ void OrchestratorEngine::finishRun(const QString &status, const QString &reason,
     }, [this, exitCode](const QStringList &left) {
         for (const QString &l : left)
             say(QStringLiteral("  pasta mantida: %1").arg(l));
-        emit finished(exitCode);
+        if (m_lock)
+            m_lock->unlock();
+        emit finished(m_storageFailed ? int(ExitSetupFailed) : exitCode);
     });
 }
 
